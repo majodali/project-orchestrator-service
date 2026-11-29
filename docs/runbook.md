@@ -1381,12 +1381,22 @@ silently. `preview.yml`'s own "Confirm the preview's own API Gateway
 endpoint" step (`scripts/preview-endpoint-check.sh`), run after `live`
 is promoted, calls `Endpoint` itself: `GET /health` (200) and
 `POST /mcp/<owner>/<repo>` (`service_identity`, checked against the
-commit this run deployed). This step did not exist for runs 1 to 8; the
-next dispatch against an open pull request is this node's first proof
-of criterion 7 in full — `/health` on `Endpoint` was confirmed 200 by
-hand during run 8's window (2026-11-29), but `/mcp/<owner>/<repo>`
-through `Endpoint` was not yet exercised at all before this step
-existed.
+commit this run deployed). This step did not exist for runs 1 to 8, and
+the workflow definition that runs is always `main`'s (criterion 1), so
+no dispatch can run it before this pull request merges.
+
+**Criterion 7, proven in full ahead of the merge (2026-11-29).** Run 11
+(`workflow_dispatch`, 19:03Z) deployed this pull request's merge ref
+(`refs/pull/69/merge`, commit `65e20a6e3c624e5bf06759b8ef98deda1480cddf`
+— confirmed against `git ls-remote` at the time) to the existing stack.
+With `PREVIEW_MCP_AUTH_TOKEN` (O-prev-7), a session then called
+`Endpoint` itself, the same two checks `scripts/preview-endpoint-check.sh`
+runs: `GET /health` → 200, and `POST /mcp/majodali/orchestrator-preview`
+(`service_identity`) → `{"commit": "65e20a6e3c624e5bf06759b8ef98deda1480cddf",
+"project": "majodali/orchestrator-preview", ...}`, matching the deployed
+merge-ref commit exactly. The step itself is proven by the first dispatch
+after this pull request merges, which this task's close says plainly
+rather than claiming the step ran.
 
 **Criteria 8 and 9, proven by run 8 (2026-11-29, pull request #69).**
 Run 8's first attempt created the stack from nothing (`live` started at
@@ -1461,32 +1471,35 @@ the stable endpoint above once it has.
 previews the service itself dispatches at `task_open` of a `verify`
 step. The two are not interchangeable.)
 
-**What still needs the owner, beyond O-prev-1 to O-prev-5 (criteria 10
-and 11).** Two of node P2-N073's criteria need something no session
-holds:
+**Criteria 10 and 11, both now proven.** Needed something no session
+held on its own — the owner's production AWS access, and O-prev-7 —
+and both are now recorded:
 
 - **Criterion 10 — production untouched.** The commit half
   (`service_identity` at the production endpoint, read with the
-  owner's own `.mcp.json` token, never a preview credential) is
-  recordable from any workstation or session holding that token;
-  recorded 2026-11-29, around run 8:
-  `75d44c7602074ebb8b4bc12d6617c2efd4d7e35d` throughout, `live`. The
-  `FunctionVersion` half needs `aws lambda get-alias` against the
-  **production** function, and the preview deploy role is deliberately
-  scoped away from every production resource (D149, D151) — by design,
-  not an oversight, so it is never widened for this. The owner runs
-  that one read-only command by hand, before and after a dispatch, and
-  records the two numbers here.
+  owner's own `.mcp.json` token, never a preview credential): recorded
+  2026-11-29, around run 8, `75d44c7602074ebb8b4bc12d6617c2efd4d7e35d`
+  throughout, `live`. The `FunctionVersion` half needs
+  `aws lambda get-alias` against the **production** function
+  (`project-orchestrator-service-McpFunction-okheZMAUDwTH`, region
+  us-west-2) — the preview deploy role is deliberately scoped away
+  from every production resource (D149, D151), so this is never a
+  session's own credential. The owner read it by hand immediately
+  before and after run 9 (2026-11-29T07:23Z, pull request #69):
+  `FunctionVersion` **59** before, **59** after.
 - **Criterion 11, second half — a write exercises the fixture only.**
-  Needs **O-prev-7**
-  (docs/specs/p2-n063-verify-before-deploy.md, "The owner's actions,
-  exactly"): the preview's own bearer token made available to a
-  session as `PREVIEW_MCP_AUTH_TOKEN`, never pasted anywhere. Not done
-  yet — it comes after child B's first successful run (this node). Once
-  it is, a session calls a write tool (e.g. `node_update`) against
-  `Endpoint`'s `/mcp/majodali/orchestrator-preview` with that token, and
-  confirms `majodali/project-orchestrator`'s `orchestration/state.json`
-  gained no commit across the call.
+  O-prev-7 (`PREVIEW_MCP_AUTH_TOKEN`) is now provisioned to the session
+  that resumes this node's execute step. With it, a session called
+  `Endpoint`'s `/mcp/majodali/orchestrator-preview` and exercised
+  `task_open` then `task_close` against `P1-N002` ("Fixture leaf for a
+  write", the fixture's own node for exactly this check), landing two
+  commits on `majodali/orchestrator-preview`'s `main`
+  (`bce48f968937b6bbc9f29dc0f8cdba6043f6eb7c`, then
+  `b8b0d727500edccf8ca57a73d9d7a240d3f89990`). Across that same window,
+  `majodali/project-orchestrator`'s `orchestration/state.json` stayed
+  at commit `82d6e632301215e723355a4a9077f740843b86cd` (2026-11-29
+  20:14:43Z) — unchanged before and after, read directly from that
+  repository's default branch, not through the preview.
 
 **O-prev-1 to O-prev-5** are the five owner actions this feature cannot
 finish without; each is also named, verbatim, in node P2-N073's own
@@ -1536,13 +1549,16 @@ note.
   reads the same repository variable production's workflows do (O8) —
   there is one AWS account and region for both stacks.
 
-**Not yet proven.** Criteria 7 to 12 and 14 of node P2-N073 — the
-preview actually answering, a second run onto the same stack
-succeeding, production staying untouched, the write-isolation check,
-and no secret value leaking into a log or this document — need a real
-run against O-prev-1 to O-prev-5, which this write-up precedes (I8).
-Record each as it is observed, the same way Steps 4, 6 and 8 above do,
-rather than asserting it here.
+**Not yet proven.** Criteria 7 to 11 and 14 of node P2-N073 are now
+recorded above. Criterion 12's teardown-and-recreate half remains: a
+dispatch of `preview-teardown.yml`, production still answering
+afterward, and the next `preview.yml` run recreating the stack (with a
+new `Endpoint` to re-record here, per "How it is torn down" above).
+That dispatch is the owner's own action, the same as every other
+dispatch this node has needed (D182, D185, D187) — no session claims
+it for itself. Criterion 14 (no secret value anywhere) is a standing
+check on every run's log and every document change, not a one-time
+proof; nothing recorded above is a secret value.
 
 ## Pull-request checks (branch protection, O10)
 
