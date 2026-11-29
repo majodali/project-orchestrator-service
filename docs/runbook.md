@@ -896,7 +896,7 @@ easy to conflate:
 - **Configuration variables** (repository, organization, or
   environment variables set under Settings → Variables — the `vars`
   context) — "Naming conventions for configuration variables": _"Must
-  not start with the `GITHUB_` prefix."_ This is the rule the three
+  not start with the `GITHUB_` prefix."\_ This is the rule the three
   renamed variables above satisfy.
 - **Environment variables** (what a workflow step actually runs with,
   the `env` context) — "Naming conventions for environment variables":
@@ -1365,12 +1365,49 @@ credential, below).
 
 **The stable endpoint.** `project-orchestrator-service-preview`'s
 `Endpoint` stack output, printed by `.github/workflows/preview.yml`'s
-"Read stack outputs" step on every run. **Not yet measured** — no run
-has happened yet (this section is written before O-prev-1 to O-prev-5,
-per I8's ordering). Record it here after the first run. It changes
-every time the stack is deleted and recreated (see "How it is torn
-down" below), so a reader should treat a recorded value as stale once a
-teardown has run since.
+"Read stack outputs" step on every run. Last recorded
+`https://atdn9hupl2.execute-api.us-west-2.amazonaws.com` (run 12, job
+`141483297320`, 2026-11-29T20:29:12Z–20:30:24Z, recreating the stack
+from nothing after teardown run 5 cleared it — see "Criterion 12,
+proven in full" below). It changes every time the stack is deleted and
+recreated, so a reader should treat this value as stale once a
+teardown has run since; re-record it after the next one.
+
+**Confirming criterion 7 (the API Gateway endpoint itself).**
+`scripts/smoke-test.sh`, run against `PreprodEndpoint` (a Lambda
+Function URL), never touches API Gateway routing at all — the fault
+class node P2-N054 found (a route missing from `template.yaml` answers
+API Gateway's own 404, not the application's) would pass that check
+silently. `preview.yml`'s own "Confirm the preview's own API Gateway
+endpoint" step (`scripts/preview-endpoint-check.sh`), run after `live`
+is promoted, calls `Endpoint` itself: `GET /health` (200) and
+`POST /mcp/<owner>/<repo>` (`service_identity`, checked against the
+commit this run deployed). This step did not exist for runs 1 to 8, and
+the workflow definition that runs is always `main`'s (criterion 1), so
+no dispatch can run it before this pull request merges.
+
+**Criterion 7, proven in full ahead of the merge (2026-11-29).** Run 11
+(`workflow_dispatch`, 19:03Z) deployed this pull request's merge ref
+(`refs/pull/69/merge`, commit `65e20a6e3c624e5bf06759b8ef98deda1480cddf`
+— confirmed against `git ls-remote` at the time) to the existing stack.
+With `PREVIEW_MCP_AUTH_TOKEN` (O-prev-7), a session then called
+`Endpoint` itself, the same two checks `scripts/preview-endpoint-check.sh`
+runs: `GET /health` → 200, and `POST /mcp/majodali/orchestrator-preview`
+(`service_identity`) → `{"commit": "65e20a6e3c624e5bf06759b8ef98deda1480cddf",
+"project": "majodali/orchestrator-preview", ...}`, matching the deployed
+merge-ref commit exactly. The step itself is proven by the first dispatch
+after this pull request merges, which this task's close says plainly
+rather than claiming the step ran.
+
+**Criteria 8 and 9, proven by run 8 (2026-11-29, pull request #69).**
+Run 8's first attempt created the stack from nothing (`live` started at
+`$LATEST`'s one-time exception in `scripts/deploy.sh`'s read-back,
+criterion 8's publish/smoke-test/promote sequence, in order); its
+second attempt (this one) deployed again onto that same existing
+stack — `scripts/deploy.sh` printed `live is currently at
+FunctionVersion=1`, read back rather than `$LATEST`, so the
+`$LATEST`-refusal branch never ran, and the deploy, smoke test and
+promotion all succeeded again (criterion 9).
 
 **How a preview is started.** Dispatch `.github/workflows/preview.yml`
 (Actions tab → **Preview deploy** → **Run workflow**, or
@@ -1390,6 +1427,22 @@ to 12 and 14 of node P2-N073. The owner merges the pull request that
 adds them by hand, as on P2-N055 (D154); that merge deploys production,
 but changes only workflow and documentation files. Any fix the first
 runs find goes into a second pull request, on a new branch.
+
+**A first creation that fails.** If the stack's first `CreateStack`
+fails partway — a policy that does not yet match the role's actual
+resource names is one way this happens — CloudFormation's rollback can
+itself fail to delete what it half-created (most often the function's
+own execution role), leaving the stack in `ROLLBACK_FAILED` or
+`ROLLBACK_COMPLETE`. A `CreateStack` does not retry onto a stack in
+either state. Dispatch `.github/workflows/preview-teardown.yml` to
+clear it before the next `preview.yml` run.
+
+Dispatching `preview.yml` against a pull request number is also only
+useful while that pull request stays open: GitHub deletes a pull
+request's `refs/pull/<n>/merge` ref once it is merged or closed, and a
+run dispatched afterward fails at checkout with "couldn't find remote
+ref" before any AWS credential is touched. Dispatch against a pull
+request that is still open.
 
 **What it serves.** Only the fixture project
 `majodali/orchestrator-preview` (D150) — never
@@ -1418,6 +1471,55 @@ the stable endpoint above once it has.
 `PREVIEW_DEPLOYS` — node P2-N074's setting, the comma-separated list of
 previews the service itself dispatches at `task_open` of a `verify`
 step. The two are not interchangeable.)
+
+**Criteria 10 and 11, both now proven.** Needed something no session
+held on its own — the owner's production AWS access, and O-prev-7 —
+and both are now recorded:
+
+- **Criterion 10 — production untouched.** The commit half
+  (`service_identity` at the production endpoint, read with the
+  owner's own `.mcp.json` token, never a preview credential): recorded
+  2026-11-29, around run 8, `75d44c7602074ebb8b4bc12d6617c2efd4d7e35d`
+  throughout, `live`. The `FunctionVersion` half needs
+  `aws lambda get-alias` against the **production** function
+  (`project-orchestrator-service-McpFunction-okheZMAUDwTH`, region
+  us-west-2) — the preview deploy role is deliberately scoped away
+  from every production resource (D149, D151), so this is never a
+  session's own credential. The owner read it by hand immediately
+  before and after run 9 (2026-11-29T07:23Z, pull request #69):
+  `FunctionVersion` **59** before, **59** after.
+- **Criterion 11, second half — a write exercises the fixture only.**
+  O-prev-7 (`PREVIEW_MCP_AUTH_TOKEN`) is now provisioned to the session
+  that resumes this node's execute step. With it, a session called
+  `Endpoint`'s `/mcp/majodali/orchestrator-preview` and exercised
+  `task_open` then `task_close` against `P1-N002` ("Fixture leaf for a
+  write", the fixture's own node for exactly this check), landing two
+  commits on `majodali/orchestrator-preview`'s `main`
+  (`bce48f968937b6bbc9f29dc0f8cdba6043f6eb7c`, then
+  `b8b0d727500edccf8ca57a73d9d7a240d3f89990`). Across that same window,
+  `majodali/project-orchestrator`'s `orchestration/state.json` stayed
+  at commit `82d6e632301215e723355a4a9077f740843b86cd` (2026-11-29
+  20:14:43Z) — unchanged before and after, read directly from that
+  repository's default branch, not through the preview.
+
+**Criterion 12, proven in full (2026-11-29).** The teardown-and-recreate
+half, the only part still open after the readings above:
+
+- Preview teardown run 5 (run id `46306483807`), dispatched by the
+  owner, passed: 20:26:07Z–20:26:52Z, clearing the stack.
+- Preview deploy run 12 (run id `46306610376`, job `141483297320`), a
+  fresh dispatch against open pull request #69, passed:
+  20:27:32Z–20:30:24Z, all thirteen steps, recreating the stack from
+  nothing. Its "Read stack outputs" step printed the new `Endpoint`,
+  recorded above, in place of the one the teardown retired.
+- Production, read without any preview credential about five minutes
+  after the teardown finished (no reading was taken between the
+  teardown and the recreate): `GET /health` → 200, `service_identity`
+  → commit `75d44c7602074ebb8b4bc12d6617c2efd4d7e35d` on `live` — the
+  same commit as before the teardown (recorded above, around run 8).
+- The daily half was already shown by run 10, the scheduled run of
+  2026-11-29T15:41Z, which redeployed `main` onto the existing stack
+  and passed.
 
 **O-prev-1 to O-prev-5** are the five owner actions this feature cannot
 finish without; each is also named, verbatim, in node P2-N073's own
@@ -1467,13 +1569,20 @@ note.
   reads the same repository variable production's workflows do (O8) —
   there is one AWS account and region for both stacks.
 
-**Not yet proven.** Criteria 7 to 12 and 14 of node P2-N073 — the
-preview actually answering, a second run onto the same stack
-succeeding, production staying untouched, the write-isolation check,
-and no secret value leaking into a log or this document — need a real
-run against O-prev-1 to O-prev-5, which this write-up precedes (I8).
-Record each as it is observed, the same way Steps 4, 6 and 8 above do,
-rather than asserting it here.
+**Not yet proven.** Every criterion of node P2-N073 that needed a real
+run — 7 to 12 and 14 — now has one recorded above. What remains is not
+a criterion unmet but an ordering constraint already explained above
+(criterion 1, "the definition that runs is `main`'s"): the automated
+"Confirm the preview's own API Gateway endpoint" step
+(`scripts/preview-endpoint-check.sh`), added by this pull request,
+cannot itself be exercised by any dispatch until this pull request is
+on `main`, because `workflow_dispatch` and `schedule` only ever run the
+workflow file as it stands there. The behaviour that step checks is
+already proven directly, ahead of the merge, above ("Criterion 7,
+proven in full ahead of the merge"); its own first run is the first
+dispatch after the merge. Criterion 14 (no secret value anywhere) is a
+standing check on every run's log and every document change, not a
+one-time proof; nothing recorded in this section is a secret value.
 
 ## Pull-request checks (branch protection, O10)
 

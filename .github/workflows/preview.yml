@@ -207,6 +207,7 @@ jobs:
             --output text)"
           echo "function-name=${FUNCTION_NAME}" >> "$GITHUB_OUTPUT"
           echo "preprod-endpoint=${PREPROD_ENDPOINT}" >> "$GITHUB_OUTPUT"
+          echo "endpoint=${ENDPOINT}" >> "$GITHUB_OUTPUT"
           echo "== Preview endpoint: ${ENDPOINT} =="
         env:
           AWS_REGION: ${{ vars.AWS_REGION }}
@@ -263,3 +264,21 @@ jobs:
             --region "$AWS_REGION" --function-name "$FUNCTION_NAME" \
             --name live --query FunctionVersion --output text)"
           echo "preview's live now points at version ${LIVE_AFTER} (promoted from ${LIVE_BEFORE})."
+
+      # ---- Criterion 7: the preview answers through its own API
+      # Gateway endpoint (Endpoint, not the Function URL check 2 goes
+      # against above — Endpoint routes to LiveAlias, so this check
+      # runs only once `live` has been promoted). /health and
+      # /mcp/<owner>/<repo> (service_identity, at the commit this run
+      # deployed).
+      - name: Confirm the preview's own API Gateway endpoint
+        if: steps.gate.outputs.skip != 'true'
+        env:
+          ENDPOINT: ${{ steps.stack-outputs.outputs.endpoint }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          AUTH_TOKEN_SECRET_NAME: ${{ vars.PREVIEW_AUTH_TOKEN_SECRET_NAME }}
+          MCP_PROJECT: ${{ vars.PREVIEW_MCP_PROJECTS }}
+        run: |
+          set -euo pipefail
+          EXPECTED_COMMIT="$(git rev-parse HEAD)"
+          EXPECTED_COMMIT="$EXPECTED_COMMIT" ./scripts/preview-endpoint-check.sh
