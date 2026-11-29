@@ -41,7 +41,7 @@
 
 set -euo pipefail
 
-: "${ENDPOINT:?Set ENDPOINT to the stack's API Gateway base URL.}"
+: "${ENDPOINT:?Set ENDPOINT to the API Gateway base URL for this stack.}"
 : "${AWS_REGION:?Set AWS_REGION (the region the bearer-token secret lives in).}"
 : "${AUTH_TOKEN_SECRET_NAME:?Set AUTH_TOKEN_SECRET_NAME to the Secrets Manager secret holding the bearer token.}"
 : "${MCP_PROJECT:?Set MCP_PROJECT to the \"<owner>/<repo>\" to call at /mcp/<owner>/<repo>.}"
