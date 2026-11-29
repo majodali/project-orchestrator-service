@@ -1414,9 +1414,11 @@ promotion all succeeded again (criterion 9).
 `gh workflow run preview.yml -f pull_request_number=<N>`) with the pull
 request's number. The run refuses, naming the head repository, if the
 pull request is not from `majodali/project-orchestrator-service` itself
-— a fork is never deployed. The same workflow also runs once a day on a
-schedule, redeploying `main` rather than a pull request, so the stack
-never drifts far from `main` between pull-request previews.
+— a fork is never deployed — and refuses, naming its state, if the pull
+request is not open (`scripts/preview-gate-check.sh`,
+`test/previewGateCheck.test.ts`). The same workflow also runs once a day
+on a schedule, redeploying `main` rather than a pull request, so the
+stack never drifts far from `main` between pull-request previews.
 
 GitHub dispatches `workflow_dispatch` (and runs `schedule`) only from a
 workflow file as it stands on the repository's default branch — never
@@ -1439,10 +1441,14 @@ clear it before the next `preview.yml` run.
 
 Dispatching `preview.yml` against a pull request number is also only
 useful while that pull request stays open: GitHub deletes a pull
-request's `refs/pull/<n>/merge` ref once it is merged or closed, and a
-run dispatched afterward fails at checkout with "couldn't find remote
-ref" before any AWS credential is touched. Dispatch against a pull
-request that is still open.
+request's `refs/pull/<n>/merge` ref once it is merged or closed. Run 3
+(2026-11-28, against an already-merged #68) hit this before the gate
+step checked for it, and failed at checkout with "couldn't find remote
+ref" before any AWS credential was touched. The gate step now reads the
+pull request's own state first and refuses a merged or otherwise
+non-open one, naming its state, before checkout
+(`scripts/preview-gate-check.sh`). Dispatch against a pull request that
+is still open.
 
 **What it serves.** Only the fixture project
 `majodali/orchestrator-preview` (D150) — never
