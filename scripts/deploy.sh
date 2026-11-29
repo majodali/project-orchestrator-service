@@ -80,9 +80,19 @@ else
   echo "== WARNING: VIEW_TOKEN_SECRET_NAME is not set (owner actions O-view-1 and O-view-3; docs/runbook.md, \"The web view\"). sam deploy will refuse the missing ViewTokenSecretName parameter. ==" >&2
 fi
 
+# node P2-N099 (fault A) — `sam deploy --parameter-overrides` refuses
+# "PreviewDeploys=" (an empty value in that shorthand form) with
+# "Invalid value for '--parameter-overrides'", so an unset or empty
+# PREVIEW_DEPLOYS must omit the override entirely; template.yaml's own
+# default ("") then applies, the same value this would otherwise have
+# passed.
+PREVIEW_DEPLOYS_OVERRIDE=()
+if [ -n "${PREVIEW_DEPLOYS:-}" ]; then
+  PREVIEW_DEPLOYS_OVERRIDE=("PreviewDeploys=${PREVIEW_DEPLOYS}")
+fi
+
 STACK_NAME="${STACK_NAME:-project-orchestrator-service}"
 STAGE="${STAGE:-prod}"
-PREVIEW_DEPLOYS="${PREVIEW_DEPLOYS:-}"
 SERVICE_COMMIT="$(git -C "$(dirname "${BASH_SOURCE[0]}")/.." rev-parse HEAD)"
 
 # node P2-N015 (I4) — read back `live`'s actual current FunctionVersion
@@ -174,12 +184,12 @@ sam deploy \
     "Stage=${STAGE}" \
     "AuthTokenSecretName=${AUTH_TOKEN_SECRET_NAME}" \
     "McpProjects=${MCP_PROJECTS}" \
-    "PreviewDeploys=${PREVIEW_DEPLOYS}" \
     "ServiceCommit=${SERVICE_COMMIT}" \
     "GithubAppId=${GITHUB_APP_ID}" \
     "GithubAppPrivateKeySecretName=${GITHUB_APP_PRIVATE_KEY_SECRET_NAME}" \
     "LiveVersion=${LIVE_VERSION}" \
-    ${VIEW_TOKEN_OVERRIDE[@]+"${VIEW_TOKEN_OVERRIDE[@]}"}
+    ${VIEW_TOKEN_OVERRIDE[@]+"${VIEW_TOKEN_OVERRIDE[@]}"} \
+    ${PREVIEW_DEPLOYS_OVERRIDE[@]+"${PREVIEW_DEPLOYS_OVERRIDE[@]}"}
 
 echo
 echo "== Endpoint =="

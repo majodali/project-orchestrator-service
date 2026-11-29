@@ -67,6 +67,25 @@ jobs:
     runs-on: ubuntu-latest
     environment: preview
     steps:
+      # ---- Checkout `main` only for the gate script below — this
+      # workflow already always runs as `main`'s own copy (GitHub never
+      # dispatches/schedules a pull request's own definition), but the
+      # *file* ./scripts/preview-gate-check.sh still has to be fetched
+      # onto the runner before that step can run it (P2-N099, fault C:
+      # #71 moved the gate into this script, and every run since has
+      # failed here with "No such file or directory" — there was no
+      # checkout at all before this point). Explicit `ref: main`, so
+      # the gate is always read from `main`, never from whatever the
+      # second Checkout below replaces the workspace with — the
+      # requirement criterion 4 states: a pull request's own copy of
+      # this script must never be the one that decides whether it is
+      # deployed.
+      - name: Checkout main (for the gate script only)
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: main
+          persist-credentials: false
+
       # ---- Criterion 2: decide what to deploy, and refuse a pull
       # request whose head repository is not this one, or that is not
       # open, naming it, before any AWS credential is configured
@@ -82,7 +101,12 @@ jobs:
           PREVIEW_SCHEDULE_ENABLED: ${{ vars.PREVIEW_SCHEDULE_ENABLED }}
         run: ./scripts/preview-gate-check.sh >> "$GITHUB_OUTPUT"
 
-      - name: Checkout
+      # ---- Replaces the workspace with what is actually deployed:
+      # the merge ref of a same-repository open pull request, or
+      # `main` again for the scheduled refresh — the gate step above
+      # already ran against `main`'s own copy regardless of which this
+      # checks out.
+      - name: Checkout the ref to deploy
         if: steps.gate.outputs.skip != 'true'
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
