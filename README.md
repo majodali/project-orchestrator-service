@@ -131,6 +131,12 @@ repository, the state file (the rebuild plan there,
   to the owner. Check nodes (`kind: "check"`) are hidden in the view
   and the plan unless they fail, are in flight or are selected, and
   count in no total.
+- `node_remove` refuses a node with a done descendant unless every one
+  is named in `confirmDone`: a done node contributed an outcome, so it
+  is never removed unseen (P2-N091, owner, 2026-11-28). The refusal
+  names each done descendant with its title; once named, the removal
+  commits and the journal line names every node removed, done or not.
+  The view has no remove action, so none needed the same change.
 - What the review of milestone 6's first days changed (owner,
   2026-11-16):
   - A failed verification hands the node back by itself. A reviewer

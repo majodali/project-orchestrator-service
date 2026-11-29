@@ -1160,7 +1160,10 @@ export function registerStateTools(
         "Removes an obsolete node with everything below it, their tasks and " +
         "their decisions, and commits; git keeps the history. A node that waited " +
         "for a removed one no longer does. Refused while a task is open under it. " +
-        "For work that will resume, hold or park the node instead.",
+        "Refused while a descendant is done unless every one is named in " +
+        "`confirmDone`: a done node contributed an outcome, so it is never " +
+        "removed unseen. The answer always lists every node removed, done or " +
+        "not. For work that will resume, hold or park the node instead.",
       inputSchema: {
         nodeId,
         reason: z
@@ -1168,6 +1171,14 @@ export function registerStateTools(
           .min(1)
           .describe(
             "Why the node is obsolete; goes in the commit and the journal.",
+          ),
+        confirmDone: z
+          .array(nodeId)
+          .optional()
+          .describe(
+            "Identifiers of done descendants seen and still to be removed. " +
+              "Required to cover every done descendant, or the removal is " +
+              "refused and nothing commits.",
           ),
         ...authorityFields,
         session: sessionField,
