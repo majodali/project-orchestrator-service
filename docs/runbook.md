@@ -1391,7 +1391,7 @@ commit this run deployed). This step did not exist for runs 1 to 8, and
 the workflow definition that runs is always `main`'s (criterion 1), so
 no dispatch can run it before this pull request merges.
 
-**Criterion 7, proven in full ahead of the merge (2026-11-29).** Run 11
+**Criterion 7, proven directly ahead of the merge (2026-11-29).** Run 11
 (`workflow_dispatch`, 19:03Z) deployed this pull request's merge ref
 (`refs/pull/69/merge`, commit `65e20a6e3c624e5bf06759b8ef98deda1480cddf`
 — confirmed against `git ls-remote` at the time) to the existing stack.
@@ -1400,9 +1400,27 @@ With `PREVIEW_MCP_AUTH_TOKEN` (O-prev-7), a session then called
 runs: `GET /health` → 200, and `POST /mcp/majodali/orchestrator-preview`
 (`service_identity`) → `{"commit": "65e20a6e3c624e5bf06759b8ef98deda1480cddf",
 "project": "majodali/orchestrator-preview", ...}`, matching the deployed
-merge-ref commit exactly. The step itself is proven by the first dispatch
-after this pull request merges, which this task's close says plainly
-rather than claiming the step ran.
+merge-ref commit exactly. Pull request #69 merged this behaviour onto
+`main` on 2026-11-29 at 20:51Z; the step's own first dispatch is below.
+
+**The endpoint-check step, run for real and fixed (2026-11-29).** Preview
+deploy run 13 (`workflow_dispatch`, 21:03Z) was this step's first run
+against `main`'s own workflow definition — dispatched against the
+still-open pull request #71 (node P2-N073's preview-gate fix). It failed
+at "Confirm the preview's own API Gateway endpoint" with
+`./scripts/preview-endpoint-check.sh: line 44: BASE_URL: unbound
+variable` — not the logic it checks, but a quote-matching fault in that
+line's `: "${ENDPOINT:?Set ENDPOINT to the stack's API Gateway base URL.}"`:
+the unescaped apostrophe in "the stack's" made bash's scan for a closing
+`'` swallow the real `BASE_URL` assignment as inert quoted text.
+Pull request #71's fix (commit `16e1018`, 21:11Z) rewords the message to
+drop the apostrophe and adds `test/previewEndpointCheck.test.ts`'s
+regression coverage. Preview deploy run 14 (`workflow_dispatch`, 21:13Z,
+the same pull request #71, now with the fix) passed all fourteen named
+steps, "Confirm the preview's own API Gateway endpoint" included:
+`GET /health` → 200 and `POST /mcp/majodali/orchestrator-preview`
+(`service_identity`) → the deployed commit, both read through the API
+Gateway endpoint itself rather than the Function URL.
 
 **Criteria 8 and 9, proven by run 8 (2026-11-29, pull request #69).**
 Run 8's first attempt created the stack from nothing (`live` started at
@@ -1625,24 +1643,29 @@ note.
   | `PREVIEW_VIEW_TOKEN_SECRET_NAME`                     | `project-orchestrator-service-preview/view-token` (O-prev-3)             |
   | `PREVIEW_MCP_PROJECTS`                               | `majodali/orchestrator-preview` (D150) — nothing else                    |
 
+  `PREVIEW_STACK_NAME` is provisioned here but read by neither
+  `.github/workflows/preview.yml` nor `.github/workflows/preview-teardown.yml`
+  (D195): both set the stack's name,
+  `project-orchestrator-service-preview`, as a literal in their own
+  workflow `env:` block instead. Both stand, as D195 chose; nothing else
+  about it changes.
+
   `AWS_REGION` is not repeated here: `.github/workflows/preview.yml`
   reads the same repository variable production's workflows do (O8) —
   there is one AWS account and region for both stacks.
 
-**Not yet proven.** Every criterion of node P2-N073 that needed a real
-run — 7 to 12 and 14 — now has one recorded above. What remains is not
-a criterion unmet but an ordering constraint already explained above
-(criterion 1, "the definition that runs is `main`'s"): the automated
-"Confirm the preview's own API Gateway endpoint" step
-(`scripts/preview-endpoint-check.sh`), added by this pull request,
-cannot itself be exercised by any dispatch until this pull request is
-on `main`, because `workflow_dispatch` and `schedule` only ever run the
-workflow file as it stands there. The behaviour that step checks is
-already proven directly, ahead of the merge, above ("Criterion 7,
-proven in full ahead of the merge"); its own first run is the first
-dispatch after the merge. Criterion 14 (no secret value anywhere) is a
-standing check on every run's log and every document change, not a
-one-time proof; nothing recorded in this section is a secret value.
+**Criteria 7 to 12 and 14, all now proven by a real run.** Every
+criterion of node P2-N073 that needed one has it recorded above. The
+automated "Confirm the preview's own API Gateway endpoint" step
+(`scripts/preview-endpoint-check.sh`), added by pull request #69, could
+not be exercised by any dispatch before that pull request was on `main`
+(criterion 1, "the definition that runs is `main`'s": `workflow_dispatch`
+and `schedule` only ever run the workflow file as it stands there) —
+runs 13 and 14 above, the first two dispatches after the merge, are that
+proof, the second once pull request #71's fix was in. Criterion 14 (no
+secret value anywhere) is a standing check on every run's log and every
+document change, not a one-time proof; nothing recorded in this section
+is a secret value.
 
 ## Pull-request checks (branch protection, O10)
 
