@@ -61,6 +61,10 @@ jobs:
       # action: set once majodali/methodology-tools' App installation
       # and project list are ready, per the plan's O1/O2).
       MCP_PROJECTS: ${{ vars.MCP_PROJECTS }}
+      # node P2-N074 — which repositories' pull requests a `verify`
+      # claim starts a preview run for. Optional: an unset repository
+      # variable answers "" here, scripts/deploy.sh's own default.
+      PREVIEW_DEPLOYS: ${{ vars.PREVIEW_DEPLOYS }}
     steps:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0

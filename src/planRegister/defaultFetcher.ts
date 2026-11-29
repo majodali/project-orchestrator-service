@@ -33,6 +33,8 @@ import { GithubAppPullRequests } from "./pullRequests.js";
 import type { PullRequests } from "./pullRequests.js";
 import { GithubAppPullRequestDetails } from "./pullRequestDetails.js";
 import type { PullRequestDetails } from "./pullRequestDetails.js";
+import { GithubAppPreviewDispatch } from "./previewDispatch.js";
+import type { PreviewDispatch } from "./previewDispatch.js";
 import { GithubAppRegisterFetcher } from "./registerFetcher.js";
 import type { CommitReader, RegisterFetcher } from "./registerFetcher.js";
 
@@ -143,6 +145,29 @@ export function getDefaultPullRequestDetails(
   return details;
 }
 
+const previewDispatchCache = new Map<string, GithubAppPreviewDispatch>();
+
+/** The preview dispatcher for one repository: its own App token
+ * (P2-N074). */
+export function getDefaultPreviewDispatch(
+  owner: string,
+  repo: string,
+  env: NodeJS.ProcessEnv = process.env,
+): PreviewDispatch {
+  const key = repoKey(owner, repo);
+  const cached = previewDispatchCache.get(key);
+  if (cached) return cached;
+  const result = loadGithubAppConfig(env);
+  if (!result.ok) {
+    throw new GithubAppNotConfiguredError(result.missing);
+  }
+  const dispatch = new GithubAppPreviewDispatch(
+    sharedTokenProvider(owner, repo, result.config),
+  );
+  previewDispatchCache.set(key, dispatch);
+  return dispatch;
+}
+
 const writerCache = new Map<string, GithubAppGitWriter>();
 
 /** The writer the state store commits through, for one repository:
@@ -216,6 +241,7 @@ export function resetDefaultRegisterFetcherForTests(): void {
   writerCache.clear();
   pullRequestsCache.clear();
   pullRequestDetailsCache.clear();
+  previewDispatchCache.clear();
   checksCache.clear();
   tokenProviders.clear();
 }
