@@ -1366,11 +1366,12 @@ credential, below).
 **The stable endpoint.** `project-orchestrator-service-preview`'s
 `Endpoint` stack output, printed by `.github/workflows/preview.yml`'s
 "Read stack outputs" step on every run. Last recorded
-`https://08f30bqr46.execute-api.us-west-2.amazonaws.com` (run 8,
-2026-11-29, against pull request #69). It changes every time the stack
-is deleted and recreated (see "How it is torn down" below), so a reader
-should treat this value as stale once a teardown has run since —
-several have, across runs 1 to 8; re-record it after the next one.
+`https://atdn9hupl2.execute-api.us-west-2.amazonaws.com` (run 12, job
+`141483297320`, 2026-11-29T20:29:12Z–20:30:24Z, recreating the stack
+from nothing after teardown run 5 cleared it — see "Criterion 12,
+proven in full" below). It changes every time the stack is deleted and
+recreated, so a reader should treat this value as stale once a
+teardown has run since; re-record it after the next one.
 
 **Confirming criterion 7 (the API Gateway endpoint itself).**
 `scripts/smoke-test.sh`, run against `PreprodEndpoint` (a Lambda
@@ -1501,6 +1502,25 @@ and both are now recorded:
   20:14:43Z) — unchanged before and after, read directly from that
   repository's default branch, not through the preview.
 
+**Criterion 12, proven in full (2026-11-29).** The teardown-and-recreate
+half, the only part still open after the readings above:
+
+- Preview teardown run 5 (run id `46306483807`), dispatched by the
+  owner, passed: 20:26:07Z–20:26:52Z, clearing the stack.
+- Preview deploy run 12 (run id `46306610376`, job `141483297320`), a
+  fresh dispatch against open pull request #69, passed:
+  20:27:32Z–20:30:24Z, all thirteen steps, recreating the stack from
+  nothing. Its "Read stack outputs" step printed the new `Endpoint`,
+  recorded above, in place of the one the teardown retired.
+- Production, read without any preview credential about five minutes
+  after the teardown finished (no reading was taken between the
+  teardown and the recreate): `GET /health` → 200, `service_identity`
+  → commit `75d44c7602074ebb8b4bc12d6617c2efd4d7e35d` on `live` — the
+  same commit as before the teardown (recorded above, around run 8).
+- The daily half was already shown by run 10, the scheduled run of
+  2026-11-29T15:41Z, which redeployed `main` onto the existing stack
+  and passed.
+
 **O-prev-1 to O-prev-5** are the five owner actions this feature cannot
 finish without; each is also named, verbatim, in node P2-N073's own
 note.
@@ -1549,16 +1569,20 @@ note.
   reads the same repository variable production's workflows do (O8) —
   there is one AWS account and region for both stacks.
 
-**Not yet proven.** Criteria 7 to 11 and 14 of node P2-N073 are now
-recorded above. Criterion 12's teardown-and-recreate half remains: a
-dispatch of `preview-teardown.yml`, production still answering
-afterward, and the next `preview.yml` run recreating the stack (with a
-new `Endpoint` to re-record here, per "How it is torn down" above).
-That dispatch is the owner's own action, the same as every other
-dispatch this node has needed (D182, D185, D187) — no session claims
-it for itself. Criterion 14 (no secret value anywhere) is a standing
-check on every run's log and every document change, not a one-time
-proof; nothing recorded above is a secret value.
+**Not yet proven.** Every criterion of node P2-N073 that needed a real
+run — 7 to 12 and 14 — now has one recorded above. What remains is not
+a criterion unmet but an ordering constraint already explained above
+(criterion 1, "the definition that runs is `main`'s"): the automated
+"Confirm the preview's own API Gateway endpoint" step
+(`scripts/preview-endpoint-check.sh`), added by this pull request,
+cannot itself be exercised by any dispatch until this pull request is
+on `main`, because `workflow_dispatch` and `schedule` only ever run the
+workflow file as it stands there. The behaviour that step checks is
+already proven directly, ahead of the merge, above ("Criterion 7,
+proven in full ahead of the merge"); its own first run is the first
+dispatch after the merge. Criterion 14 (no secret value anywhere) is a
+standing check on every run's log and every document change, not a
+one-time proof; nothing recorded in this section is a secret value.
 
 ## Pull-request checks (branch protection, O10)
 
