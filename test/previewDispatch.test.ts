@@ -7,6 +7,7 @@ import { node, stateJson, task } from "./support/states.js";
 import {
   FAKE_MCP_TOKEN,
   FakePreviewDispatch,
+  FakePullRequestDetails,
   FakePullRequests,
   FakeRepository,
   NOW,
@@ -57,10 +58,17 @@ function appOver(
   repo: FakeRepository,
   pullRequests = new FakePullRequests(),
   previewDispatch = new FakePreviewDispatch(),
+  pullRequestDetails = new FakePullRequestDetails(),
 ) {
   const store = new StateStore({ reader: repo, writer: repo, now: () => NOW });
   return createApp({
-    state: { store, now: () => NOW, pullRequests, previewDispatch },
+    state: {
+      store,
+      now: () => NOW,
+      pullRequests,
+      previewDispatch,
+      pullRequestDetails,
+    },
   });
 }
 
@@ -278,5 +286,165 @@ describe("a verify claim's preview dispatch (P2-N074)", () => {
       Record<string, unknown>
     >;
     expect(preview.map((p) => p.pullRequest)).toEqual([PR, SECOND_PR]);
+  });
+
+  it("does not dispatch a pull request in another repository, naming it not previewed (P2-N099, fault B)", async () => {
+    process.env.PREVIEW_DEPLOYS = DEPLOY;
+    const OTHER_REPO_PR = "majodali/another-repo#52";
+    const state = plan();
+    state.tasks.push(
+      task({ id: "T001", node: "P1-N002", pr: PR, step: "execute" }),
+      task({ id: "T002", node: "P1-N002", pr: OTHER_REPO_PR, step: "execute" }),
+    );
+    state.nodes[1]!.stage = "verifying";
+    state.nodes.push(
+      node({
+        id: "P1-N003",
+        title: "Verification of The part to build",
+        kind: "check",
+        stage: "specified",
+        parent: "P1-N002",
+        outcome: "P1-N002 is verified against its outcome.",
+      }),
+    );
+    const repo = repoWith(state);
+    const dispatch = new FakePreviewDispatch();
+    const app = appOver(repo, new FakePullRequests(), dispatch);
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N003",
+      step: "verify",
+    });
+    expect(opened.isError).toBeFalsy();
+    // Only the pull request in the previewed repository is dispatched.
+    expect(dispatch.calls).toEqual([
+      {
+        owner: "majodali",
+        repo: "project-orchestrator",
+        workflowFile: WORKFLOW,
+        pullRequestNumber: 51,
+      },
+    ]);
+    const preview = opened.structuredContent!.preview as Array<
+      Record<string, unknown>
+    >;
+    const other = preview.find((p) => p.pullRequest === OTHER_REPO_PR)!;
+    expect(other.dispatched).toBe(false);
+    expect(other.previewed).toBe(false);
+    expect(other.error).toContain("not in the previewed repository");
+    expect(other.error).toContain("majodali/project-orchestrator");
+  });
+
+  it("dispatches nothing, naming it not previewed, when a node's only pull request is in another repository (P2-N099, fault B)", async () => {
+    process.env.PREVIEW_DEPLOYS = DEPLOY;
+    const OTHER_REPO_PR = "majodali/another-repo#52";
+    const state = plan();
+    state.tasks.push(
+      task({ id: "T001", node: "P1-N002", pr: OTHER_REPO_PR, step: "execute" }),
+    );
+    state.nodes[1]!.stage = "verifying";
+    state.nodes.push(
+      node({
+        id: "P1-N003",
+        title: "Verification of The part to build",
+        kind: "check",
+        stage: "specified",
+        parent: "P1-N002",
+        outcome: "P1-N002 is verified against its outcome.",
+      }),
+    );
+    const repo = repoWith(state);
+    const dispatch = new FakePreviewDispatch();
+    const app = appOver(repo, new FakePullRequests(), dispatch);
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N003",
+      step: "verify",
+    });
+    expect(opened.isError).toBeFalsy();
+    expect(dispatch.calls).toEqual([]);
+    const preview = opened.structuredContent!.preview as Array<
+      Record<string, unknown>
+    >;
+    expect(preview).toEqual([
+      expect.objectContaining({
+        pullRequest: OTHER_REPO_PR,
+        dispatched: false,
+        previewed: false,
+      }),
+    ]);
+  });
+
+  it("does not dispatch a pull request already known merged or closed (P2-N099, fault B)", async () => {
+    process.env.PREVIEW_DEPLOYS = DEPLOY;
+    const state = plan();
+    state.tasks.push(
+      task({ id: "T001", node: "P1-N002", pr: PR, step: "execute" }),
+    );
+    state.nodes[1]!.stage = "verifying";
+    state.nodes.push(
+      node({
+        id: "P1-N003",
+        title: "Verification of The part to build",
+        kind: "check",
+        stage: "specified",
+        parent: "P1-N002",
+        outcome: "P1-N002 is verified against its outcome.",
+      }),
+    );
+    const repo = repoWith(state);
+    const dispatch = new FakePreviewDispatch();
+    const details = new FakePullRequestDetails();
+    details.set(PR, { open: false });
+    const app = appOver(repo, new FakePullRequests(), dispatch, details);
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N003",
+      step: "verify",
+    });
+    expect(opened.isError).toBeFalsy();
+    expect(dispatch.calls).toEqual([]);
+    const preview = opened.structuredContent!.preview as Array<
+      Record<string, unknown>
+    >;
+    expect(preview[0]!.dispatched).toBe(false);
+    expect(preview[0]!.error).toContain("not open");
+  });
+
+  it("dispatches a pull request it could not check, naming why in its own pullRequests field (P2-N099, fault B)", async () => {
+    process.env.PREVIEW_DEPLOYS = DEPLOY;
+    const state = plan();
+    state.tasks.push(
+      task({ id: "T001", node: "P1-N002", pr: PR, step: "execute" }),
+    );
+    state.nodes[1]!.stage = "verifying";
+    state.nodes.push(
+      node({
+        id: "P1-N003",
+        title: "Verification of The part to build",
+        kind: "check",
+        stage: "specified",
+        parent: "P1-N002",
+        outcome: "P1-N002 is verified against its outcome.",
+      }),
+    );
+    const repo = repoWith(state);
+    const dispatch = new FakePreviewDispatch();
+    const details = new FakePullRequestDetails();
+    details.fail(PR, "could not read it: HTTP 500");
+    const app = appOver(repo, new FakePullRequests(), dispatch, details);
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N003",
+      step: "verify",
+    });
+    expect(opened.isError).toBeFalsy();
+    expect(dispatch.calls.map((c) => c.pullRequestNumber)).toEqual([51]);
+    const preview = opened.structuredContent!.preview as Array<
+      Record<string, unknown>
+    >;
+    expect(preview[0]!.dispatched).toBe(true);
+    const pullRequests = opened.structuredContent!.pullRequests as {
+      unreadable: Array<{ ref: string; reason: string }>;
+    };
+    expect(pullRequests.unreadable).toEqual([
+      { ref: PR, reason: "could not read it: HTTP 500" },
+    ]);
   });
 });

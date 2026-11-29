@@ -1453,6 +1453,23 @@ adds them by hand, as on P2-N055 (D154); that merge deploys production,
 but changes only workflow and documentation files. Any fix the first
 runs find goes into a second pull request, on a new branch.
 
+**A workflow change cannot be previewed.** `.github/workflows/preview.yml`
+and `.github/workflows/preview-teardown.yml` run only as they stand on
+`main` — never a pull request's own copy of them (the paragraph above).
+So a pull request that changes one of these files, or a script they run
+before checking anything else out, cannot prove its own change by
+dispatching a preview on itself: the dispatch still runs the _old_
+workflow. Pull request #71 moved the preview gate into
+`scripts/preview-gate-check.sh`, which `preview.yml` ran before any
+checkout step existed in the workflow; every dispatch after #71 merged
+(including the scheduled one, node P2-N099) failed immediately with
+`./scripts/preview-gate-check.sh: No such file or directory`, because
+there was nothing on disk yet for that script to be. Node P2-N099 adds
+the missing checkout. For a workflow or gate-script change, the first
+real test is never a dispatch against the pull request that makes it:
+it is the first dispatch against a later, unrelated open pull request,
+or the next scheduled run, once the change is on `main`.
+
 **A first creation that fails.** If the stack's first `CreateStack`
 fails partway — a policy that does not yet match the role's actual
 resource names is one way this happens — CloudFormation's rollback can

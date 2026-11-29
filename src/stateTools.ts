@@ -669,10 +669,18 @@ export function registerStateTools(
    * adds no `preview` field at all). A failed dispatch, or a
    * misconfigured `PREVIEW_DEPLOYS`, is named in the result instead of
    * thrown: the claim has already committed, and never fails for this
-   * (criterion 7). */
+   * (criterion 7).
+   *
+   * `verification` is the same read `brief()` makes of the verified
+   * node's pull requests (P2-N087) — passed in rather than read again,
+   * so a pull request already known merged or closed (criterion 3) is
+   * never dispatched, and one this call could not read is dispatched
+   * anyway, its reason already named in the claim's own `pullRequests`
+   * field (criterion 3, "says it could not check"). */
   const previewForVerify = async (
     state: State,
     node: Node,
+    verification: PullRequestDetailsAnswer | undefined,
   ): Promise<Record<string, unknown> | undefined> => {
     if (node.kind !== "check" || node.parent === null) return undefined;
     const verified = state.nodes.find((n) => n.id === node.parent);
@@ -709,6 +717,37 @@ export function registerStateTools(
           dispatched: false,
           error: `${ref} is not owner/repo#number`,
           manualDispatch,
+        });
+        continue;
+      }
+      // Criterion 2: a pull request of the verified node can be in a
+      // repository other than the one `PREVIEW_DEPLOYS` configured for
+      // it (P2-N099, fault B) — `deploy` names only one repository's
+      // workflow and endpoint, and this pull request's number means
+      // nothing there. Named as not previewed; nothing is dispatched.
+      if (pr.owner !== deploy.owner || pr.repo !== deploy.repo) {
+        runs.push({
+          pullRequest: ref,
+          dispatched: false,
+          previewed: false,
+          error:
+            `${ref} is not in the previewed repository ` +
+            `${deploy.owner}/${deploy.repo}; not previewed.`,
+        });
+        continue;
+      }
+      // Criterion 3: skip a pull request already known (from
+      // `verification`, read once above) to be merged or closed — a
+      // preview only ever deploys an open pull request, and dispatching
+      // one would only fail at the workflow's own gate. A pull request
+      // this could not read is dispatched anyway; its reason is in this
+      // claim's own `pullRequests.unreadable` (P2-N087).
+      const known = verification?.readable.find((d) => d.ref === ref);
+      if (known !== undefined && !known.open) {
+        runs.push({
+          pullRequest: ref,
+          dispatched: false,
+          error: `${ref} is not open (merged or closed); a preview deploys an open pull request.`,
         });
         continue;
       }
@@ -754,6 +793,7 @@ export function registerStateTools(
     role: string,
     sha: string,
     includePullRequests = false,
+    precomputedVerification?: PullRequestDetailsAnswer,
   ): Promise<Record<string, unknown>> {
     const classes = classifyAll(state);
     const byId = new Map(state.nodes.map((n) => [n.id, n]));
@@ -763,11 +803,9 @@ export function registerStateTools(
       step === "execute" && node.stage === "verifying"
         ? failedCheckNode(node, childrenOf(state))
         : undefined;
-    const verification = await verificationPullRequests(
-      state,
-      node,
-      includePullRequests,
-    );
+    const verification =
+      precomputedVerification ??
+      (await verificationPullRequests(state, node, includePullRequests));
     return {
       node: {
         ...node,
@@ -951,6 +989,10 @@ export function registerStateTools(
         const done = opened!;
         const state = after!;
         const node = state.nodes.find((n) => n.id === input.nodeId)!;
+        const verification =
+          input.step === "verify"
+            ? await verificationPullRequests(state, node, true)
+            : undefined;
         return afterWrite(
           result,
           {
@@ -964,9 +1006,10 @@ export function registerStateTools(
               done.task.role ?? "",
               result.sha,
               input.step === "verify",
+              verification,
             )),
             ...(input.step === "verify"
-              ? ((await previewForVerify(state, node)) ?? {})
+              ? ((await previewForVerify(state, node, verification)) ?? {})
               : {}),
           },
           input.session,
