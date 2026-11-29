@@ -59,6 +59,21 @@ Parameters:
       stack with this parameter omitted fails to deploy rather than
       serving a misconfigured instance silently.
 
+  PreviewDeploys:
+    Type: String
+    Default: ""
+    Description: >
+      Comma-separated list of "<owner>/<repo>|<workflow file>|<endpoint>",
+      one per repository whose pull requests this deployment starts a
+      preview run for at `task_open` of a `verify` step (node P2-N074).
+      Unlike McpProjects, this has a default: an empty value means no
+      repository has a preview configured, and a `verify` claim
+      answers exactly as it did before this node. src/previewDeploys.ts
+      reads it; no code branches on a repository or project name for
+      this (D067). See docs/runbook.md's "Preview deployments" section
+      for the one item this deployment actually carries, and for the
+      App permission the dispatch itself needs (D152).
+
   ServiceCommit:
     Type: String
     Default: unknown
@@ -236,6 +251,10 @@ Resources:
       Environment:
         Variables:
           MCP_PROJECTS: !Ref McpProjects
+          # node P2-N074 — which repositories' pull requests a `verify`
+          # claim starts a preview run for. Empty by default: see the
+          # PreviewDeploys parameter above.
+          PREVIEW_DEPLOYS: !Ref PreviewDeploys
           SERVICE_COMMIT: !Ref ServiceCommit
           # Resolved by CloudFormation at deploy time from Secrets
           # Manager — never a literal in this template or in any

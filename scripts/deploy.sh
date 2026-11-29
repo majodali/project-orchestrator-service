@@ -45,12 +45,22 @@
 #                                   it was.
 #
 # Optional:
-#   STACK_NAME    Default: project-orchestrator-service
-#   STAGE         Default: prod — a deployment label only (resource
-#                 tag), NOT the API Gateway stage. The HTTP API's
-#                 stage is fixed to $default in template.yaml so the
-#                 endpoint carries no stage segment; see that file's
-#                 Stage parameter and HttpApi resource for why.
+#   STACK_NAME       Default: project-orchestrator-service
+#   STAGE            Default: prod — a deployment label only (resource
+#                    tag), NOT the API Gateway stage. The HTTP API's
+#                    stage is fixed to $default in template.yaml so the
+#                    endpoint carries no stage segment; see that file's
+#                    Stage parameter and HttpApi resource for why.
+#   PREVIEW_DEPLOYS  Comma-separated list of
+#                    "<owner>/<repo>|<workflow file>|<endpoint>", one
+#                    per repository whose pull requests the service
+#                    starts a preview run for at `task_open` of a
+#                    `verify` step (node P2-N074; see docs/runbook.md,
+#                    "Preview deployments"). Unlike MCP_PROJECTS, this
+#                    is optional: unset means no repository has a
+#                    preview configured, and template.yaml's
+#                    PreviewDeploys parameter defaults to the same
+#                    empty value this script passes when it is unset.
 
 set -euo pipefail
 
@@ -72,6 +82,7 @@ fi
 
 STACK_NAME="${STACK_NAME:-project-orchestrator-service}"
 STAGE="${STAGE:-prod}"
+PREVIEW_DEPLOYS="${PREVIEW_DEPLOYS:-}"
 SERVICE_COMMIT="$(git -C "$(dirname "${BASH_SOURCE[0]}")/.." rev-parse HEAD)"
 
 # node P2-N015 (I4) — read back `live`'s actual current FunctionVersion
@@ -163,6 +174,7 @@ sam deploy \
     "Stage=${STAGE}" \
     "AuthTokenSecretName=${AUTH_TOKEN_SECRET_NAME}" \
     "McpProjects=${MCP_PROJECTS}" \
+    "PreviewDeploys=${PREVIEW_DEPLOYS}" \
     "ServiceCommit=${SERVICE_COMMIT}" \
     "GithubAppId=${GITHUB_APP_ID}" \
     "GithubAppPrivateKeySecretName=${GITHUB_APP_PRIVATE_KEY_SECRET_NAME}" \

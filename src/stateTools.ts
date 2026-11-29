@@ -68,12 +68,14 @@ import {
   GithubAppNotConfiguredError,
   getDefaultCommitReader,
   getDefaultGitWriter,
+  getDefaultPreviewDispatch,
   getDefaultPullRequestDetails,
   getDefaultPullRequests,
 } from "./planRegister/defaultFetcher.js";
 import { GitConflictError, GitWriteError } from "./planRegister/gitWriter.js";
 import {
   NotMergeableError,
+  parsePullRequestRef,
   PullRequestError,
   ensureMerged,
   type PullRequests,
@@ -82,6 +84,11 @@ import type {
   PullRequestDetails,
   PullRequestDetailsAnswer,
 } from "./planRegister/pullRequestDetails.js";
+import {
+  PreviewDispatchError,
+  type PreviewDispatch,
+} from "./planRegister/previewDispatch.js";
+import { findPreviewDeploy, loadPreviewDeploys } from "./previewDeploys.js";
 import { GithubFetchError } from "./planRegister/registerFetcher.js";
 import { requirePendingDocs } from "./pendingDocs.js";
 import { defaultFireRuntime } from "./fire/default.js";
@@ -119,6 +126,10 @@ export interface StateToolsOptions {
   /** Test-only: the pull request detail reader (P2-N087), for a
    * `verify` step's claim. Production uses the App. */
   pullRequestDetails?: PullRequestDetails;
+  /** Test-only: the preview-run dispatcher (P2-N074), for a `verify`
+   * step's claim on a node with a preview configured. Production uses
+   * the App. */
+  previewDispatch?: PreviewDispatch;
   now?: () => Date;
   /** The project this server's endpoint path resolved to (P2-N054,
    * design 1, S2): required in production, where `store` and
@@ -184,7 +195,8 @@ export function describeError(err: unknown): string {
     err instanceof PullRequestError ||
     err instanceof GithubAppAuthError ||
     err instanceof GithubFetchError ||
-    err instanceof GitWriteError
+    err instanceof GitWriteError ||
+    err instanceof PreviewDispatchError
   ) {
     return `${err.message} (HTTP ${err.status}): ${err.body}`;
   }
@@ -329,6 +341,13 @@ export function registerStateTools(
     (() => {
       const { owner, repo } = requireProject();
       return getDefaultPullRequestDetails(owner, repo);
+    })();
+
+  const previewDispatch = (): PreviewDispatch =>
+    options.previewDispatch ??
+    (() => {
+      const { owner, repo } = requireProject();
+      return getDefaultPreviewDispatch(owner, repo);
     })();
 
   // Lazy, like `store()` and `pullRequests()` above, and for the same
@@ -641,6 +660,89 @@ export function registerStateTools(
     }
   };
 
+  /** For a `verify` step's claim only (P2-N074, criterion 3: never
+   * `task_next`'s preview): when the verified node's repository has a
+   * preview configured in `PREVIEW_DEPLOYS` and carries a pull
+   * request, starts that pull request's preview run. A deployment
+   * with no preview configured for that repository answers exactly as
+   * it did before this node (criterion 6: `undefined`, so the caller
+   * adds no `preview` field at all). A failed dispatch, or a
+   * misconfigured `PREVIEW_DEPLOYS`, is named in the result instead of
+   * thrown: the claim has already committed, and never fails for this
+   * (criterion 7). */
+  const previewForVerify = async (
+    state: State,
+    node: Node,
+  ): Promise<Record<string, unknown> | undefined> => {
+    if (node.kind !== "check" || node.parent === null) return undefined;
+    const verified = state.nodes.find((n) => n.id === node.parent);
+    if (!verified) return undefined;
+    const refs = pullRequestsOf(state, verified.id);
+    if (refs.length === 0) return undefined;
+
+    const loaded = loadPreviewDeploys();
+    if (!loaded.ok) {
+      return {
+        preview: {
+          error: `preview not checked: ${loaded.missing.join("; ")}`,
+        },
+      };
+    }
+    const [owner, repo] = repositoryOf(verified, state).split("/") as [
+      string,
+      string,
+    ];
+    const deploy = findPreviewDeploy(loaded.deploys, owner, repo);
+    if (!deploy) return undefined;
+
+    const runs: Record<string, unknown>[] = [];
+    for (const ref of refs) {
+      const pr = parsePullRequestRef(ref);
+      const runsUrl = `https://github.com/${deploy.owner}/${deploy.repo}/actions/workflows/${deploy.workflowFile}`;
+      const manualDispatch =
+        `dispatch it by hand: the Actions tab's "Run workflow" on ${runsUrl}, ` +
+        `or \`gh workflow run ${deploy.workflowFile} -R ${deploy.owner}/${deploy.repo}` +
+        `${pr ? ` -f pull_request_number=${pr.number}` : ""}\`.`;
+      if (!pr) {
+        runs.push({
+          pullRequest: ref,
+          dispatched: false,
+          error: `${ref} is not owner/repo#number`,
+          manualDispatch,
+        });
+        continue;
+      }
+      try {
+        await previewDispatch().dispatch({
+          owner: deploy.owner,
+          repo: deploy.repo,
+          workflowFile: deploy.workflowFile,
+          pullRequestNumber: pr.number,
+        });
+        runs.push({
+          pullRequest: ref,
+          endpoint: deploy.endpoint,
+          workflow: `${deploy.owner}/${deploy.repo} ${deploy.workflowFile}`,
+          dispatched: true,
+          runsUrl,
+          note:
+            "workflow_dispatch answers no run identifier; the run takes a " +
+            "moment to appear in the list at runsUrl. The service does not poll for it.",
+        });
+      } catch (err) {
+        runs.push({
+          pullRequest: ref,
+          endpoint: deploy.endpoint,
+          workflow: `${deploy.owner}/${deploy.repo} ${deploy.workflowFile}`,
+          dispatched: false,
+          error: describeError(err),
+          manualDispatch,
+        });
+      }
+    }
+    return { preview: runs };
+  };
+
   /** What a session needs to start on a node: the node in full, its
    * step and role, its documents, its ancestors, the tasks that ran on
    * it, and the decisions it reads first. */
@@ -863,6 +965,9 @@ export function registerStateTools(
               result.sha,
               input.step === "verify",
             )),
+            ...(input.step === "verify"
+              ? ((await previewForVerify(state, node)) ?? {})
+              : {}),
           },
           input.session,
         );

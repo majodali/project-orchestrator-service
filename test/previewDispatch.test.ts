@@ -1,0 +1,282 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { createApp } from "../src/httpApp.js";
+import { StateStore } from "../src/model/store.js";
+import type { State } from "../src/model/schema.js";
+import { node, stateJson, task } from "./support/states.js";
+import {
+  FAKE_MCP_TOKEN,
+  FakePreviewDispatch,
+  FakePullRequests,
+  FakeRepository,
+  NOW,
+  SHA_A,
+  viewEnv,
+} from "./support/view.js";
+
+/**
+ * At `task_open` of a `verify` step, when the verified node's
+ * repository has a preview configured in `PREVIEW_DEPLOYS` and
+ * carries a pull request, the service dispatches that pull request's
+ * preview run (P2-N074).
+ */
+
+const ORIGINAL_ENV = { ...process.env };
+const PR = "majodali/project-orchestrator#51";
+const WORKFLOW = ".github/workflows/preview.yml";
+const ENDPOINT = "https://preview.example.execute-api.us-west-2.amazonaws.com";
+const DEPLOY = `majodali/project-orchestrator|${WORKFLOW}|${ENDPOINT}`;
+
+/** A broken-down root with one specified leaf. */
+function plan(): State {
+  return {
+    schema: 0,
+    project: "majodali/project-orchestrator",
+    nodes: [
+      node({ id: "P1-N001", title: "The line of work", stage: "broken-down" }),
+      node({
+        id: "P1-N002",
+        title: "The part to build",
+        stage: "specified",
+        parent: "P1-N001",
+      }),
+    ],
+    tasks: [],
+    decisions: [],
+  };
+}
+
+function repoWith(state: State): FakeRepository {
+  const repo = new FakeRepository();
+  repo.heads.set("main", SHA_A);
+  repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+  return repo;
+}
+
+function appOver(
+  repo: FakeRepository,
+  pullRequests = new FakePullRequests(),
+  previewDispatch = new FakePreviewDispatch(),
+) {
+  const store = new StateStore({ reader: repo, writer: repo, now: () => NOW });
+  return createApp({
+    state: { store, now: () => NOW, pullRequests, previewDispatch },
+  });
+}
+
+async function call(
+  app: ReturnType<typeof createApp>,
+  name: string,
+  args: Record<string, unknown> = {},
+) {
+  const res = await app.request("/mcp", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+      Authorization: `Bearer ${FAKE_MCP_TOKEN}`,
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name, arguments: args },
+    }),
+  });
+  const body = (await res.json()) as { result: Record<string, unknown> };
+  return body.result as {
+    isError?: boolean;
+    structuredContent?: Record<string, unknown>;
+    content: Array<{ text: string }>;
+  };
+}
+
+/** Executes P1-N002 on `PR` and closes; answers the app. */
+async function executed(
+  repo: FakeRepository,
+  prs: FakePullRequests,
+  previewDispatch = new FakePreviewDispatch(),
+) {
+  const app = appOver(repo, prs, previewDispatch);
+  prs.set(PR, { headSha: "1".repeat(40) });
+  await call(app, "task_open", { nodeId: "P1-N002", step: "execute" });
+  const closed = await call(app, "task_close", {
+    taskId: "T001",
+    status: "closed",
+    summary: "Built.",
+    pr: PR,
+  });
+  expect(closed.isError).toBeFalsy();
+  return app;
+}
+
+beforeEach(() => viewEnv());
+afterEach(() => {
+  process.env = { ...ORIGINAL_ENV };
+});
+
+describe("a verify claim's preview dispatch (P2-N074)", () => {
+  it("dispatches the pull request's preview run when the repository has one configured", async () => {
+    process.env.PREVIEW_DEPLOYS = DEPLOY;
+    const repo = repoWith(plan());
+    const prs = new FakePullRequests();
+    const dispatch = new FakePreviewDispatch();
+    const app = await executed(repo, prs, dispatch);
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N003",
+      step: "verify",
+    });
+    expect(opened.isError).toBeFalsy();
+    expect(dispatch.calls).toEqual([
+      {
+        owner: "majodali",
+        repo: "project-orchestrator",
+        workflowFile: WORKFLOW,
+        pullRequestNumber: 51,
+      },
+    ]);
+    expect(opened.structuredContent!.preview).toEqual([
+      {
+        pullRequest: PR,
+        endpoint: ENDPOINT,
+        workflow: `majodali/project-orchestrator ${WORKFLOW}`,
+        dispatched: true,
+        runsUrl: `https://github.com/majodali/project-orchestrator/actions/workflows/${WORKFLOW}`,
+        note: expect.stringContaining("answers no run identifier"),
+      },
+    ]);
+  });
+
+  it("names a failed dispatch, with the manual fallback, and still commits the claim", async () => {
+    process.env.PREVIEW_DEPLOYS = DEPLOY;
+    const repo = repoWith(plan());
+    const prs = new FakePullRequests();
+    const dispatch = new FakePreviewDispatch();
+    dispatch.failNext("could not dispatch: HTTP 403");
+    const app = await executed(repo, prs, dispatch);
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N003",
+      step: "verify",
+    });
+    expect(opened.isError).toBeFalsy();
+    expect(opened.structuredContent!.taskId).toBe("T002");
+    const preview = opened.structuredContent!.preview as Array<
+      Record<string, unknown>
+    >;
+    expect(preview[0]!.dispatched).toBe(false);
+    expect(preview[0]!.error).toContain("could not dispatch: HTTP 403");
+    expect(preview[0]!.manualDispatch).toContain("gh workflow run");
+    expect(preview[0]!.manualDispatch).toContain("-f pull_request_number=51");
+  });
+
+  it("answers exactly as it did before this node when no preview is configured", async () => {
+    const repo = repoWith(plan());
+    const prs = new FakePullRequests();
+    const dispatch = new FakePreviewDispatch();
+    const app = await executed(repo, prs, dispatch);
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N003",
+      step: "verify",
+    });
+    expect(opened.isError).toBeFalsy();
+    expect(opened.structuredContent!.preview).toBeUndefined();
+    expect(dispatch.calls).toEqual([]);
+  });
+
+  it("answers exactly as it did before this node when the verified repository has no preview in the list", async () => {
+    process.env.PREVIEW_DEPLOYS =
+      "majodali/some-other-repo|.github/workflows/preview.yml|https://other.example";
+    const repo = repoWith(plan());
+    const prs = new FakePullRequests();
+    const dispatch = new FakePreviewDispatch();
+    const app = await executed(repo, prs, dispatch);
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N003",
+      step: "verify",
+    });
+    expect(opened.structuredContent!.preview).toBeUndefined();
+    expect(dispatch.calls).toEqual([]);
+  });
+
+  it("names a misconfigured PREVIEW_DEPLOYS rather than guessing, and still commits the claim", async () => {
+    process.env.PREVIEW_DEPLOYS = "not-a-valid-item";
+    const repo = repoWith(plan());
+    const prs = new FakePullRequests();
+    const dispatch = new FakePreviewDispatch();
+    const app = await executed(repo, prs, dispatch);
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N003",
+      step: "verify",
+    });
+    expect(opened.isError).toBeFalsy();
+    expect(opened.structuredContent!.taskId).toBe("T002");
+    expect(
+      (opened.structuredContent!.preview as Record<string, unknown>).error,
+    ).toContain("PREVIEW_DEPLOYS");
+    expect(dispatch.calls).toEqual([]);
+  });
+
+  it("dispatches nothing when a node has no pull request yet", async () => {
+    process.env.PREVIEW_DEPLOYS = DEPLOY;
+    const repo = repoWith(plan());
+    const dispatch = new FakePreviewDispatch();
+    const app = appOver(repo, new FakePullRequests(), dispatch);
+    await call(app, "task_open", { nodeId: "P1-N002", step: "execute" });
+    const closed = await call(app, "task_close", {
+      taskId: "T001",
+      status: "closed",
+      summary: "Built.",
+      branch: "t001-p1-n002-build",
+    });
+    expect(closed.isError).toBeFalsy();
+    expect(dispatch.calls).toEqual([]);
+  });
+
+  it("is never dispatched by task_next, only by the claim itself", async () => {
+    process.env.PREVIEW_DEPLOYS = DEPLOY;
+    const repo = repoWith(plan());
+    const prs = new FakePullRequests();
+    const dispatch = new FakePreviewDispatch();
+    const app = await executed(repo, prs, dispatch);
+    const next = await call(app, "task_next", { role: "reviewer" });
+    expect(next.structuredContent!.next).toMatchObject({ step: "verify" });
+    expect(
+      (next.structuredContent!.next as Record<string, unknown>).preview,
+    ).toBeUndefined();
+    expect(dispatch.calls).toEqual([]);
+  });
+
+  it("dispatches each of a node's several pull requests", async () => {
+    process.env.PREVIEW_DEPLOYS = DEPLOY;
+    const SECOND_PR = "majodali/project-orchestrator#52";
+    const state = plan();
+    state.tasks.push(
+      task({ id: "T001", node: "P1-N002", pr: PR, step: "execute" }),
+      task({ id: "T002", node: "P1-N002", pr: SECOND_PR, step: "execute" }),
+    );
+    state.nodes[1]!.stage = "verifying";
+    state.nodes.push(
+      node({
+        id: "P1-N003",
+        title: "Verification of The part to build",
+        kind: "check",
+        stage: "specified",
+        parent: "P1-N002",
+        outcome: "P1-N002 is verified against its outcome.",
+      }),
+    );
+    const repo = repoWith(state);
+    const dispatch = new FakePreviewDispatch();
+    const app = appOver(repo, new FakePullRequests(), dispatch);
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N003",
+      step: "verify",
+    });
+    expect(opened.isError).toBeFalsy();
+    expect(dispatch.calls.map((c) => c.pullRequestNumber)).toEqual([51, 52]);
+    const preview = opened.structuredContent!.preview as Array<
+      Record<string, unknown>
+    >;
+    expect(preview.map((p) => p.pullRequest)).toEqual([PR, SECOND_PR]);
+  });
+});

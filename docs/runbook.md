@@ -836,15 +836,16 @@ _name_, a GitHub App's public identifier, or an IAM role ARN (not a
 secret category — see the row's own note below), exactly as decision
 "O8" in the plan describes:
 
-| Repository variable name                     | Feeds `scripts/deploy.sh`'s                                                                                                                          | Value                                                                                                 |
-| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `AWS_REGION`                                 | `AWS_REGION`                                                                                                                                         | the region chosen under O1                                                                            |
-| `AUTH_TOKEN_SECRET_NAME`                     | `AUTH_TOKEN_SECRET_NAME`                                                                                                                             | `project-orchestrator-service/mcp-auth-token` (Step 1)                                                |
-| `SERVICE_GITHUB_APP_ID`                      | `GITHUB_APP_ID`                                                                                                                                      | the App's numeric ID (Step 2)                                                                         |
-| `SERVICE_GITHUB_APP_PRIVATE_KEY_SECRET_NAME` | `GITHUB_APP_PRIVATE_KEY_SECRET_NAME`                                                                                                                 | `project-orchestrator-service/github-app-private-key` (Step 2)                                        |
-| `MCP_PROJECTS`                               | `MCP_PROJECTS`                                                                                                                                       | the deployment's project list (node P2-N054; see "Adding a project" in Step 3)                        |
-| `VIEW_TOKEN_SECRET_NAME`                     | `VIEW_TOKEN_SECRET_NAME`                                                                                                                             | `project-orchestrator-service/view-token` (O-view-3; see "The web view" below)                        |
-| `AWS_DEPLOY_ROLE_ARN`                        | not fed to `scripts/deploy.sh` — read directly by `.github/workflows/deploy.yml` and `.github/workflows/oidc-preflight.yml`'s `role-to-assume` input | the deploy role's full ARN, `arn:aws:iam::<ACCOUNT_ID>:role/project-orchestrator-service-deploy` (O7) |
+| Repository variable name                     | Feeds `scripts/deploy.sh`'s                                                                                                                          | Value                                                                                                        |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `AWS_REGION`                                 | `AWS_REGION`                                                                                                                                         | the region chosen under O1                                                                                   |
+| `AUTH_TOKEN_SECRET_NAME`                     | `AUTH_TOKEN_SECRET_NAME`                                                                                                                             | `project-orchestrator-service/mcp-auth-token` (Step 1)                                                       |
+| `SERVICE_GITHUB_APP_ID`                      | `GITHUB_APP_ID`                                                                                                                                      | the App's numeric ID (Step 2)                                                                                |
+| `SERVICE_GITHUB_APP_PRIVATE_KEY_SECRET_NAME` | `GITHUB_APP_PRIVATE_KEY_SECRET_NAME`                                                                                                                 | `project-orchestrator-service/github-app-private-key` (Step 2)                                               |
+| `MCP_PROJECTS`                               | `MCP_PROJECTS`                                                                                                                                       | the deployment's project list (node P2-N054; see "Adding a project" in Step 3)                               |
+| `VIEW_TOKEN_SECRET_NAME`                     | `VIEW_TOKEN_SECRET_NAME`                                                                                                                             | `project-orchestrator-service/view-token` (O-view-3; see "The web view" below)                               |
+| `PREVIEW_DEPLOYS`                            | `PREVIEW_DEPLOYS`                                                                                                                                    | optional (node P2-N074; see "Preview deployments" below); unset means no repository has a preview configured |
+| `AWS_DEPLOY_ROLE_ARN`                        | not fed to `scripts/deploy.sh` — read directly by `.github/workflows/deploy.yml` and `.github/workflows/oidc-preflight.yml`'s `role-to-assume` input | the deploy role's full ARN, `arn:aws:iam::<ACCOUNT_ID>:role/project-orchestrator-service-deploy` (O7)        |
 
 > **Added 2026-09-02 (node P2-N016, task T034).** This section
 > originally listed five repository variables; `AWS_DEPLOY_ROLE_ARN`
@@ -882,11 +883,15 @@ env:
   GITHUB_APP_PRIVATE_KEY_SECRET_NAME: ${{ vars.SERVICE_GITHUB_APP_PRIVATE_KEY_SECRET_NAME }}
   MCP_PROJECTS: ${{ vars.MCP_PROJECTS }}
   VIEW_TOKEN_SECRET_NAME: ${{ vars.VIEW_TOKEN_SECRET_NAME }}
+  PREVIEW_DEPLOYS: ${{ vars.PREVIEW_DEPLOYS }}
 ```
 
-The last line was added by node P2-N021 (owner action O-view-3, "The
-web view" below). The smoke test's fourth check reads the same
-variable.
+The `VIEW_TOKEN_SECRET_NAME` line was added by node P2-N021 (owner
+action O-view-3, "The web view" below); the smoke test's fourth check
+reads the same variable. The `PREVIEW_DEPLOYS` line was added by node
+P2-N074 ("Preview deployments" below) — optional, so an unset
+repository variable still deploys (`vars.PREVIEW_DEPLOYS` answers "",
+`scripts/deploy.sh`'s own default for it).
 
 ### Where `GITHUB_` may and may not appear
 
@@ -1477,6 +1482,55 @@ the stable endpoint above once it has.
 `PREVIEW_DEPLOYS` — node P2-N074's setting, the comma-separated list of
 previews the service itself dispatches at `task_open` of a `verify`
 step. The two are not interchangeable.)
+
+**Dispatching a preview from the service (node P2-N074).** At
+`task_open` of a `verify` step, when the verified node's repository
+has a preview configured and that node carries a pull request, the
+service itself calls `workflow_dispatch` on that pull request's
+number — no person, and no `verify` step, needs to run "How a preview
+is started" above by hand for a repository this covers.
+`src/previewDeploys.ts` reads this from one environment variable,
+`PREVIEW_DEPLOYS` — a comma-separated list of
+`<owner>/<repo>|<workflow file>|<endpoint>`, one item per repository;
+a malformed or duplicate item is refused, naming what was required and
+what was found (RU-013), and never fails the claim itself: the
+`task_open` answer names the refusal, or a failed dispatch, with the
+manual dispatch above as the fallback, since the claim has already
+committed. No code in `src/` branches on a repository or project name
+for this (D067) — everything repository-shaped comes from
+`PREVIEW_DEPLOYS` itself. `workflow_dispatch` answers no run
+identifier, so the `task_open` answer names the workflow's own run
+list instead and says the run takes a moment to appear there; the
+service does not poll for it. Only `task_open` ever dispatches —
+reading the offered work with `task_next` cannot start a deployment.
+
+This deployment's own one item, once O-prev-6 below sets it:
+
+```
+majodali/project-orchestrator-service|.github/workflows/preview.yml|https://atdn9hupl2.execute-api.us-west-2.amazonaws.com
+```
+
+(the endpoint is "The stable endpoint" recorded above; re-set this
+variable's value after a teardown and recreate changes it, the same
+as that section says to re-record it).
+
+**The App permission the dispatch needs (D152).** The GitHub App this
+deployment's own `GITHUB_APP_ID` names — the one `plan_read` and the
+write tools already use, Step 2 above — needs `Actions: Read and
+write` on `majodali/project-orchestrator-service` in addition to the
+`Contents` and `Pull requests` permissions Step 2 already grants it.
+Add it from that App's settings page, **Permissions & events** →
+**Repository permissions** → **Actions**. No log line and no refusal
+message this node's code writes ever carries a token (criterion 8) —
+only the dispatch call itself, over HTTPS, ever sees the App's
+installation token.
+
+**O-prev-6 — the owner action this node cannot finish without
+(D152).** Grant the production App `Actions: Read and write` on
+`majodali/project-orchestrator-service` as above, and set the
+repository variable `PREVIEW_DEPLOYS` (O8's table above) to this
+deployment's one item, also given above. It comes after child B's
+first run, which is what printed the endpoint that item carries.
 
 **Criteria 10 and 11, both now proven.** Needed something no session
 held on its own — the owner's production AWS access, and O-prev-7 —
