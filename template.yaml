@@ -326,6 +326,15 @@ Resources:
 
   PreprodFunctionUrl:
     Type: AWS::Lambda::Url
+    # Qualifier below names PreprodAlias by its literal alias name, not
+    # a !Ref, so CloudFormation sees no implicit dependency and may try
+    # to create this resource before the alias exists (preview run 6,
+    # 2026-11-28: CREATE_FAILED, "Function does not exist", because the
+    # alias had not yet been created). Every other resource in this
+    # template that names another one does so through !Ref or !Sub on
+    # a logical ID, which is itself a dependency; this is the only
+    # literal-name reference in the file.
+    DependsOn: PreprodAlias
     Properties:
       TargetFunctionArn: !Ref McpFunction
       Qualifier: preprod

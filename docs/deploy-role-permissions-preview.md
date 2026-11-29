@@ -185,7 +185,10 @@ the filled-in version (S-001).
         "apigateway:POST",
         "apigateway:GET",
         "apigateway:PATCH",
-        "apigateway:DELETE"
+        "apigateway:DELETE",
+        "apigateway:PUT",
+        "apigateway:TagResource",
+        "apigateway:UntagResource"
       ],
       "Resource": "*"
     },
@@ -203,13 +206,34 @@ the filled-in version (S-001).
 }
 ```
 
-`CloudFormationSamManagedArtifactStack`, `ApiGatewayV2AuthoringHasNoResourceLevelPermissions` and the two
-`Resource: "*"` statements are identical to the production policy's —
-the managed artifact bucket's own stack and HTTP API authoring have no
+`CloudFormationSamManagedArtifactStack` and the two `Resource: "*"`
+statements for `cloudformation:GetTemplateSummary` are identical to the
+production policy's — the managed artifact bucket's own stack has no
 narrower, resource-level form to scope to (see the production
 document's own entries for these `Sid`s for the citations); sharing
 the one managed bucket across both stacks is the same `--resolve-s3`
 default both deploys use, not a widening introduced here.
+
+`ApiGatewayV2AuthoringHasNoResourceLevelPermissions` carries three
+actions — `apigateway:PUT`, `apigateway:TagResource` and
+`apigateway:UntagResource` — the production document's copy of this
+statement does not. HTTP API authoring has no resource-level
+permissions at all (the same citation the production document gives
+for its four actions), so there is no narrower form to scope any of
+these seven to either. `PUT` creates the `HttpApi` resource itself
+(`AWS::ApiGatewayV2::Api`); `TagResource` and `UntagResource` apply
+`template.yaml`'s `Tags: Stage: !Ref Stage` to the API and its default
+stage. Preview runs 4 and 5 (2026-11-28) each failed on one of these
+three while creating the stack from nothing — `not authorized to
+perform: apigateway:PUT` creating `HttpApi`, then `not authorized to
+perform: apigateway:TagResource` creating the default stage — and the
+owner applied them to the role directly. The production deploy role
+has only ever updated a stack the owner first created by hand with
+their own login, so it has never exercised creating one from nothing
+and this gap was never found there. Whether
+`docs/deploy-role-permissions.md` should gain the same three actions,
+for the same reason, is a question for the owner (this document does
+not decide another document's policy).
 
 ## The naming caveat (carried from the production document, and the 64-character cut it does not hit)
 
