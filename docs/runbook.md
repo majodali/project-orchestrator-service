@@ -1365,12 +1365,38 @@ credential, below).
 
 **The stable endpoint.** `project-orchestrator-service-preview`'s
 `Endpoint` stack output, printed by `.github/workflows/preview.yml`'s
-"Read stack outputs" step on every run. **Not yet measured** — no run
-has happened yet (this section is written before O-prev-1 to O-prev-5,
-per I8's ordering). Record it here after the first run. It changes
-every time the stack is deleted and recreated (see "How it is torn
-down" below), so a reader should treat a recorded value as stale once a
-teardown has run since.
+"Read stack outputs" step on every run. Last recorded
+`https://08f30bqr46.execute-api.us-west-2.amazonaws.com` (run 8,
+2026-11-29, against pull request #69). It changes every time the stack
+is deleted and recreated (see "How it is torn down" below), so a reader
+should treat this value as stale once a teardown has run since —
+several have, across runs 1 to 8; re-record it after the next one.
+
+**Confirming criterion 7 (the API Gateway endpoint itself).**
+`scripts/smoke-test.sh`, run against `PreprodEndpoint` (a Lambda
+Function URL), never touches API Gateway routing at all — the fault
+class node P2-N054 found (a route missing from `template.yaml` answers
+API Gateway's own 404, not the application's) would pass that check
+silently. `preview.yml`'s own "Confirm the preview's own API Gateway
+endpoint" step (`scripts/preview-endpoint-check.sh`), run after `live`
+is promoted, calls `Endpoint` itself: `GET /health` (200) and
+`POST /mcp/<owner>/<repo>` (`service_identity`, checked against the
+commit this run deployed). This step did not exist for runs 1 to 8; the
+next dispatch against an open pull request is this node's first proof
+of criterion 7 in full — `/health` on `Endpoint` was confirmed 200 by
+hand during run 8's window (2026-11-29), but `/mcp/<owner>/<repo>`
+through `Endpoint` was not yet exercised at all before this step
+existed.
+
+**Criteria 8 and 9, proven by run 8 (2026-11-29, pull request #69).**
+Run 8's first attempt created the stack from nothing (`live` started at
+`$LATEST`'s one-time exception in `scripts/deploy.sh`'s read-back,
+criterion 8's publish/smoke-test/promote sequence, in order); its
+second attempt (this one) deployed again onto that same existing
+stack — `scripts/deploy.sh` printed `live is currently at
+FunctionVersion=1`, read back rather than `$LATEST`, so the
+`$LATEST`-refusal branch never ran, and the deploy, smoke test and
+promotion all succeeded again (criterion 9).
 
 **How a preview is started.** Dispatch `.github/workflows/preview.yml`
 (Actions tab → **Preview deploy** → **Run workflow**, or
@@ -1434,6 +1460,33 @@ the stable endpoint above once it has.
 `PREVIEW_DEPLOYS` — node P2-N074's setting, the comma-separated list of
 previews the service itself dispatches at `task_open` of a `verify`
 step. The two are not interchangeable.)
+
+**What still needs the owner, beyond O-prev-1 to O-prev-5 (criteria 10
+and 11).** Two of node P2-N073's criteria need something no session
+holds:
+
+- **Criterion 10 — production untouched.** The commit half
+  (`service_identity` at the production endpoint, read with the
+  owner's own `.mcp.json` token, never a preview credential) is
+  recordable from any workstation or session holding that token;
+  recorded 2026-11-29, around run 8:
+  `75d44c7602074ebb8b4bc12d6617c2efd4d7e35d` throughout, `live`. The
+  `FunctionVersion` half needs `aws lambda get-alias` against the
+  **production** function, and the preview deploy role is deliberately
+  scoped away from every production resource (D149, D151) — by design,
+  not an oversight, so it is never widened for this. The owner runs
+  that one read-only command by hand, before and after a dispatch, and
+  records the two numbers here.
+- **Criterion 11, second half — a write exercises the fixture only.**
+  Needs **O-prev-7**
+  (docs/specs/p2-n063-verify-before-deploy.md, "The owner's actions,
+  exactly"): the preview's own bearer token made available to a
+  session as `PREVIEW_MCP_AUTH_TOKEN`, never pasted anywhere. Not done
+  yet — it comes after child B's first successful run (this node). Once
+  it is, a session calls a write tool (e.g. `node_update`) against
+  `Endpoint`'s `/mcp/majodali/orchestrator-preview` with that token, and
+  confirms `majodali/project-orchestrator`'s `orchestration/state.json`
+  gained no commit across the call.
 
 **O-prev-1 to O-prev-5** are the five owner actions this feature cannot
 finish without; each is also named, verbatim, in node P2-N073's own
