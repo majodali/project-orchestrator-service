@@ -68,10 +68,11 @@ jobs:
     environment: preview
     steps:
       # ---- Criterion 2: decide what to deploy, and refuse a pull
-      # request whose head repository is not this one, naming it,
-      # before any AWS credential is configured below. No step before
-      # this one touches AWS.
-      - name: Decide the ref, and refuse a pull request from elsewhere
+      # request whose head repository is not this one, or that is not
+      # open, naming it, before any AWS credential is configured
+      # below. No step before this one touches AWS.
+      # scripts/preview-gate-check.sh (test/previewGateCheck.test.ts).
+      - name: Decide the ref, and refuse a pull request from elsewhere or not open
         id: gate
         env:
           GH_TOKEN: ${{ github.token }}
@@ -79,31 +80,7 @@ jobs:
           PR_NUMBER: ${{ github.event.inputs.pull_request_number }}
           REPO: ${{ github.repository }}
           PREVIEW_SCHEDULE_ENABLED: ${{ vars.PREVIEW_SCHEDULE_ENABLED }}
-        run: |
-          set -euo pipefail
-          if [ "$EVENT_NAME" = "schedule" ]; then
-            if [ "${PREVIEW_SCHEDULE_ENABLED:-true}" = "false" ]; then
-              echo "PREVIEW_SCHEDULE_ENABLED is 'false' — skipping the scheduled refresh. See docs/runbook.md's \"Preview deployments\" section to resume."
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            echo "skip=false" >> "$GITHUB_OUTPUT"
-            echo "ref=refs/heads/main" >> "$GITHUB_OUTPUT"
-            echo "label=main (scheduled refresh)" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [ -z "${PR_NUMBER:-}" ]; then
-            echo "pull_request_number is required for a manual dispatch." >&2
-            exit 1
-          fi
-          HEAD_REPO="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq .head.repo.full_name)"
-          if [ "$HEAD_REPO" != "$REPO" ]; then
-            echo "Refusing: pull request #${PR_NUMBER}'s head repository is '${HEAD_REPO}', not '${REPO}'. Nothing was deployed." >&2
-            exit 1
-          fi
-          echo "skip=false" >> "$GITHUB_OUTPUT"
-          echo "ref=refs/pull/${PR_NUMBER}/merge" >> "$GITHUB_OUTPUT"
-          echo "label=pull request #${PR_NUMBER}" >> "$GITHUB_OUTPUT"
+        run: ./scripts/preview-gate-check.sh >> "$GITHUB_OUTPUT"
 
       - name: Checkout
         if: steps.gate.outputs.skip != 'true'
