@@ -306,6 +306,60 @@ describe("node_remove", () => {
       "P2-N002",
     ]);
   });
+
+  it("refuses a node with a done descendant until it is named, then removes it and names every node in the journal (P2-N091)", async () => {
+    const state = plan();
+    state.nodes[1]!.stage = "done";
+    state.nodes[1]!.done = "2026-10-01";
+    const repo = repoWith(state);
+    const app = appOver(repo);
+    const refused = await call(app, "node_remove", {
+      nodeId: "P1-N001",
+      reason: "the line is obsolete",
+    });
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0]!.text).toContain(
+      'P1-N001 has done node(s) beneath it: P1-N002 "The part to build"',
+    );
+    expect(repo.commits).toHaveLength(0);
+
+    const ok = await call(app, "node_remove", {
+      nodeId: "P1-N001",
+      reason: "the line is obsolete",
+      confirmDone: ["P1-N002"],
+    });
+    expect(ok.isError).toBeUndefined();
+    expect(ok.structuredContent!.removed).toEqual([
+      "P1-N001",
+      "P1-N002",
+      "P1-N003",
+    ]);
+    expect(stateAtHead(repo).nodes.map((n) => n.id)).toEqual([
+      "P2-N001",
+      "P2-N002",
+    ]);
+    expect(
+      repo.files
+        .get(repo.heads.get("main")!)!
+        .get("orchestration/journal.jsonl"),
+    ).toContain(
+      'removed P1-N001 \\"The line of work\\", P1-N002 \\"The part to build\\", P1-N003 \\"The part to plan\\"',
+    );
+  });
+
+  it("removes a node with no done descendant as today, without naming confirmDone", async () => {
+    const repo = repoWith(plan());
+    const ok = await call(appOver(repo), "node_remove", {
+      nodeId: "P1-N001",
+      reason: "the line is obsolete",
+    });
+    expect(ok.isError).toBeUndefined();
+    expect(ok.structuredContent!.removed).toEqual([
+      "P1-N001",
+      "P1-N002",
+      "P1-N003",
+    ]);
+  });
 });
 
 describe("node_update and verifying", () => {

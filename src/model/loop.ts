@@ -422,6 +422,10 @@ export interface RemoveInput {
   /** Why the node is obsolete; goes in the commit and the journal. */
   reason: string;
   session?: string;
+  /** Identifiers of done descendants the caller has seen and still
+   * wants removed (P2-N091, criterion 1/2). Without naming every done
+   * descendant here, the removal is refused and nothing commits. */
+  confirmDone?: string[];
 }
 
 export interface RemoveResult {
@@ -440,7 +444,10 @@ export interface RemoveResult {
  * Removes an obsolete node with its subtree, their tasks and their
  * decisions (decision 12: the plan shows only its latest version; git
  * keeps the history). A node that waited for a removed one no longer
- * does. Refused while a task is open in the subtree.
+ * does. Refused while a task is open in the subtree, and refused
+ * while a descendant is done unless the caller names it in
+ * `confirmDone` (P2-N091): a done node contributed an outcome, so it
+ * is never removed unseen.
  */
 export function removeNode(state: State, input: RemoveInput): RemoveResult {
   const node = state.nodes.find((n) => n.id === input.nodeId);
@@ -452,12 +459,25 @@ export function removeNode(state: State, input: RemoveInput): RemoveResult {
     for (const c of children.get(n.id) ?? []) collect(c);
   };
   collect(node);
+  const removedNodes = state.nodes.filter((n) => gone.has(n.id));
   const open = state.tasks.filter(
     (t) => gone.has(t.node) && t.status === "open",
   );
   if (open.length > 0) {
     throw new NotFoundError(
       `task ${open.map((t) => t.id).join(", ")} is open under ${node.id}; close it first`,
+    );
+  }
+  const doneDescendants = removedNodes.filter(
+    (n) => n.id !== node.id && n.stage === "done",
+  );
+  const confirmed = new Set(input.confirmDone ?? []);
+  const unconfirmed = doneDescendants.filter((n) => !confirmed.has(n.id));
+  if (unconfirmed.length > 0) {
+    throw new NotFoundError(
+      `${node.id} has done node(s) beneath it: ` +
+        unconfirmed.map((n) => `${n.id} "${n.title}"`).join(", ") +
+        ". Nothing was committed. To remove it anyway, list their identifiers in confirmDone.",
     );
   }
   const removedTasks = state.tasks.filter((t) => gone.has(t.node));
@@ -500,7 +520,11 @@ export function removeNode(state: State, input: RemoveInput): RemoveResult {
   const moved = parent ? climb(state, parent) : [];
   const nodes = [...gone];
   const detail = [
-    nodes.length > 1 ? `with ${nodes.length - 1} node(s) below it` : "",
+    doneDescendants.length > 0
+      ? `removed ${removedNodes.map((n) => `${n.id} "${n.title}"`).join(", ")}`
+      : nodes.length > 1
+        ? `with ${nodes.length - 1} node(s) below it`
+        : "",
     tasks.length > 0 ? `tasks ${tasks.join(", ")}${costNote}` : "",
     decisions.length > 0 ? `decisions ${decisions.join(", ")}` : "",
     ...unlinked,
