@@ -1,13 +1,13 @@
 /**
- * The view's one first-party script (node P2-N037; the specification of
- * P2-N028, section 3, "The view updates itself"). Served at
- * `VIEW_APP_SCRIPT_PATH` by its own route, loaded with `defer` from
- * `<head>` (src/view/html.ts, `pageShell`), so this module keeps
- * running across a body replacement.
+ * The view's one first-party script (node P2-N037, extended by
+ * P5-N002; the specification of P2-N028, section 3, "The view updates
+ * itself"). Served at `VIEW_APP_SCRIPT_PATH` by its own route, loaded
+ * with `defer` from `<head>` (src/view/html.ts, `pageShell`), so this
+ * module keeps running across a body replacement.
  *
  * What it does, on a page whose header carries `data-live="true"`:
  *
- * - Polls `GET /view/version` every 20 seconds while the tab is
+ * - Polls `GET /view/version` every `POLL_MS` while the tab is
  *   visible, and once more when the tab becomes visible again.
  * - When the answered SHA differs from the page's own `data-sha`, it
  *   re-fetches the current page (same path and query) and replaces
@@ -20,15 +20,45 @@
  *
  * A page read at a named ref (`data-live="false"`) never polls: it
  * shows that commit (section 3, "A page read at a named ref does not
- * update"). Without this script every page still works exactly as it
- * did before this node: the one addition is what runs on top.
+ * update").
+ *
+ * On every page, live or not (P5-N002, "The owner's actions"): a
+ * submit of one of the view's own forms (`form.decide`, `form.act`)
+ * is taken over, posted by `fetch` instead of a real navigation, so
+ * the page can show at once that the click was taken and is waiting,
+ * refuse a second click or submit while the first is still in
+ * flight, and, on a refusal, an error or no answer within
+ * `ACTION_TIMEOUT_MS`, say so in words and let the owner try again
+ * without losing what they typed. On success the service's redirect
+ * is followed and the fetched page's content replaces the body, as a
+ * real navigation would have shown it; the address bar is updated to
+ * match with `history.replaceState`, which never throws where it is
+ * unsupported.
+ *
+ * Without this script every page still works exactly as it did
+ * before node P2-N037: a form is a plain HTML form, posted and
+ * followed by the browser itself.
  */
+
+// Chosen together with `routes.ts`'s `VERSION_CACHE_MS` so a commit
+// shows within about five seconds of being made (criterion 1): the
+// worst case is a poll firing just before a commit lands, so the next
+// poll is a full `POLL_MS` away, by which point the version cache may
+// still be serving a reading from just before the commit, stale for
+// up to one more `VERSION_CACHE_MS`. Exported so a test can check the
+// sum against the five-second target without parsing the script.
+export const POLL_MS = 3000;
+/** How long an action form waits for the service to answer before it
+ * gives up and lets the owner try again (criterion 9). */
+export const ACTION_TIMEOUT_MS = 15000;
 
 export const VIEW_APP_SCRIPT = `(function () {
   "use strict";
 
-  var POLL_MS = 20000;
+  var POLL_MS = ${POLL_MS};
+  var ACTION_TIMEOUT_MS = ${ACTION_TIMEOUT_MS};
   var TEXT_FIELDS = 'input[type="text"], input:not([type]), textarea';
+  var ACTION_FORMS = "form.decide, form.act";
 
   function isLive() {
     var header = document.querySelector("header[data-live]");
@@ -143,5 +173,135 @@ export const VIEW_APP_SCRIPT = `(function () {
       if (document.visibilityState === "visible") poll();
     });
   }
+
+  // The owner's actions (criteria 7-10): one click of a decision's or
+  // a node's action form takes over the submit, shows at once that it
+  // was taken and the page is waiting, and refuses a second one while
+  // the first is in flight. Delegated on \`document\` so it keeps
+  // working after \`replacePage\` swaps the body in.
+
+  var pending = false;
+
+  function actionForms() {
+    return document.querySelectorAll(ACTION_FORMS);
+  }
+
+  function setFormsDisabled(disabled) {
+    var forms = actionForms();
+    for (var i = 0; i < forms.length; i++) {
+      var buttons = forms[i].querySelectorAll("button");
+      for (var j = 0; j < buttons.length; j++) {
+        buttons[j].disabled = disabled;
+      }
+    }
+  }
+
+  function clearActionStatus(form) {
+    var existing = form.querySelector("[data-action-status]");
+    if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+  }
+
+  function showActionStatus(form, text, isError) {
+    clearActionStatus(form);
+    var p = document.createElement("p");
+    p.className = isError ? "error" : "note";
+    p.setAttribute("data-action-status", isError ? "error" : "pending");
+    p.appendChild(document.createTextNode(text));
+    form.appendChild(p);
+  }
+
+  /** The words for a failed or timed-out action (criterion 9): the
+   * server's own error page names the problem in \`[data-error]\`; a
+   * timeout or a network failure has no such page. */
+  function describeFailure(err, html) {
+    if (err && err.name === "AbortError") {
+      return (
+        "No answer from the service within " +
+        Math.round(ACTION_TIMEOUT_MS / 1000) +
+        " seconds. Nothing is known to have changed. Try again."
+      );
+    }
+    if (typeof html === "string") {
+      var doc = new DOMParser().parseFromString(html, "text/html");
+      var el = doc.querySelector("[data-error]");
+      if (el && el.textContent.trim() !== "") return el.textContent.trim();
+    }
+    return "The request failed. Nothing is known to have changed. Try again.";
+  }
+
+  function formValues(form) {
+    var data = new URLSearchParams();
+    var fields = form.querySelectorAll("input, textarea, select");
+    for (var i = 0; i < fields.length; i++) {
+      var field = fields[i];
+      if (!field.name) continue;
+      if (
+        (field.type === "radio" || field.type === "checkbox") &&
+        !field.checked
+      ) {
+        continue;
+      }
+      data.append(field.name, field.value);
+    }
+    return data;
+  }
+
+  document.addEventListener("submit", function (ev) {
+    var form = ev.target;
+    if (!form || typeof form.matches !== "function") return;
+    if (!form.matches(ACTION_FORMS)) return;
+    ev.preventDefault();
+    if (pending) return; // a second click or submit sends nothing (criterion 8)
+    pending = true;
+
+    var button = form.querySelector('button[type="submit"]');
+    var label = button ? button.textContent : "Sending";
+    if (button) button.textContent = "Sending…";
+    setFormsDisabled(true);
+    showActionStatus(form, label + ". The page is waiting.", false);
+
+    var controller = new AbortController();
+    var timer = window.setTimeout(function () {
+      controller.abort();
+    }, ACTION_TIMEOUT_MS);
+
+    fetch(form.getAttribute("action"), {
+      method: "POST",
+      credentials: "same-origin",
+      redirect: "follow",
+      signal: controller.signal,
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: formValues(form).toString(),
+    })
+      .then(function (res) {
+        window.clearTimeout(timer);
+        if (!res.ok) {
+          return res.text().then(function (html) {
+            return Promise.reject({ html: html });
+          });
+        }
+        return res.text().then(function (html) {
+          return { url: res.url, html: html };
+        });
+      })
+      .then(function (success) {
+        pending = false;
+        var doc = new DOMParser().parseFromString(success.html, "text/html");
+        document.title = doc.title;
+        document.body.innerHTML = doc.body.innerHTML;
+        try {
+          window.history.replaceState(null, doc.title, success.url);
+        } catch (e) {
+          // No history support: the address bar simply stays as it was.
+        }
+      })
+      .catch(function (err) {
+        window.clearTimeout(timer);
+        pending = false;
+        setFormsDisabled(false);
+        if (button) button.textContent = label;
+        showActionStatus(form, describeFailure(err, err && err.html), true);
+      });
+  });
 })();
 `;

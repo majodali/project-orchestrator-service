@@ -1,0 +1,243 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { createApp } from "../src/httpApp.js";
+import { StateStore } from "../src/model/store.js";
+import type { State } from "../src/model/schema.js";
+import type { FireResponse } from "../src/fire/client.js";
+import type { FireRuntime } from "../src/fire/run.js";
+import { node, sampleState, stateJson } from "./support/states.js";
+import {
+  FakePullRequests,
+  FakeRepository,
+  NOW,
+  SHA_A,
+  validCookie,
+  viewEnv,
+} from "./support/view.js";
+
+/**
+ * The round trips the owner's one click causes, by part (P5-N002,
+ * criteria 11 and 12): the write, the fire check, and the redirected
+ * page's read. `FakeRepository` makes no real call, so this counts
+ * round trips rather than timing them; the pull request turns a count
+ * into a seconds figure with `docs/runbook.md` Step 8's recorded warm
+ * per-call latency (~0.35-0.60s), the only number of that kind this
+ * project has actually measured against its deployed endpoint — real
+ * click-to-page timing needs the same owner-run, deployed capture
+ * Step 8 already asks for `plan_read`'s figures, which this test
+ * cannot substitute for.
+ *
+ * Every count below was read off this test failing with a
+ * deliberately wrong expectation, then fixed to match: each number is
+ * what the code actually does today, not a guess.
+ */
+
+const ORIGINAL_ENV = { ...process.env };
+beforeEach(() => viewEnv());
+afterEach(() => {
+  process.env = { ...ORIGINAL_ENV };
+});
+
+const OK_RESPONSE: FireResponse = {
+  type: "routine_fire",
+  claudeCodeSessionId: "session_fired",
+  claudeCodeSessionUrl: "https://claude.ai/code/session_fired",
+};
+
+const FIRE_SETTINGS = {
+  fire: {
+    enabled: true,
+    repositories: {
+      "majodali/project-orchestrator": {
+        planner: { trig: "trig_planner", secret: "fire/planner" },
+      },
+    },
+  },
+};
+
+/** A single held, planned node with no open decision of its own:
+ * lifting its hold alone moves it straight to offering `specify` for
+ * `planner`, so it fires exactly once (test/viewFireCheck.test.ts
+ * uses the same shape, for the same reason). */
+function heldPlannedState(): State {
+  return {
+    schema: 0,
+    project: "majodali/project-orchestrator",
+    nodes: [
+      node({
+        id: "P1-N001",
+        title: "The part the owner reviews",
+        stage: "planned",
+        hold: { kind: "gated", reason: "owner review of the plan" },
+      }),
+    ],
+    tasks: [],
+    decisions: [],
+  };
+}
+
+function repoAt(state: State, settings?: unknown): FakeRepository {
+  const repo = new FakeRepository();
+  repo.heads.set("main", SHA_A);
+  repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+  repo.setFile(SHA_A, "orchestration/journal.jsonl", "");
+  if (settings !== undefined) {
+    repo.setFile(
+      SHA_A,
+      "orchestration/orchestrator.json",
+      JSON.stringify(settings),
+    );
+  }
+  return repo;
+}
+
+/** Every call `FakeRepository` logs, summed: the stand-in for "one
+ * network round trip to GitHub". */
+function counts(repo: FakeRepository): {
+  resolve: number;
+  read: number;
+  commit: number;
+  total: number;
+} {
+  return {
+    resolve: repo.resolveCalls.length,
+    read: repo.readCalls.length,
+    commit: repo.commits.length,
+    total:
+      repo.resolveCalls.length + repo.readCalls.length + repo.commits.length,
+  };
+}
+
+function post(
+  app: ReturnType<typeof createApp>,
+  path: string,
+  fields: Record<string, string>,
+) {
+  const body = new URLSearchParams(fields).toString();
+  return app.request(path, {
+    method: "POST",
+    headers: {
+      Cookie: validCookie(),
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body,
+  });
+}
+
+function get(app: ReturnType<typeof createApp>, path: string) {
+  return app.request(path, { headers: { Cookie: validCookie() } });
+}
+
+describe("the round trips the owner's click causes, by part", () => {
+  it("a write whose fire check finds nothing to fire: 8 round trips", async () => {
+    // D001 is on P1-N003, a held node; closing it does not newly offer
+    // a step, so the fire check (settings enabled) reads the state,
+    // the settings and stops there (no attempt, so the journal is
+    // never read for this one).
+    const repo = repoAt(sampleState(), FIRE_SETTINGS);
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+    });
+    const fire: FireRuntime = {
+      settingsReader: repo,
+      getToken: async () => "sk-ant-oat01-fake",
+      fire: async () => OK_RESPONSE,
+      now: () => NOW,
+    };
+    const app = createApp({
+      view: {
+        reader: repo,
+        store,
+        pullRequests: new FakePullRequests(),
+        now: () => NOW,
+        fire,
+      },
+    });
+    const res = await post(app, "/view/decision/D001/close", {
+      chosen: "git",
+    });
+    expect(res.status).toBe(303);
+    // write(): resolve + read(state) + read(journal) + commit = 4.
+    // checkFire(): store.read() [resolve+read(state)] + readSettingsAt
+    // [read] = 3, then the settings are enabled but nothing is newly
+    // offered, so decideFires finds no attempt and runFireCheck stops
+    // before ever reading the journal.
+    expect(counts(repo)).toEqual({ resolve: 2, read: 5, commit: 1, total: 8 });
+  });
+
+  it("a node action that lifts a hold and fires exactly one task: 16 round trips", async () => {
+    const repo = repoAt(heldPlannedState(), FIRE_SETTINGS);
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+    });
+    let getTokenCalls = 0;
+    let fireCalls = 0;
+    const fire: FireRuntime = {
+      settingsReader: repo,
+      getToken: async () => {
+        getTokenCalls += 1;
+        return "sk-ant-oat01-fake";
+      },
+      fire: async () => {
+        fireCalls += 1;
+        return OK_RESPONSE;
+      },
+      now: () => NOW,
+    };
+    const app = createApp({
+      view: {
+        reader: repo,
+        store,
+        pullRequests: new FakePullRequests(),
+        now: () => NOW,
+        fire,
+      },
+    });
+    const res = await post(app, "/view/node/P1-N001/action", {
+      action: "lift-hold",
+      note: "plan reviewed",
+    });
+    expect(res.status).toBe(303);
+    expect(fireCalls).toBe(1);
+    // The node-action route's own guard read (1 resolve + 1 read, run
+    // for every action to check whether a verification failed) + the
+    // write (4) + the fire check's state/settings/journal reads (1
+    // resolve + 3 read) + the fired and fire-session journal lines,
+    // each its own commit (1 resolve + 1 read + 1 commit, twice).
+    expect(counts(repo)).toEqual({
+      resolve: 5,
+      read: 8,
+      commit: 3,
+      total: 16,
+    });
+    // The Secrets Manager read and the fire endpoint's own call are
+    // not GitHub round trips, so they are not in the count above; they
+    // still add to the click-to-answer time and are counted on their
+    // own (one each, here).
+    expect(getTokenCalls).toBe(1);
+  });
+
+  it("the redirected page's read, on its own: 2 round trips (3 in production, with a real checks call)", async () => {
+    const repo = repoAt(sampleState());
+    const app = createApp({ view: { reader: repo, now: () => NOW } });
+    const before = counts(repo);
+    const sha = repo.heads.get("main")!;
+    const res = await get(app, `/view/node/P1-N003?committed=${sha}`);
+    expect(res.status).toBe(200);
+    const after = counts(repo);
+    // resolve + read(state); this test gives no `checks` client, so
+    // the page's own extra read of the commit's check status (one
+    // more real call in production, src/view/routes.ts's `checksOf`)
+    // does not run here.
+    expect({
+      resolve: after.resolve - before.resolve,
+      read: after.read - before.read,
+      commit: after.commit - before.commit,
+      total: after.total - before.total,
+    }).toEqual({ resolve: 1, read: 1, commit: 0, total: 2 });
+  });
+});

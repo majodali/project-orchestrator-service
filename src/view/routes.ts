@@ -16,8 +16,9 @@
  *   GET  /view/app.js  the view's one first-party script
  *        (src/view/appScript.ts), served with a script content type
  *   GET  /view/version  the default branch's SHA, for the script to
- *        poll; answered from a 10-second memory so several tabs cost
- *        one read of GitHub (the specification of P2-N028, section 3)
+ *        poll; answered from a short memory (VERSION_CACHE_MS, below)
+ *        so several tabs cost one read of GitHub (the specification
+ *        of P2-N028, section 3; the interval, P5-N002, criterion 1)
  *
  * Since the rebuild's milestone 2 every page reads one file,
  * `orchestration/state.json`, at the page's commit (./stateRead.ts).
@@ -315,8 +316,10 @@ function notFoundPage(
 }
 
 /** How long `/view/version` answers from memory before it reads the
- * repository again (section 3: several tabs cost one read). */
-const VERSION_CACHE_MS = 10_000;
+ * repository again (section 3: several tabs cost one read). Paired
+ * with `appScript.ts`'s `POLL_MS` so a commit shows within about five
+ * seconds (P5-N002, criterion 1). */
+export const VERSION_CACHE_MS = 2_000;
 
 export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   const now = options.now ?? (() => new Date());
