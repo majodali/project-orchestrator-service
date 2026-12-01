@@ -719,7 +719,18 @@ describe("the store", () => {
 /** `task_next`'s `firedFor` (P2-N122): the node and step a fired
  * session was fired for, matched on its own session identifier
  * against the journal's `fired-session` lines, answered first while
- * it is on offer. */
+ * it is on offer.
+ *
+ * Criterion 13's matched case cannot be proven against the pull
+ * request's real preview deployment: the preview's own fixture
+ * project, majodali/orchestrator-preview, carries no
+ * `orchestration/journal.jsonl` at all, so no `fired-session` line is
+ * there to match (D325). D325's default (option B) is taken absent an
+ * owner answer: the first test below, exercising the real app over
+ * `createApp` with a fake repository, stands as the matched case's
+ * evidence instead of a live preview call; `scripts/preview-firedfor-check.sh`
+ * proves the unmatched case against the real deployment, where the
+ * empty fixture journal is exactly what the check needs. */
 describe("task_next: firedFor", () => {
   const SESSION = "session_015Vm2MtBkbHdt6MRTLXRD9J";
   const SESSION_BODY = "015Vm2MtBkbHdt6MRTLXRD9J";

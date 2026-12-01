@@ -1,3 +1,7 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import {
@@ -286,5 +290,117 @@ describe("answeredFires", () => {
 
   it("does not answer a fire with no fired-session line at all", () => {
     expect(answeredFires([], [])).toEqual(new Set());
+  });
+});
+
+/**
+ * Criterion 10 (P2-N122): measured over a frozen snapshot of
+ * majodali/project-orchestrator's real `orchestration/journal.jsonl`,
+ * at the commit named by the fixture file (T443's rework: the prior
+ * measurement, in pull request #92's body, recorded only the
+ * `answeredFires` aggregate — every session-body match regardless of
+ * node — not the fires the rule actually changes the count of. F2
+ * (docs/specs/p2-n113-fired-session-node.md) already found that a
+ * match on the SAME node the fire names changes nothing: that node
+ * either has an open task already (no candidate, no report reached)
+ * or its close moves the `since` boundary past the fire, so it was
+ * never counted either way. Only a match on a DIFFERENT node is the
+ * rule's real effect, M7's category this test reproduces directly
+ * against the fires named, rather than the spec's own count, since
+ * the journal has grown since the spec was written and keeps growing
+ * (RU-019: recorded whichever way it falls).
+ */
+describe("criterion 10: the rule's real effect over the real journal", () => {
+  const FIXTURE_SHA = "e3484bdcd42c1d7a6b2004fb7cd6b5616461aa0c";
+  const journalText = readFileSync(
+    path.join(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "fixtures",
+      `journal.${FIXTURE_SHA.slice(0, 7)}.jsonl`,
+    ),
+    "utf8",
+  );
+
+  /** The five standing too-many-attempts reports the specification
+   * names (M8): node and step, read from majodali/project-orchestrator's
+   * orchestration/state.json decisions D235, D260, D288, D289, D295. */
+  const STANDING_REPORTS: ReadonlyArray<{ node: string; step: string }> = [
+    { node: "P2-N080", step: "specify" }, // D235
+    { node: "P2-N071", step: "specify" }, // D260
+    { node: "P2-N080", step: "execute" }, // D288
+    { node: "P5-N003", step: "execute" }, // D289
+    { node: "P2-N025", step: "execute" }, // D295
+  ];
+
+  it("names exactly the fired-session lines whose session claimed only a different node, and shows none is one of the five standing reports", () => {
+    const { firedSession } = parseJournal(journalText);
+    const taskOpens = parseTaskOpens(journalText);
+
+    let sameNode = 0;
+    let differentNodeOnly = 0;
+    let none = 0;
+    const effectLines: Array<{
+      node: string;
+      step: string;
+      claimedOn: string[];
+    }> = [];
+    for (const fs of firedSession) {
+      const body = sessionBody(fs.sessionId);
+      const claims =
+        body === null
+          ? []
+          : taskOpens.filter(
+              (t) =>
+                t.session !== null &&
+                sessionBody(t.session) === body &&
+                t.ts >= fs.ts,
+            );
+      if (claims.length === 0) {
+        none++;
+      } else if (claims.some((c) => c.node === fs.node)) {
+        sameNode++;
+      } else {
+        differentNodeOnly++;
+        effectLines.push({
+          node: fs.node,
+          step: fs.step,
+          claimedOn: claims.map((c) => `${c.node} (${c.task})`),
+        });
+      }
+    }
+
+    // Method and number, recorded (RU-019): of 185 fired-session
+    // lines at this commit, 141 match a task_open on the node fired
+    // for (no behaviour change, F2), 8 match only a different node
+    // (the rule's real effect — up from M7's 2, the journal having
+    // grown since), and 36 match none.
+    expect({
+      sameNode,
+      differentNodeOnly,
+      none,
+      total: firedSession.length,
+    }).toEqual({ sameNode: 141, differentNodeOnly: 8, none: 36, total: 185 });
+    expect(effectLines).toEqual([
+      { node: "P2-N082", step: "execute", claimedOn: ["P2-N083 (T272)"] },
+      { node: "P5-N001", step: "plan", claimedOn: ["P5-N003 (T318)"] },
+      { node: "P5-N008", step: "execute", claimedOn: ["P5-N017 (T399)"] },
+      { node: "P2-N122", step: "execute", claimedOn: ["P5-N023 (T421)"] },
+      { node: "P2-N122", step: "execute", claimedOn: ["P5-N010 (T429)"] },
+      { node: "P5-N030", step: "execute", claimedOn: ["P5-N020 (T442)"] },
+      { node: "P2-N122", step: "execute", claimedOn: ["P5-N030 (T445)"] },
+      { node: "P2-N129", step: "execute", claimedOn: ["P2-N122 (T450)"] },
+    ]);
+
+    // Conclusion (RU-019): none of the eight shares a node and step
+    // with any of the five standing reports, so the rule would have
+    // prevented none of them — the fires behind each report are
+    // untouched by this change.
+    for (const report of STANDING_REPORTS) {
+      expect(
+        effectLines.some(
+          (l) => l.node === report.node && l.step === report.step,
+        ),
+      ).toBe(false);
+    }
   });
 });
