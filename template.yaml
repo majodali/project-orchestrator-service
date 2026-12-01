@@ -571,6 +571,18 @@ Resources:
       RouteKey: "GET /view/{owner}/{repo}/api/changed-since/{sha}"
       Target: !Sub "integrations/${McpIntegration}"
 
+  # node P5-N020 (X3) — the tree served as data: the skeleton, under
+  # the same `/api/` scheme as ViewNodePanelRoute and
+  # ViewChangedSinceRoute above, for the script to patch the rendered
+  # rows against instead of fetching the whole page. Same
+  # integration, same reasoning.
+  ViewTreeSkeletonRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "GET /view/{owner}/{repo}/api/tree"
+      Target: !Sub "integrations/${McpIntegration}"
+
   # node P2-N069 — the view's own script and the version poll it
   # reads (src/view/appScript.ts via src/view/routes.ts), unrouted
   # until now: reachable at the preprod Function URL (which serves

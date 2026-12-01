@@ -32,6 +32,10 @@ function jobBlock(name: string): string {
 
 describe("the Browser checks job finds its checks by a stated rule", () => {
   it("picks up every *Check.ts file directly under src/view/preview/", () => {
+    // changedSinceCheck.ts and nextAttentionCheck.ts predate P5-N031
+    // and were missing from this list before this node (P5-N020)
+    // found the drift while adding treeSkeletonCheck.ts; the rule
+    // itself (findChecks) already covered them, unaffected.
     expect(findChecks(PREVIEW_DIR)).toEqual([
       "changedSinceCheck.ts",
       "dependencyHighlightCheck.ts",
@@ -39,6 +43,7 @@ describe("the Browser checks job finds its checks by a stated rule", () => {
       "nextAttentionCheck.ts",
       "ownerActionsCheck.ts",
       "selfUpdateCheck.ts",
+      "treeSkeletonCheck.ts",
     ]);
   });
 

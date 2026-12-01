@@ -32,9 +32,14 @@
  *   script-only affordance since D223);
  * - open decisions sit under the node they belong to;
  * - `?open=` picks what is unfolded: `owner` (the default), `active`
- *   (also in flight), `all`, or `roots`. The page runs no script, so
- *   the unfold is the server's.
+ *   (also in flight), `all`, or `roots`. This rendering is always the
+ *   server's; with no script running, it is the final word. With the
+ *   script running and no `?open=` of its own, a fold state the owner
+ *   left in `localStorage` overlays it on load, and every toggle of a
+ *   node's own `<details>` updates it, so a plain reload keeps what
+ *   the owner had open (node P5-N020, X3 of the specification; D224).
  *
+
  * "Ready" is not a category of its own: a ready node starts
  * automatically unless its `start` is `approve`, and then it waits on
  * the owner.
@@ -67,6 +72,7 @@ import {
   classBadge,
   nodeHref,
   nodePanelBasePath,
+  treeSkeletonPath,
 } from "./parts.js";
 import type { StateAtPage } from "./stateRead.js";
 import { STATE_PATH } from "./stateRead.js";
@@ -136,8 +142,10 @@ function projectDecision(d: Decision): string {
 /** Counts over a node's subtree, the node itself included: the four
  * statuses the removed lists stood for ("Needs you" is `owner` plus
  * `decisions`, "Ready" is `actionable`, "Running" is `inFlight`, "Just
- * finished" is `quasi`, D222). */
-interface Below {
+ * finished" is `quasi`, D222). Exported for the tree skeleton
+ * (node P5-N020, X3 of the specification of P5-N003), which carries
+ * the same per-node counts without the tree's own markup. */
+export interface Below {
   owner: number;
   inFlight: number;
   decisions: number;
@@ -146,7 +154,7 @@ interface Below {
 }
 
 /** One node's own counts, itself only, no subtree. */
-function ownBelow(
+export function ownBelow(
   n: Node,
   classes: Map<string, NodeClass>,
   openDecisions: Map<string, Decision[]>,
@@ -162,7 +170,7 @@ function ownBelow(
   };
 }
 
-function countBelow(
+export function countBelow(
   state: State,
   classes: Map<string, NodeClass>,
   openDecisions: Map<string, Decision[]>,
@@ -190,8 +198,31 @@ function countBelow(
 /** Whether a node's own status needs the owner: the sense "the next
  * node that needs them" (the control below) and the default unfold
  * both use. */
-function needsAttention(b: Below): boolean {
+export function needsAttention(b: Below): boolean {
   return b.owner > 0 || b.decisions > 0;
+}
+
+/** The open decisions keyed to the node whose row carries them: a
+ * decision on a hidden check node has no row of its own, so it is
+ * keyed to the node the check verifies instead, among `shownIds`.
+ * Exported so the tree skeleton (X3) counts decisions the same way
+ * the tree itself does. */
+export function openDecisionsByNode(
+  state: State,
+  shownIds: Set<string>,
+  fullById: Map<string, Node>,
+): Map<string, Decision[]> {
+  const openDecisions = new Map<string, Decision[]>();
+  for (const d of state.decisions) {
+    if (d.chosen !== null) continue;
+    let key = d.node ?? "";
+    if (key !== "" && !shownIds.has(key)) {
+      key = fullById.get(key)?.parent ?? key;
+    }
+    if (!openDecisions.has(key)) openDecisions.set(key, []);
+    openDecisions.get(key)!.push(d);
+  }
+  return openDecisions;
 }
 
 function flags(b: Below, own: Below): string {
@@ -335,7 +366,10 @@ function renderTree(
     ].join("\n");
   };
   return [
-    '<ul class="tree" data-tree>',
+    // `data-tree-base` (X3): the skeleton the script fetches on a
+    // background update in place of the whole page
+    // (../view/appScript.ts; node P5-N020).
+    `<ul class="tree" data-tree data-tree-base="${escapeHtml(treeSkeletonPath(commit.owner, commit.repo))}">`,
     ...state.nodes.filter((n) => n.parent === null).map((n) => visit(n, 0)),
     "</ul>",
   ].join("\n");
@@ -450,18 +484,7 @@ export function renderTreePage(
   const classes = classifyAll(state);
   const shownIds = new Set(shown.map((n) => n.id));
   const fullById = nodesById(read.state);
-  const openDecisions = new Map<string, Decision[]>();
-  for (const d of state.decisions) {
-    if (d.chosen !== null) continue;
-    let key = d.node ?? "";
-    // A decision on a hidden check node has no row of its own: it is
-    // keyed to the node the check verifies, whose row is shown.
-    if (key !== "" && !shownIds.has(key)) {
-      key = fullById.get(key)?.parent ?? key;
-    }
-    if (!openDecisions.has(key)) openDecisions.set(key, []);
-    openDecisions.get(key)!.push(d);
-  }
+  const openDecisions = openDecisionsByNode(state, shownIds, fullById);
   const nowMs = Date.parse(commit.fetchedAt);
   const quasi = new Set(
     state.nodes
