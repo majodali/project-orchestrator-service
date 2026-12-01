@@ -264,17 +264,32 @@ describe("what a node offers", () => {
 });
 
 describe("the step's repository and the break down offer (P2-N111)", () => {
-  it("validates a node without nextStep and round-trips it with no such key, and validates one carrying it", () => {
+  it("validates a node without nextStep, defaulting it to execute, and validates one carrying it", () => {
     const bare = node({
       id: "P1-N009",
       title: "No nextStep here",
       stage: "specified",
     });
     const parsedBare = nodeSchema.parse(bare);
-    expect(Object.hasOwn(parsedBare, "nextStep")).toBe(false);
+    expect(parsedBare.nextStep).toBe("execute");
     const withIt = { ...bare, nextStep: "break down" as const };
     const parsedWithIt = nodeSchema.parse(withIt);
     expect(parsedWithIt.nextStep).toBe("break down");
+  });
+
+  it("materialises nextStep on every node at the first write, as start and repository already are (F9)", async () => {
+    const state = plan();
+    const raw = stateJson(state);
+    expect(
+      (JSON.parse(raw) as { nodes: Array<Record<string, unknown>> }).nodes.some(
+        (n) => Object.hasOwn(n, "nextStep"),
+      ),
+    ).toBe(false);
+    const repo = repoWith(state);
+    const app = appOver(repo);
+    await call(app, "task_open", { nodeId: "P1-N003", step: "execute" });
+    const written = stateAtHead(repo);
+    expect(written.nodes.every((n) => n.nextStep === "execute")).toBe(true);
   });
 
   it("offers only break down, to a planner, when nextStep says so; execute and break down, taking execute first, when it is absent or execute", () => {
@@ -397,7 +412,7 @@ describe("the step's repository and the break down offer (P2-N111)", () => {
     ).toMatchObject({ stage: "specified", nextStep: "break down" });
   });
 
-  it("lets a plan step's close omit next, and node_update correct nextStep under an open task", async () => {
+  it("lets a plan step's close omit next, defaulting it to execute, and node_update correct nextStep under an open task", async () => {
     const state = plan();
     state.nodes.find((n) => n.id === "P1-N003")!.stage = "identified";
     const repo = repoWith(state);
@@ -412,7 +427,7 @@ describe("the step's repository and the break down offer (P2-N111)", () => {
     expect(planned.isError).toBeUndefined();
     expect(
       stateAtHead(repo).nodes.find((n) => n.id === "P1-N003"),
-    ).not.toHaveProperty("nextStep");
+    ).toMatchObject({ nextStep: "execute" });
 
     await call(app, "task_open", { nodeId: "P1-N003", step: "specify" });
     const corrected = await call(app, "node_update", {

@@ -599,6 +599,7 @@ function backlogToNodes(
       after: [],
       hold: null,
       start: "auto",
+      nextStep: "execute",
       docs: {
         plan: planPath !== null && exists(planPath) ? planPath : null,
         spec: null,
@@ -708,6 +709,7 @@ export function importState(input: ImportInput): {
         after,
         hold: r.hold,
         start: "auto",
+        nextStep: "execute",
         docs: { plan, spec: ann.spec },
         done,
         note: ann.note,
