@@ -233,7 +233,7 @@ describe("buildEnvelope (P2-N081 §2-3, C2)", () => {
       expect(envelope.shortened).toEqual([
         "the tasks: kept only the most recent; read the rest with plan_read on the node",
         "the ancestors' decisions: chosen text and decided date dropped; read them in full with plan_read on the node named",
-        "the standing decisions: chosen text cut to 120 characters",
+        "the standing decisions: chosen text cut to 120 characters; read one in full with plan_read on its node, or at its source when it names none",
         "the standing decisions: chosen text replaced by a pointer; read one in full with plan_read on its node",
         expect.stringMatching(
           /^every stage above is applied; the budget is still exceeded, by \d+ bytes$/,
@@ -279,6 +279,29 @@ describe("buildEnvelope (P2-N081 §2-3, C2)", () => {
         "the tasks: kept only the most recent; read the rest with plan_read on the node",
       );
       expect(envelope.tasksOmitted).toBe(0);
+    });
+
+    it("counts a claim's outer fields toward the budget, not just what this module returns (F6)", () => {
+      // Over budget from `outerFields` alone: nothing here for the
+      // envelope itself to lean from (one task, no decisions), yet the
+      // reduction still has nothing to cut, so the answer is sent
+      // whole and `shortened` says so (never silently truncated).
+      const state = heavyState(1, 0, 0);
+      const bare = buildEnvelope(state, CLAIMED, {}, Infinity);
+      const bareBytes = answerBytes(bare);
+      const outerFields = { warnings: "W".repeat(bareBytes + 500) };
+      const envelope = buildEnvelope(
+        state,
+        CLAIMED,
+        {},
+        bareBytes + 1,
+        outerFields,
+      );
+      expect(envelope.shortened).toEqual([
+        expect.stringMatching(
+          /^every stage above is applied; the budget is still exceeded, by \d+ bytes$/,
+        ),
+      ]);
     });
   });
 });

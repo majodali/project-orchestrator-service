@@ -10,7 +10,15 @@
  * The caller passes the fields the envelope does not reduce
  * (`ancestors`, `documents`, `step`, `role`, `rework`, …) as
  * `fixedFields`, so the budget is measured over the whole envelope,
- * not just the parts this module varies.
+ * not just the parts this module varies. `outerFields` is for bytes
+ * a claim's answer carries beside this module's return and the
+ * claimed node's own record — a claim that is also a write's
+ * `committed`, `branch`, `sha`, `parentSha`, `warnings`, and
+ * `task_next`'s own `ref`, `sha`, `fetchedAt`, `staleClosed` and
+ * `candidates` (F6, P2-N081 specification). They count toward the
+ * budget — the budget bounds the whole answer less the claimed
+ * node's record, not just the parts this module returns — but are
+ * never themselves returned, since the caller already carries them.
  */
 
 import { ANSWER_BUDGETS, answerBytes } from "./answerBudgets.js";
@@ -129,6 +137,7 @@ export function buildEnvelope(
   nodeId: string,
   fixedFields: Record<string, unknown>,
   budgetBytes: number = ANSWER_BUDGETS.claimEnvelope.bytes,
+  outerFields: Record<string, unknown> = {},
 ): Envelope {
   const tasksInFull = allTasks(state, nodeId);
   let tasks = tasksInFull.slice(0, MAX_TASKS);
@@ -139,6 +148,7 @@ export function buildEnvelope(
 
   const overBudget = (): number =>
     answerBytes({
+      ...outerFields,
       ...fixedFields,
       tasks,
       tasksOmitted,
@@ -175,7 +185,7 @@ export function buildEnvelope(
       ...s,
       chosen: cut(s.chosen, STANDING_CHOSEN_REDUCED_CUT),
     }));
-  }, "the standing decisions: chosen text cut to 120 characters");
+  }, "the standing decisions: chosen text cut to 120 characters; read one in full with plan_read on its node, or at its source when it names none");
   applyStage(() => {
     standing = standing.map((s) => ({
       ...s,

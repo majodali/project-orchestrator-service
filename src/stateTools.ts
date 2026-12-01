@@ -809,7 +809,16 @@ export function registerStateTools(
 
   /** What a session needs to start on a node: the node in full, its
    * step and role, its documents, its ancestors, the tasks that ran on
-   * it, and the decisions it reads first. */
+   * it, and the decisions it reads first.
+   *
+   * `outerFields` is whatever the caller wraps this brief in — for
+   * `task_next`, `ref`, `sha`, `fetchedAt`, `staleClosed` and
+   * `candidates`; for `task_open`, the write wrapper's `committed`,
+   * `branch`, `sha`, `parentSha`, `warnings`, `taskId` and `moved`
+   * (F6). It is never returned — the caller already carries those
+   * fields — but it counts toward the claim's envelope budget, since
+   * that budget bounds the whole answer less the claimed node's
+   * record, not just what this function returns. */
   async function brief(
     state: State,
     node: Node,
@@ -819,6 +828,7 @@ export function registerStateTools(
     sha: string,
     includePullRequests = false,
     precomputedVerification?: PullRequestDetailsAnswer,
+    outerFields: Record<string, unknown> = {},
   ): Promise<Record<string, unknown>> {
     const classes = classifyAll(state);
     const byId = new Map(state.nodes.map((n) => [n.id, n]));
@@ -866,7 +876,7 @@ export function registerStateTools(
         classLabel: NODE_CLASS_LABELS[classes.get(node.id)!],
       },
       ...fixedFields,
-      ...buildEnvelope(state, node.id, fixedFields),
+      ...buildEnvelope(state, node.id, fixedFields, undefined, outerFields),
     };
   }
 
@@ -941,6 +951,13 @@ export function registerStateTools(
             message: `no node offers a step${input.role ? ` for ${input.role}` : ""}${input.repository ? ` in ${input.repository}` : ""}; what remains waits on the owner, on a dependency or on an open task`,
           });
         }
+        const candidateList = found.slice(0, 10).map((c) => ({
+          id: c.node.id,
+          title: c.node.title,
+          step: c.step,
+          role: c.role,
+          rework: c.step === "execute" && c.node.stage === "verifying",
+        }));
         return ok({
           ref: read.ref,
           sha: read.sha,
@@ -953,14 +970,17 @@ export function registerStateTools(
             first.steps,
             first.role,
             read.sha,
+            false,
+            undefined,
+            {
+              ref: read.ref,
+              sha: read.sha,
+              fetchedAt: read.fetchedAt,
+              staleClosed,
+              candidates: candidateList,
+            },
           ),
-          candidates: found.slice(0, 10).map((c) => ({
-            id: c.node.id,
-            title: c.node.title,
-            step: c.step,
-            role: c.role,
-            rework: c.step === "execute" && c.node.stage === "verifying",
-          })),
+          candidates: candidateList,
         });
       }),
   );
@@ -1035,6 +1055,17 @@ export function registerStateTools(
               result.sha,
               input.step === "verify",
               verification,
+              {
+                committed: true,
+                branch: result.branch,
+                sha: result.sha,
+                parentSha: result.parentSha,
+                warnings: result.warnings.map(
+                  (f) => `${f.subject ?? "-"}: ${f.message}`,
+                ),
+                taskId: done.task.id,
+                moved: done.moved,
+              },
             )),
             ...(input.step === "verify"
               ? ((await previewForVerify(state, node, verification)) ?? {})
