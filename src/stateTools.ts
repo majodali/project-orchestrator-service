@@ -16,6 +16,7 @@ import {
   classifyAll,
   type Finding,
 } from "./model/check.js";
+import { originsOfDecisions } from "./model/decisionOrigins.js";
 import {
   COST_SOURCES,
   STAGES,
@@ -159,13 +160,12 @@ function toolError(text: string): ToolResult {
   return { content: [{ type: "text", text }], isError: true };
 }
 
+function findingText(f: Finding): string {
+  return `${f.severity} ${f.invariant}${f.subject ? ` ${f.subject}` : ""}: ${f.message}`;
+}
+
 function findingsText(findings: Finding[]): string {
-  return findings
-    .map(
-      (f) =>
-        `${f.severity} ${f.invariant}${f.subject ? ` ${f.subject}` : ""}: ${f.message}`,
-    )
-    .join("\n");
+  return findings.map(findingText).join("\n");
 }
 
 export function describeError(err: unknown): string {
@@ -262,6 +262,14 @@ const sessionField = z
   .optional()
   .describe("Who is writing: the session's own name, recorded in the journal.");
 
+/** Appended to a write tool's description (P2-N081 §4): what `warnings`
+ * and `warningsOmitted` carry. */
+const WARNINGS_NOTE =
+  "`warnings` answers, in full, the check's warnings about the node named " +
+  "here and its descendants; `warningsOmitted`, when there are some, " +
+  "counts the rest and names each by subject — read one in full with " +
+  "`plan_read`'s `problems`.";
+
 /** The node index (P2-N081 §1): what bare `plan_read` answers for
  * each node, bounded to `ANSWER_BUDGETS.nodeIndex` regardless of plan
  * size — no note, no outcome. */
@@ -301,6 +309,11 @@ function timestamp(now: () => Date): string {
     .replace(/\.\d{3}Z$/, "Z");
 }
 
+/** The write answer (P2-N081 §4, `ANSWER_BUDGETS.writeAnswer`): `warnings`
+ * carries, in full, the check's warnings about the node the write named and
+ * its descendants; `warningsOmitted`, present only when there are some,
+ * counts the rest and names each by subject — the full text is always
+ * `plan_read`'s `problems`. */
 function writeResult(
   result: WriteResult,
   extra: Record<string, unknown>,
@@ -311,6 +324,14 @@ function writeResult(
     sha: result.sha,
     parentSha: result.parentSha,
     warnings: result.warnings.map((f) => `${f.subject ?? "-"}: ${f.message}`),
+    ...(result.warningsElsewhere.length > 0
+      ? {
+          warningsOmitted: {
+            count: result.warningsElsewhere.length,
+            subjects: result.warningsElsewhere.map((f) => f.subject ?? "-"),
+          },
+        }
+      : {}),
     ...extra,
   });
 }
@@ -440,7 +461,9 @@ export function registerStateTools(
         "ten fields this tool answered before P2-N081 (adds `outcome`, `parent`, " +
         "`after`, `hold`, `start`, `done`). `node` answers that one node whole — " +
         "its note, tasks, decisions, children and `neededBy` — under no budget. " +
-        "Carries the commit SHA the file was read at.",
+        "`problems` names every check finding's subject, severity and invariant, " +
+        "whole: a write tool's own `warnings` and `warningsOmitted` bound to one " +
+        "node read in full here. Carries the commit SHA the file was read at.",
       inputSchema: {
         ref: z
           .string()
@@ -475,9 +498,7 @@ export function registerStateTools(
           fetchedAt: read.fetchedAt,
           project: state.project,
           counts,
-          problems: read.findings.map(
-            (f) => `${f.severity} ${f.invariant}: ${f.message}`,
-          ),
+          problems: read.findings.map(findingText),
         };
         if (node !== undefined) {
           const n = state.nodes.find((x) => x.id === node);
@@ -521,6 +542,66 @@ export function registerStateTools(
   );
 
   server.registerTool(
+    "open_decisions",
+    {
+      title: "The open decisions",
+      description:
+        "Answers every open decision — or, with `node`, one node's own — without " +
+        "reading the whole state file: each with the node's title, the question, " +
+        "options and default, and the task and session that raised it.",
+      inputSchema: {
+        ref: z
+          .string()
+          .optional()
+          .describe("A branch, tag or SHA; default: the default branch."),
+        node: nodeId
+          .optional()
+          .describe("Answer only this node's own open decisions."),
+      },
+    },
+    async ({ ref, node }) =>
+      run(async () => {
+        const read = await store().read(ref);
+        if (read.state === null) {
+          return toolError(
+            `orchestration/state.json at ${read.sha} does not validate:\n${findingsText(read.findings)}`,
+          );
+        }
+        const state = read.state;
+        if (node !== undefined && !state.nodes.some((n) => n.id === node)) {
+          return toolError(
+            `no node ${node} in orchestration/state.json at ${read.sha}`,
+          );
+        }
+        const open = state.decisions.filter(
+          (d) => d.chosen === null && (node === undefined || d.node === node),
+        );
+        const journalText = await store().readJournalAt(read.sha);
+        const origins = originsOfDecisions(journalText, open);
+        const titleOf = new Map(state.nodes.map((n) => [n.id, n.title]));
+        return ok({
+          ref: read.ref,
+          sha: read.sha,
+          fetchedAt: read.fetchedAt,
+          decisions: open.map((d) => {
+            const origin = origins.get(d.id) ?? { task: null, session: null };
+            return {
+              id: d.id,
+              node: d.node,
+              nodeTitle: d.node === null ? null : (titleOf.get(d.node) ?? null),
+              question: d.question,
+              options: d.options,
+              default: d.default,
+              rationale: d.rationale,
+              task: origin.task,
+              session: origin.session,
+            };
+          }),
+        });
+      }),
+  );
+
+  server.registerTool(
     "node_update",
     {
       title: "Update a node",
@@ -530,7 +611,8 @@ export function registerStateTools(
         "`done` gains today's date. Refused, with nothing committed, when the result " +
         "would violate an invariant. To move a linked document: name its new path in " +
         "`docsOnMerge` under your open execute task, then move the file in that " +
-        "task's pull request.",
+        "task's pull request. " +
+        WARNINGS_NOTE,
       inputSchema: {
         nodeId,
         reason: z
@@ -996,7 +1078,8 @@ export function registerStateTools(
         "node to `executing`. Answers what task_next answers for the node: the " +
         "node's own record whole, and the claim's envelope (P2-N081) — the tasks, " +
         "the ancestors' decisions and the standing decisions, leaned and, under its " +
-        "24 KB budget, reduced no further than that budget requires.",
+        "24 KB budget, reduced no further than that budget requires. " +
+        WARNINGS_NOTE,
       inputSchema: {
         nodeId,
         step: z.enum(STEPS),
@@ -1097,7 +1180,8 @@ export function registerStateTools(
         "pull request that cannot be merged refuses the close, and so does one " +
         "with commits made after its last execute task closed. Give `branch` " +
         "instead of `pr` and the service opens the pull request. Answers `stop` " +
-        "when the session should return to the owner.",
+        "when the session should return to the owner. " +
+        WARNINGS_NOTE,
       inputSchema: {
         taskId: z.string().regex(/^T\d{3,}$/),
         status: z.enum(
@@ -1278,7 +1362,8 @@ export function registerStateTools(
         "Records a task's measured cost: tokens by type and the model. Called by " +
         "the repository's hook when task_close returns, or by a headless runner " +
         "with its run's result; a session does not call it with estimates. A " +
-        "later record replaces an earlier one.",
+        "later record replaces an earlier one. " +
+        WARNINGS_NOTE,
       inputSchema: {
         taskId: z.string().regex(/^T\d{3,}$/),
         tokensIn: z.number().int().nonnegative(),
@@ -1307,7 +1392,8 @@ export function registerStateTools(
       description:
         "Adds a node with the next identifier in its plan line, as a child of a " +
         "parent or as a root of a named line, and commits. Planning and breaking " +
-        "down add nodes this way.",
+        "down add nodes this way. " +
+        WARNINGS_NOTE,
       inputSchema: {
         parentId: nodeId.nullable(),
         line: z
@@ -1370,7 +1456,11 @@ export function registerStateTools(
         "Refused while a descendant is done unless every one is named in " +
         "`confirmDone`: a done node contributed an outcome, so it is never " +
         "removed unseen. The answer always lists every node removed, done or " +
-        "not. For work that will resume, hold or park the node instead.",
+        "not. For work that will resume, hold or park the node instead. " +
+        "`warnings` answers, in full, the check's warnings about the removed " +
+        "node's parent and its remaining descendants; `warningsOmitted`, when " +
+        "there are some, counts the rest and names each by subject — read one " +
+        "in full with `plan_read`'s `problems`.",
       inputSchema: {
         nodeId,
         reason: z
@@ -1423,7 +1513,10 @@ export function registerStateTools(
       title: "Open a decision",
       description:
         "Records a question for the owner on a node, or on the project, with its " +
-        "options and default, and commits. The view shows it under its node.",
+        "options and default, and commits. The view shows it under its node. " +
+        WARNINGS_NOTE +
+        " On a project decision (`nodeId` null), every warning is counted: there " +
+        "is no node to answer in full.",
       inputSchema: {
         nodeId: nodeId
           .nullable()
@@ -1484,7 +1577,10 @@ export function registerStateTools(
     {
       title: "Close a decision",
       description:
-        "Records the owner's answer to an open decision and commits.",
+        "Records the owner's answer to an open decision and commits. " +
+        WARNINGS_NOTE +
+        " On a project decision (its own node null), every warning is " +
+        "counted: there is no node to answer in full.",
       inputSchema: {
         decisionId: z.string().regex(/^(?:D\d{3,}|RU-\d{3,})$/),
         chosen: z.string().min(1),
