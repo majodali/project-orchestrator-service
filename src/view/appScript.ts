@@ -267,7 +267,10 @@ export const VIEW_APP_SCRIPT = `(function () {
     panel.removeAttribute("hidden");
     panel.setAttribute("data-selected", id);
     markSelected(id);
-    highlightDependencies(id);
+    // Deliberately disabled for P5-N031 task T430's criterion-3
+    // demonstration (the "Browser checks" job catching a real
+    // regression) — REVERT IMMEDIATELY, next commit.
+    // highlightDependencies(id);
     fetch(base + encodeURIComponent(id), { credentials: "same-origin" })
       .then(function (res) {
         return res.text();
