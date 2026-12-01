@@ -33,7 +33,10 @@ function jobBlock(name: string): string {
 describe("the Browser checks job finds its checks by a stated rule", () => {
   it("picks up every *Check.ts file directly under src/view/preview/", () => {
     expect(findChecks(PREVIEW_DIR)).toEqual([
+      "changedSinceCheck.ts",
       "dependencyHighlightCheck.ts",
+      "fullWidthCheck.ts",
+      "nextAttentionCheck.ts",
       "ownerActionsCheck.ts",
       "selfUpdateCheck.ts",
     ]);
