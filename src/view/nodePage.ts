@@ -30,6 +30,7 @@ import {
   viewLink,
 } from "./html.js";
 import {
+  claudeSessionUrl,
   classBadge,
   nodeHref,
   nodePagePath,
@@ -139,6 +140,14 @@ function decisionsSection(node: Node, state: State): string {
   ].join("\n");
 }
 
+function sessionCell(t: Task): string {
+  if (!t.session) return "";
+  const url = claudeSessionUrl(t.session);
+  return url
+    ? `<a href="${escapeHtml(url)}">${escapeHtml(t.session)}</a>`
+    : escapeHtml(t.session);
+}
+
 function taskRow(t: Task, commit: PageCommit): string {
   const pr = t.pr ? pullRequestUrl(t.pr) : null;
   const prCell = t.pr
@@ -154,6 +163,7 @@ function taskRow(t: Task, commit: PageCommit): string {
     `<td>${escapeHtml(t.opened?.slice(0, 10) ?? "")}</td>`,
     `<td>${escapeHtml(t.closed?.slice(0, 10) ?? "")}</td>`,
     `<td>${prCell}</td>`,
+    `<td data-session>${sessionCell(t)}</td>`,
     `<td class="pre">${richText(t.summary ?? "")}</td>`,
     "</tr>",
   ].join("");
@@ -168,7 +178,7 @@ function tasksSection(node: Node, state: State, commit: PageCommit): string {
       ? '<p class="note" data-empty>No task has run on this node.</p>'
       : [
           '<div class="table-wrap"><table class="tasks">',
-          "<thead><tr><th>Task</th><th>Step</th><th>Status</th><th>Opened</th><th>Closed</th><th>Pull request</th><th>Summary</th></tr></thead>",
+          "<thead><tr><th>Task</th><th>Step</th><th>Status</th><th>Opened</th><th>Closed</th><th>Pull request</th><th>Session</th><th>Summary</th></tr></thead>",
           "<tbody>",
           ...own.map((t) => taskRow(t, commit)),
           "</tbody></table></div>",

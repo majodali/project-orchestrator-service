@@ -360,6 +360,7 @@ describe("the claim and the close-out", () => {
       base: SHA_A,
       role: "implementer",
       status: "open",
+      session: "session one",
     });
 
     // The node offers nothing while the task is open.

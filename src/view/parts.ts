@@ -42,3 +42,16 @@ export function pullRequestUrl(pr: string): string | null {
   const m = /^([\w.-]+)\/([\w.-]+)#(\d+)$/.exec(pr);
   return m ? `https://github.com/${m[1]}/${m[2]}/pull/${m[3]}` : null;
 }
+
+/** A `session_…` identifier found anywhere in a task's recorded
+ * session, bare or inside a URL with or without its scheme (the
+ * journal carries all three forms). */
+const CLAUDE_SESSION_ID = /session_[A-Za-z0-9]+/;
+
+/** The canonical link for a task's session when it names a Claude
+ * session (X7, docs/specs/p5-n003-view-target-form.md), or null when
+ * it is some other free text. */
+export function claudeSessionUrl(session: string): string | null {
+  const m = CLAUDE_SESSION_ID.exec(session);
+  return m ? `https://claude.ai/code/${m[0]}` : null;
+}

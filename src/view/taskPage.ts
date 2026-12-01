@@ -16,7 +16,12 @@ import {
   sourceLine,
   viewLink,
 } from "./html.js";
-import { nodePagePath, pullRequestUrl, taskPagePath } from "./parts.js";
+import {
+  claudeSessionUrl,
+  nodePagePath,
+  pullRequestUrl,
+  taskPagePath,
+} from "./parts.js";
 
 function field(name: string, heading: string, body: string): string {
   return `<dt>${escapeHtml(heading)}</dt><dd data-field="${name}">${body}</dd>`;
@@ -43,6 +48,12 @@ export function renderTaskPage(
       ? `<a href="${escapeHtml(commitUrl(commit, task.ref))}"><code>${escapeHtml(task.ref)}</code></a>`
       : `<code>${escapeHtml(task.ref)}</code>`
     : '<span class="note">none</span>';
+  const sessionUrl = task.session ? claudeSessionUrl(task.session) : null;
+  const session = task.session
+    ? sessionUrl
+      ? `<a href="${escapeHtml(sessionUrl)}">${escapeHtml(task.session)}</a>`
+      : escapeHtml(task.session)
+    : '<span class="note">none</span>';
   const tokens =
     task.tokens.in === null && task.tokens.out === null
       ? '<span class="note">not recorded</span>'
@@ -63,6 +74,7 @@ export function renderTaskPage(
     field("status", "Status", escapeHtml(task.status)),
     field("role", "Role", text(task.role)),
     field("model", "Model", text(task.model)),
+    field("session", "Session", session),
     field("tokens", "Tokens", tokens),
     field("opened", "Opened", text(task.opened)),
     field("closed", "Closed", text(task.closed)),

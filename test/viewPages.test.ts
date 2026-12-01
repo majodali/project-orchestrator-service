@@ -368,6 +368,17 @@ describe("the node page", () => {
     expect(all(html, "data-decision")[0]).toContain("standing");
   });
 
+  it("links a task's session when it names a Claude session, and shows it plainly otherwise (X7)", async () => {
+    const { html } = await get(appOver(sampleRepo()), "/view/node/P1-N002");
+    expect(html).toContain(
+      'href="https://claude.ai/code/session_01BoUauR49MCSqFvb32nEK2Q"',
+    );
+    expect(html).toContain("session_01BoUauR49MCSqFvb32nEK2Q");
+    // T003 has no session recorded: the cell is empty, no stray link.
+    const sessionCells = all(html, "data-session");
+    expect(sessionCells).toEqual(["session_01BoUauR49MCSqFvb32nEK2Q", ""]);
+  });
+
   it("answers 404 for a node the state file lacks, naming the SHA", async () => {
     const { res, html } = await get(
       appOver(sampleRepo()),
@@ -549,6 +560,47 @@ describe("the task page", () => {
   it("answers 404 for a task the state file lacks", async () => {
     const { res } = await get(appOver(sampleRepo()), "/view/task/T999");
     expect(res.status).toBe(404);
+  });
+
+  it("links the session field when it names a Claude session (X7)", async () => {
+    const { html } = await get(appOver(sampleRepo()), "/view/task/T001");
+    expect(fieldText(html, "session")).toBe("session_01BoUauR49MCSqFvb32nEK2Q");
+    expect(html).toContain(
+      'href="https://claude.ai/code/session_01BoUauR49MCSqFvb32nEK2Q"',
+    );
+  });
+
+  it("shows a task's session as plain text when it does not name a Claude session, and 'none' when absent", async () => {
+    const state = sampleState();
+    state.tasks.find((t) => t.id === "T001")!.session = "a design session";
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), "/view/task/T001");
+    expect(fieldText(html, "session")).toBe("a design session");
+    expect(html).not.toContain('href="https://claude.ai/code/');
+    expect(
+      fieldText((await get(appOver(repo), "/view/task/T003")).html, "session"),
+    ).toBe("none");
+  });
+
+  it("links a session recorded as a full URL, with or without its scheme, by its session_… identifier", async () => {
+    const state = sampleState();
+    state.tasks.find((t) => t.id === "T001")!.session =
+      "https://claude.ai/code/session_015Vm2MrGZk2bHMHKEmVeUDv";
+    state.tasks.find((t) => t.id === "T003")!.session =
+      "claude.ai/code/session_015Vm2MsAfpu5VxbcgE5Xpdq";
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const t001 = await get(appOver(repo), "/view/task/T001");
+    expect(t001.html).toContain(
+      'href="https://claude.ai/code/session_015Vm2MrGZk2bHMHKEmVeUDv"',
+    );
+    const t003 = await get(appOver(repo), "/view/task/T003");
+    expect(t003.html).toContain(
+      'href="https://claude.ai/code/session_015Vm2MsAfpu5VxbcgE5Xpdq"',
+    );
   });
 
   it("shows a task's summary with its line breaks and backtick code style, on its own page and on its node's page (P2-N077)", async () => {
