@@ -122,6 +122,14 @@ export const nodeSchema = z.object({
    * (the default); `approve`, it waits for the owner's go-ahead and
    * counts as waiting on the owner (owner, 2026-11-10). */
   start: z.enum(["auto", "approve"]).default("auto"),
+  /** Which step a `specified` node offers next: `execute` (the
+   * default) offers `execute` and `break down`; `break down` offers
+   * only that, to a planner (P2-N071, design 1). Set by `task_close`
+   * on a `plan` or `specify` step, or corrected by `node_update`.
+   * Defaulted like `start` and `repository`, so a state file without
+   * the key validates and the first write after it materialises
+   * `"nextStep": "execute"` on every node (P2-N071, F9). */
+  nextStep: z.enum(["execute", "break down"]).default("execute"),
   docs: z.object({
     plan: z.string().min(1).nullable(),
     spec: z.string().min(1).nullable(),

@@ -22,7 +22,7 @@
  * every write after that one is unaffected.
  */
 
-import { candidates, repositoryOf } from "../model/loop.js";
+import { candidates, repositoryForStep } from "../model/loop.js";
 import type { Node, State, Step } from "../model/schema.js";
 import type { DecisionCloseLine, Fire429Line, FiredLine } from "./ledger.js";
 import type { FireRole, FireSettings, FireTaskRef } from "./settings.js";
@@ -211,7 +211,7 @@ export function decideFires(
     // candidates() only ever answers a step from STEP_ROLES, whose
     // three values are exactly FireRole's.
     const role = candidate.role as FireRole;
-    const repository = repositoryOf(candidate.node, state);
+    const repository = repositoryForStep(candidate.node, candidate.step, state);
     const ref = settings.repositories.get(repository)?.[role];
     if (ref === undefined) {
       reports.push({
