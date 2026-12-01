@@ -134,9 +134,9 @@ export function nodeActionSentence(
 
 /** The one-click lifecycle actions open on a node, each with an
  * optional one-line note and the sentence that says what it changes;
- * the empty string when none is open. Shared by the node page and the
- * "Needs you" rows of `/view` (./landing.ts), so the sentence shows on
- * every page that offers the action. */
+ * the empty string when none is open. Shared by the node page
+ * (./nodePage.ts) and the node panel (./nodePanel.ts), so the sentence
+ * shows on every page that offers the action. */
 export function nodeActionForms(node: Node, state: State): string {
   const actions = nodeActions(node);
   if (actions.length === 0) return "";

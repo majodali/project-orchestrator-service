@@ -13,6 +13,11 @@
  *        node page when the tree's script runs; born under the path
  *        scheme D225 settles for every new `/view` call, ahead of
  *        P2-N057 moving the paths above under it too
+ *   GET  /view/<owner>/<repo>/api/changed-since/<SHA>  the node
+ *        identifiers that changed between that commit and the current
+ *        one (node P5-N019, X2), for the script to mark against the
+ *        SHA it kept in `localStorage` (D224) of the commit the owner
+ *        last had open
  *   POST /view/decision/<decision ID>/close  the owner's answer to an
  *        open decision, committed through the store (milestone 4)
  *   POST /view/node/<node ID>/action  one lifecycle action on a node
@@ -58,6 +63,7 @@ import type { Context, Hono, MiddlewareHandler } from "hono";
 import { getCookie } from "hono/cookie";
 
 import { VIEW_APP_SCRIPT } from "./appScript.js";
+import { changedNodesSince } from "../model/check.js";
 import {
   NODE_ACTIONS,
   closeDecision,
@@ -112,19 +118,13 @@ import {
   sourceLine,
   viewLink,
 } from "./html.js";
-import {
-  needsYouRows,
-  renderLandingSections,
-  reviewRefOf,
-  type ReviewInfo,
-} from "./landing.js";
 import { renderNodePage } from "./nodePage.js";
 import {
   renderNodePanel,
   renderNodePanelError,
   renderNodePanelNotFound,
 } from "./nodePanel.js";
-import { nodePagePath, pullRequestUrl, taskPagePath } from "./parts.js";
+import { nodePagePath, taskPagePath } from "./parts.js";
 import { STATE_PATH, stateAtPage } from "./stateRead.js";
 import { renderTaskPage } from "./taskPage.js";
 import { openMode, renderTreePage } from "./treePage.js";
@@ -641,36 +641,6 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     return value !== undefined && SHA.test(value) ? value : undefined;
   }
 
-  /** The state of a held node's pull request (section 1, a "review"
-   * row): `null` on any failure, so the row still shows, saying so. */
-  async function reviewInfoOf(ref: string): Promise<ReviewInfo> {
-    const url = pullRequestUrl(ref);
-    try {
-      const pr = await pullRequests().get(ref);
-      const m = /^([\w.-]+)\/([\w.-]+)#\d+$/.exec(ref)!;
-      const checksClient =
-        options.checks ?? getDefaultCommitChecks(m[1]!, m[2]!);
-      const summary = await checksClient.summary(m[1]!, m[2]!, pr.headSha);
-      return { pr: ref, url, checks: summary };
-    } catch {
-      return { pr: ref, url, checks: null };
-    }
-  }
-
-  /** The "Needs you", "Ready", "Running" and "Just finished" sections
-   * ahead of the tree (section 1): review state is read only for the
-   * held nodes shown, each once. */
-  async function landingOf(state: State, commit: PageCommit): Promise<string> {
-    const reviews = new Map<string, ReviewInfo>();
-    for (const row of needsYouRows(state)) {
-      if (row.kind !== "hold") continue;
-      const ref = reviewRefOf(state, row.node.id);
-      if (ref === null) continue;
-      reviews.set(row.node.id, await reviewInfoOf(ref));
-    }
-    return renderLandingSections(state, commit, reviews);
-  }
-
   app.get("/view", async (c) => {
     // An empty `ref` names no ref, the same as an absent one.
     const requestedRef = c.req.query("ref") || undefined;
@@ -678,11 +648,9 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     if (!read.ok) return read.response;
     const state = stateAtPage(read.page.files.get(STATE_PATH)!);
     const mode = openMode(c.req.query("open") || undefined);
-    const landing =
-      state.state === null ? "" : await landingOf(state.state, read.commit);
     return htmlResponse(
       c,
-      renderTreePage(state, read.commit, mode, committedQuery(c), landing),
+      renderTreePage(state, read.commit, mode, committedQuery(c)),
       200,
     );
   });
@@ -774,6 +742,67 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     }
     return htmlResponse(c, renderNodePanel(state, node, commit), 200);
   });
+
+  // The nodes changed since a SHA (X2): the script's own comparison
+  // against the SHA it kept in `localStorage` for the commit the
+  // owner last had open (D224). Answers JSON, under the same `/api/`
+  // scheme and the same 401-not-303 rule as the node panel above.
+  app.get(
+    "/view/:owner/:repo/api/changed-since/:sha",
+    async (c): Promise<Response> => {
+      const sha = c.req.param("sha");
+      let source: CommitReader;
+      try {
+        source = reader();
+      } catch (err) {
+        return c.json(
+          { error: err instanceof Error ? err.message : String(err) },
+          500,
+        );
+      }
+      if (
+        source.owner !== c.req.param("owner") ||
+        source.repo !== c.req.param("repo")
+      ) {
+        return c.json({ error: "not the project this deployment serves" }, 404);
+      }
+      if (!SHA.test(sha)) {
+        return c.json({ error: "not a full commit SHA" }, 400);
+      }
+      let oldText: string;
+      try {
+        const cached = cache.get(sha, STATE_PATH);
+        oldText = cached ?? (await source.readFileAtSha(sha, STATE_PATH));
+        if (cached === undefined) cache.set(sha, STATE_PATH, oldText);
+      } catch (err) {
+        // The remembered SHA may be too old for GitHub to still answer,
+        // or simply wrong: there is nothing to compare against, so
+        // nothing is marked changed, the same as a first visit.
+        return c.json(
+          { error: err instanceof Error ? err.message : String(err) },
+          404,
+        );
+      }
+      let page: PageFiles;
+      try {
+        page = await readPageFiles(source, cache, undefined, [STATE_PATH], now);
+      } catch (err) {
+        return c.json(
+          { error: err instanceof Error ? err.message : String(err) },
+          502,
+        );
+      }
+      const { state: oldState } = stateAtPage(oldText);
+      const { state: newState } = stateAtPage(page.files.get(STATE_PATH)!);
+      if (oldState === null || newState === null) {
+        return c.json({ changed: [], sha: page.sha });
+      }
+      return c.json({
+        changed: changedNodesSince(oldState, newState),
+        sha: page.sha,
+      });
+    },
+  );
 
   /** One string field of a posted form, trimmed; empty when absent. */
   function formField(form: Record<string, unknown>, name: string): string {

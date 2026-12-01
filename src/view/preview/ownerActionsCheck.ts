@@ -155,10 +155,14 @@ class ControllableStore extends StateStore {
   }
 }
 
-/** One held, planned node with the hold's own lift-hold action, and a
- * second, independent node with its own approve-start action: enough
- * for "the form's other buttons are disabled too" (criterion 7) to
- * mean something. */
+/** A held node whose start also waits for approval, so its own page
+ * offers two independent actions (lift-hold and approve-start) at
+ * once: enough for "the form's other buttons are disabled too"
+ * (criterion 7) to mean something now that the tree page carries no
+ * action forms of its own (node P5-N019, X2) and every action lives on
+ * the node that offers it — its own page, or its panel. A second,
+ * unrelated node is kept for check 4's independent, scripts-disabled
+ * run. */
 function stateAt(): State {
   return {
     schema: 0,
@@ -174,7 +178,7 @@ function stateAt(): State {
         repository: null,
         after: [],
         hold: { kind: "gated", reason: "owner review" },
-        start: "auto",
+        start: "approve",
         nextStep: "execute",
         docs: { plan: null, spec: null },
         done: null,
@@ -311,12 +315,12 @@ async function main(): Promise<void> {
         { name: VIEW_COOKIE_NAME, value: cookieValue, url: base },
       ]);
       const page = await context.newPage();
-      // The tree page's "Needs you" section carries both nodes' action
-      // forms together (src/view/landing.ts), so this is where "the
-      // form's other buttons are disabled too" (criterion 7) means
-      // something: P1-N001 (held) and P1-N002 (approval) each offer
-      // one action, in two different forms on the one page.
-      await page.goto(`${base}/view`);
+      // P1-N001 is held and its start also waits for approval, so its
+      // own page carries two different forms at once (the tree page
+      // carries none of its own since node P5-N019, X2): this is where
+      // "the form's other buttons are disabled too" (criterion 7)
+      // means something.
+      await page.goto(`${base}/view/node/P1-N001`);
 
       store.delayMs = 1500;
       store.writeCalls = 0;
@@ -371,8 +375,9 @@ async function main(): Promise<void> {
 
       // The write completes, the hold is lifted, and the body is
       // replaced with the page that no longer offers lift-hold; the
-      // unrelated node's own approval is still needed, so its form
-      // stays — this checks the replaced page, not an empty one.
+      // node's own start still waits for approval, so its own
+      // approve-start form stays — this checks the replaced page, not
+      // an empty one.
       await page.waitForFunction(
         () => !document.querySelector('[data-node-action="lift-hold"]'),
         undefined,

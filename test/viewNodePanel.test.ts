@@ -72,7 +72,7 @@ describe("the tree page's panel container", () => {
   it("carries a hidden panel, its fetch base under the path scheme, and a select hook on every title", async () => {
     const { html } = await get(appOver(sampleRepo()), "/view");
     expect(html).toContain(
-      `<aside data-node-panel hidden data-panel-base="/view/${OWNER}/${REPO}/api/node/">`,
+      `<aside data-node-panel hidden data-panel-base="/view/${OWNER}/${REPO}/api/node/" data-changed-since-base="/view/${OWNER}/${REPO}/api/changed-since/">`,
     );
     expect(html).toContain(`data-select="P1-N001"`);
     // The split layout holds the tree and the panel beside each other.
