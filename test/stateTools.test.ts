@@ -137,6 +137,44 @@ describe("plan_read", () => {
     expect(missing.isError).toBe(true);
     expect(missing.content[0]!.text).toContain("no node P9-N999");
   });
+
+  it("answers the node index bare, and the ten fields with detail: true (P2-N103)", async () => {
+    const app = appOver(repoWith(sampleState()));
+    const bare = await call(app, "plan_read");
+    const bareNode = (
+      bare.structuredContent!.nodes as Array<Record<string, unknown>>
+    ).find((n) => n.id === "P1-N003")!;
+    expect(Object.keys(bareNode).sort()).toEqual([
+      "class",
+      "id",
+      "stage",
+      "title",
+    ]);
+
+    const detailed = await call(app, "plan_read", { detail: true });
+    const detailedNode = (
+      detailed.structuredContent!.nodes as Array<Record<string, unknown>>
+    ).find((n) => n.id === "P1-N003")!;
+    expect(Object.keys(detailedNode).sort()).toEqual(
+      [
+        "after",
+        "class",
+        "done",
+        "hold",
+        "id",
+        "outcome",
+        "parent",
+        "stage",
+        "start",
+        "title",
+      ].sort(),
+    );
+    expect(detailedNode).toMatchObject({
+      outcome: "The part the owner reviews exists and works.",
+      parent: "P1-N001",
+      hold: { kind: "gated", reason: "owner review of the plan" },
+    });
+  });
 });
 
 describe("node_update", () => {
