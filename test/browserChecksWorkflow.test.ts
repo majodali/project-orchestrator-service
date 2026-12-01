@@ -42,6 +42,7 @@ describe("the Browser checks job finds its checks by a stated rule", () => {
       "fullWidthCheck.ts",
       "nextAttentionCheck.ts",
       "ownerActionsCheck.ts",
+      "pullRequestCheckStateCheck.ts",
       "selfUpdateCheck.ts",
       "treeSkeletonCheck.ts",
     ]);

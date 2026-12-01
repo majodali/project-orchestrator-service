@@ -83,6 +83,17 @@ const WHY_NOT: Readonly<Record<string, string>> = {
     "GitHub has not computed whether it can merge; call again in a moment",
 };
 
+/** Whether `mergeable_state` means GitHub will accept a merge now,
+ * and the reason in words when it will not — the same vocabulary
+ * `ensureMerged` enforces below, reused wherever a pull request's
+ * mergeability is shown without merging it (the node panel, P5-N036). */
+export function mergeableStateReason(mergeableState: string): string | null {
+  if (mergeableState === "clean" || mergeableState === "has_hooks") {
+    return null;
+  }
+  return WHY_NOT[mergeableState] ?? `GitHub reports ${mergeableState}`;
+}
+
 /** The head a pull request must still have to be merged: the head it
  * had when `task`, the last task that worked on it, closed. */
 export interface ExpectedHead {
@@ -139,11 +150,9 @@ export async function ensureMerged(
       await wait(1000);
       pr = await prs.get(ref);
     }
-    if (pr.mergeableState !== "clean" && pr.mergeableState !== "has_hooks") {
-      throw new NotMergeableError(
-        ref,
-        WHY_NOT[pr.mergeableState] ?? `GitHub reports ${pr.mergeableState}`,
-      );
+    const reason = mergeableStateReason(pr.mergeableState);
+    if (reason !== null) {
+      throw new NotMergeableError(ref, reason);
     }
     await prs.merge(ref, pr.headSha);
     result.merged.push(ref);

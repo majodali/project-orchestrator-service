@@ -89,6 +89,7 @@ import {
   getDefaultCommitChecks,
   getDefaultCommitReader,
   getDefaultGitWriter,
+  getDefaultPullRequestDetails,
   getDefaultPullRequests,
 } from "../planRegister/defaultFetcher.js";
 import { loadProjectList } from "../projects.js";
@@ -103,8 +104,13 @@ import {
   NotMergeableError,
   PullRequestError,
   ensureMerged,
+  mergeableStateReason,
   type PullRequests,
 } from "../planRegister/pullRequests.js";
+import type {
+  PullRequestDetails,
+  PullRequestDetailsAnswer,
+} from "../planRegister/pullRequestDetails.js";
 import { expectedHeads, pullRequestsOf } from "../model/loop.js";
 import { requirePendingDocs } from "../pendingDocs.js";
 import { defaultFireRuntime } from "../fire/default.js";
@@ -128,7 +134,11 @@ import {
   renderNodePanelError,
   renderNodePanelNotFound,
 } from "./nodePanel.js";
-import { nodePagePath, taskPagePath } from "./parts.js";
+import {
+  nodePagePath,
+  taskPagePath,
+  type PullRequestPanelInfo,
+} from "./parts.js";
 import { STATE_PATH, stateAtPage } from "./stateRead.js";
 import { renderTaskPage } from "./taskPage.js";
 import { openMode, renderTreePage } from "./treePage.js";
@@ -149,6 +159,10 @@ export interface ViewOptions {
   store?: StateStore;
   /** Test-only: the pull request client. Production uses the App. */
   pullRequests?: PullRequests;
+  /** Test-only: the pull request detail reader (P5-N036), the same
+   * reader a verify claim's answer reads (P2-N087). Production uses
+   * the App. */
+  pullRequestDetails?: PullRequestDetails;
   /** Test-only: the commit check reader. Production uses the App. */
   checks?: CommitChecks;
   /** Test-only: the clock. */
@@ -387,6 +401,76 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       const { owner, repo } = defaultProject();
       return getDefaultPullRequests(owner, repo);
     })();
+  const pullRequestDetails = (): PullRequestDetails =>
+    options.pullRequestDetails ??
+    (() => {
+      const { owner, repo } = defaultProject();
+      return getDefaultPullRequestDetails(owner, repo);
+    })();
+
+  /** A node's own pull requests, read the same way a verify claim's
+   * answer reads them (P2-N087), for the node panel's tasks section
+   * (P5-N036, criterion 3). `undefined` when the node carries none, so
+   * no GitHub read is added to a page that shows no pull request
+   * (criterion 4). A failure to read never throws: every ref is named
+   * unreadable instead, with why (criterion 3). */
+  async function pullRequestPanelInfo(
+    state: State,
+    nodeId: string,
+  ): Promise<PullRequestPanelInfo[] | undefined> {
+    const refs = pullRequestsOf(state, nodeId);
+    if (refs.length === 0) return undefined;
+    let answer: PullRequestDetailsAnswer;
+    try {
+      answer = await pullRequestDetails().describe(refs);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      answer = {
+        readable: [],
+        unreadable: refs.map((ref) => ({ ref, reason })),
+      };
+    }
+    const byRef = new Map(answer.readable.map((d) => [d.ref, d]));
+    const unreadableByRef = new Map(
+      answer.unreadable.map((u) => [u.ref, u.reason]),
+    );
+    return refs.map((ref): PullRequestPanelInfo => {
+      const reason = unreadableByRef.get(ref);
+      if (reason !== undefined) {
+        return {
+          ref,
+          reason,
+          open: false,
+          merged: false,
+          blockedWhy: null,
+          checks: [],
+        };
+      }
+      const detail = byRef.get(ref);
+      if (!detail) {
+        return {
+          ref,
+          reason: "GitHub named it neither readable nor unreadable",
+          open: false,
+          merged: false,
+          blockedWhy: null,
+          checks: [],
+        };
+      }
+      return {
+        ref,
+        reason: null,
+        open: detail.open,
+        merged: detail.merged,
+        blockedWhy: detail.merged
+          ? null
+          : !detail.open
+            ? "it was closed without merging"
+            : mergeableStateReason(detail.mergeableState),
+        checks: detail.checks,
+      };
+    });
+  }
 
   // Lazy, like `store()` and `pullRequests()` above: building the
   // default runtime touches GitHub App configuration, and a
@@ -745,7 +829,12 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         404,
       );
     }
-    return htmlResponse(c, renderNodePanel(state, node, commit), 200);
+    const pullRequests = await pullRequestPanelInfo(state, node.id);
+    return htmlResponse(
+      c,
+      renderNodePanel(state, node, commit, pullRequests),
+      200,
+    );
   });
 
   // The nodes changed since a SHA (X2): the script's own comparison
@@ -961,14 +1050,14 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
    * `mutate` callback's own argument, which `StateStore.write` mutates
    * and reorders in place, so this needs no extra read of its own.
    */
-  function writeAnswer(
+  async function writeAnswer(
     c: Context,
     source: CommitReader,
     result: WriteResult,
     state: State,
     nodeId: string | null,
     decisionClosed: string | null,
-  ): Response {
+  ): Promise<Response> {
     const fetchedAt = now().toISOString();
     const commit: PageCommit = {
       owner: source.owner,
@@ -980,11 +1069,14 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     };
     const node =
       nodeId === null ? undefined : state.nodes.find((n) => n.id === nodeId);
+    const pullRequests = node
+      ? await pullRequestPanelInfo(state, node.id)
+      : undefined;
     return c.json({
       sha: result.sha,
       node: node ? node.id : null,
       decisionClosed,
-      panel: node ? renderNodePanel(state, node, commit) : null,
+      panel: node ? renderNodePanel(state, node, commit, pullRequests) : null,
       main: node ? renderNodeMain(state, node, commit, result.sha) : null,
       tree: buildSkeleton(state, result.sha, fetchedAt, now().getTime()),
     });

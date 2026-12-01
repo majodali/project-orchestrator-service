@@ -26,6 +26,7 @@ import {
   richText,
   type RepoCoordinates,
 } from "./html.js";
+import type { PullRequestPanelInfo } from "./parts.js";
 
 /** The value of the `chosen` radio that takes the answer from the
  * `other` text field. */
@@ -107,12 +108,40 @@ function offerSentence(offer: Offer): string {
     : describeUnavailable(offer.why);
 }
 
+/** Words added to the `accept-review` sentence when `pullRequests`
+ * (the node's own, read for the panel, P5-N036) names one that cannot
+ * be merged yet or could not be read — before the owner presses the
+ * button, never only after (criterion 2). Empty when every one of
+ * `refs` is clean, or `pullRequests` was not read for this render. */
+function mergeBlockers(
+  refs: readonly string[],
+  pullRequests: readonly PullRequestPanelInfo[] | undefined,
+): string {
+  if (!pullRequests) return "";
+  const byRef = new Map(pullRequests.map((p) => [p.ref, p]));
+  const parts: string[] = [];
+  for (const ref of refs) {
+    const info = byRef.get(ref);
+    if (!info) continue;
+    if (info.reason !== null) {
+      parts.push(`${ref}'s state could not be read: ${info.reason}`);
+    } else if (info.blockedWhy !== null) {
+      parts.push(`${ref} cannot be merged yet: ${info.blockedWhy}`);
+    }
+  }
+  return parts.length > 0 ? ` ${parts.join(" ")}` : "";
+}
+
 /** The sentence beside an action button, naming what the click changes
- * (section 2, every action button says what it does). */
+ * (section 2, every action button says what it does). `pullRequests`
+ * is the node's own, read for the panel (P5-N036); undefined where it
+ * was not read, such as the full node page, which adds no GitHub read
+ * of its own. */
 export function nodeActionSentence(
   action: NodeAction,
   node: Node,
   state: State,
+  pullRequests?: readonly PullRequestPanelInfo[],
 ): string {
   switch (action) {
     case "approve-start":
@@ -127,7 +156,7 @@ export function nodeActionSentence(
           : prs.length === 1
             ? `pull request ${prs[0]} is merged`
             : `its ${prs.length} pull requests are merged`;
-      return `${node.id} becomes done, and ${merged}.`;
+      return `${node.id} becomes done, and ${merged}.${mergeBlockers(prs, pullRequests)}`;
     }
   }
 }
@@ -137,7 +166,11 @@ export function nodeActionSentence(
  * the empty string when none is open. Shared by the node page
  * (./nodePage.ts) and the node panel (./nodePanel.ts), so the sentence
  * shows on every page that offers the action. */
-export function nodeActionForms(node: Node, state: State): string {
+export function nodeActionForms(
+  node: Node,
+  state: State,
+  pullRequests?: readonly PullRequestPanelInfo[],
+): string {
   const actions = nodeActions(node);
   if (actions.length === 0) return "";
   return actions
@@ -147,7 +180,7 @@ export function nodeActionForms(node: Node, state: State): string {
         `<input type="hidden" name="action" value="${action}">`,
         `<input type="text" name="note" size="40" maxlength="500" placeholder="A one-line note, optional" aria-label="Note">`,
         `<button type="submit">${escapeHtml(NODE_ACTION_LABELS[action])}</button>`,
-        `<span class="note" data-action-sentence="${action}">${escapeHtml(nodeActionSentence(action, node, state))}</span>`,
+        `<span class="note" data-action-sentence="${action}">${escapeHtml(nodeActionSentence(action, node, state, pullRequests))}</span>`,
         "</form>",
       ].join(""),
     )
