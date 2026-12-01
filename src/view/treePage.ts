@@ -39,7 +39,7 @@ import {
   richText,
   sourceLine,
 } from "./html.js";
-import { classBadge, nodeHref } from "./parts.js";
+import { classBadge, nodeHref, nodePanelBasePath } from "./parts.js";
 import type { StateAtPage } from "./stateRead.js";
 import { STATE_PATH } from "./stateRead.js";
 
@@ -52,8 +52,12 @@ export function openMode(value: string | undefined): OpenMode {
     : "owner";
 }
 
+/** The title link selects the node (P5-N017, X1): the script takes the
+ * click over and fetches the panel in place of a navigation; the href
+ * still points at the full node page, so a middle-click, a modifier
+ * click, or a request with no script running all still work. */
 function titleLink(n: Node, commit: PageCommit): string {
-  return `<a class="row-title" data-node-link href="${escapeHtml(nodeHref(n.id, commit.requestedRef))}">${escapeHtml(n.title)}</a> <span class="id" data-node-id>${escapeHtml(n.id)}</span>`;
+  return `<a class="row-title" data-node-link data-select="${escapeHtml(n.id)}" href="${escapeHtml(nodeHref(n.id, commit.requestedRef))}">${escapeHtml(n.title)}</a> <span class="id" data-node-id>${escapeHtml(n.id)}</span>`;
 }
 
 /** An author's free text, with its line breaks and blank lines shown
@@ -357,11 +361,18 @@ export function renderTreePage(
     committedLine(commit, committed, commit.sha),
     summary(state, classes, openDecisions),
     landing,
+    '<div class="split">',
     "<section data-plan>",
     modeLinks(mode, commit),
     legend(),
     renderTree(state, classes, openDecisions, mode, commit),
     "</section>",
+    // The node panel (P5-N017, X1): empty and hidden until a node is
+    // selected, then filled by the script from `data-panel-base` plus
+    // the selected id, in place of the navigation `data-select` would
+    // otherwise follow.
+    `<aside data-node-panel hidden data-panel-base="${escapeHtml(nodePanelBasePath(commit.owner, commit.repo))}"></aside>`,
+    "</div>",
     problemsSection(read.findings),
     "</main>",
   );

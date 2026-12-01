@@ -35,9 +35,21 @@
  * match with `history.replaceState`, which never throws where it is
  * unsupported.
  *
- * Without this script every page still works exactly as it did
- * before node P2-N037: a form is a plain HTML form, posted and
- * followed by the browser itself.
+ * On a page that carries the node panel's container
+ * (`[data-node-panel]`, today only `/view`; node P5-N017, X1): a
+ * click of a node's title, or of a dependency link inside the panel
+ * itself (`[data-select]`), is taken over the same way and fetches
+ * that node's panel from `data-panel-base` plus the id, shown beside
+ * the tree in place of a navigation to the node page. A modified
+ * click (a modifier key, a non-primary button) is left alone, so
+ * opening a node in a new tab still works. `[data-panel-close]`
+ * clears the panel. A poll's `replacePage` keeps the open panel
+ * across the swap by re-fetching it once the new body is in.
+ *
+ * Without this script a node's title is a plain `<a>` and navigates
+ * to the node page; the panel itself is never fetched, so it and its
+ * dependency links do not appear. Every action form is a plain HTML
+ * form, posted and followed by the browser itself.
  */
 
 // Chosen together with `routes.ts`'s `VERSION_CACHE_MS` so a commit
@@ -121,6 +133,77 @@ export const VIEW_APP_SCRIPT = `(function () {
     main.insertBefore(p, main.firstChild);
   }
 
+  /** The panel's own container, or null on a page that carries none
+   * (P5-N017, X1). */
+  function panelContainer() {
+    return document.querySelector("[data-node-panel]");
+  }
+
+  function markSelected(id) {
+    var rows = document.querySelectorAll("li[data-node].selected");
+    for (var i = 0; i < rows.length; i++) rows[i].classList.remove("selected");
+    if (!id) return;
+    var all = document.querySelectorAll("li[data-node]");
+    for (var j = 0; j < all.length; j++) {
+      if (all[j].getAttribute("data-node") === id) {
+        all[j].classList.add("selected");
+        break;
+      }
+    }
+  }
+
+  function selectNode(id) {
+    var panel = panelContainer();
+    var base = panel && panel.getAttribute("data-panel-base");
+    if (!panel || !base) return;
+    panel.removeAttribute("hidden");
+    panel.setAttribute("data-selected", id);
+    markSelected(id);
+    fetch(base + encodeURIComponent(id), { credentials: "same-origin" })
+      .then(function (res) {
+        return res.text();
+      })
+      .then(function (html) {
+        // A later selection may have landed first; show only the
+        // panel this fetch was for.
+        if (panel.getAttribute("data-selected") === id) {
+          panel.innerHTML = html;
+        }
+      })
+      .catch(function () {
+        if (panel.getAttribute("data-selected") === id) {
+          panel.innerHTML =
+            '<div class="panel" data-node-panel-content data-node-panel-error><p class="error" data-error>The panel could not be fetched. Try again.</p></div>';
+        }
+      });
+  }
+
+  function closePanel() {
+    var panel = panelContainer();
+    if (!panel) return;
+    panel.setAttribute("hidden", "");
+    panel.removeAttribute("data-selected");
+    panel.innerHTML = "";
+    markSelected(null);
+  }
+
+  document.addEventListener("click", function (ev) {
+    var target = ev.target;
+    if (!target || typeof target.closest !== "function") return;
+    if (target.closest("[data-panel-close]")) {
+      ev.preventDefault();
+      closePanel();
+      return;
+    }
+    var selector = target.closest("[data-select]");
+    if (!selector || !panelContainer()) return;
+    if (ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) {
+      return; // a modified click opens the full page instead
+    }
+    ev.preventDefault();
+    selectNode(selector.getAttribute("data-select"));
+  });
+
   function replacePage(force) {
     if (!force && hasTypedText()) {
       showChangedBanner();
@@ -129,6 +212,8 @@ export const VIEW_APP_SCRIPT = `(function () {
     var scrollX = window.scrollX;
     var scrollY = window.scrollY;
     var folds = detailsState();
+    var panel = panelContainer();
+    var selected = panel ? panel.getAttribute("data-selected") : null;
     fetch(location.pathname + location.search, {
       credentials: "same-origin",
     })
@@ -142,6 +227,7 @@ export const VIEW_APP_SCRIPT = `(function () {
         document.body.innerHTML = doc.body.innerHTML;
         restoreDetailsState(folds);
         window.scrollTo(scrollX, scrollY);
+        if (selected) selectNode(selected);
       })
       .catch(function () {
         // Left as it was; the next poll tries again.

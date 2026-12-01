@@ -8,6 +8,11 @@
  *   GET  /view          the tree page over the state file
  *   GET  /view/node/<node ID>  a node page
  *   GET  /view/task/<task ID>  a task page
+ *   GET  /view/<owner>/<repo>/api/node/<node ID>  the node panel beside
+ *        the tree (node P5-N017), fetched and shown in place of the
+ *        node page when the tree's script runs; born under the path
+ *        scheme D225 settles for every new `/view` call, ahead of
+ *        P2-N057 moving the paths above under it too
  *   POST /view/decision/<decision ID>/close  the owner's answer to an
  *        open decision, committed through the store (milestone 4)
  *   POST /view/node/<node ID>/action  one lifecycle action on a node
@@ -111,6 +116,11 @@ import {
   type ReviewInfo,
 } from "./landing.js";
 import { renderNodePage } from "./nodePage.js";
+import {
+  renderNodePanel,
+  renderNodePanelError,
+  renderNodePanelNotFound,
+} from "./nodePanel.js";
 import { nodePagePath, pullRequestUrl, taskPagePath } from "./parts.js";
 import { STATE_PATH, stateAtPage } from "./stateRead.js";
 import { renderTaskPage } from "./taskPage.js";
@@ -685,6 +695,69 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       renderNodePage(state, node, read.commit, committedQuery(c)),
       200,
     );
+  });
+
+  // The node panel (X1): under the full `/<surface>/<owner>/<repo>/...`
+  // scheme (D225) a new call is born under, even though the routes
+  // above it are not yet — P2-N057 moves them. This deployment serves
+  // one project (P2-N054), so an owner/repo that is not it answers the
+  // same not-found fragment a missing node does.
+  app.get("/view/:owner/:repo/api/node/:id", async (c) => {
+    const id = c.req.param("id");
+    let source: CommitReader;
+    try {
+      source = reader();
+    } catch (err) {
+      return htmlResponse(
+        c,
+        renderNodePanelError(err instanceof Error ? err.message : String(err)),
+        500,
+      );
+    }
+    if (
+      source.owner !== c.req.param("owner") ||
+      source.repo !== c.req.param("repo")
+    ) {
+      return htmlResponse(
+        c,
+        renderNodePanelNotFound(
+          `${c.req.param("owner")}/${c.req.param("repo")} is not the project this deployment serves.`,
+        ),
+        404,
+      );
+    }
+    const requestedRef = c.req.query("ref") || undefined;
+    let page: PageFiles;
+    try {
+      page = await readPageFiles(
+        source,
+        cache,
+        requestedRef,
+        [STATE_PATH],
+        now,
+      );
+    } catch (err) {
+      return htmlResponse(
+        c,
+        renderNodePanelError(err instanceof Error ? err.message : String(err)),
+        502,
+      );
+    }
+    const commit = pageCommit(source, requestedRef, page);
+    const { state } = stateAtPage(page.files.get(STATE_PATH)!);
+    const node = state?.nodes.find((n) => n.id === id);
+    if (state === null || node === undefined) {
+      return htmlResponse(
+        c,
+        renderNodePanelNotFound(
+          state === null
+            ? `${STATE_PATH} at ${page.sha} does not validate; the plan tree lists the problems.`
+            : `No node ${id} in ${STATE_PATH} at ${page.sha}.`,
+        ),
+        404,
+      );
+    }
+    return htmlResponse(c, renderNodePanel(state, node, commit), 200);
   });
 
   /** One string field of a posted form, trimmed; empty when absent. */
