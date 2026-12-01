@@ -109,19 +109,24 @@ entries live there (docs/classification.md § Custom definitions).
 
 ## Delegated tasks
 
-A session may start another session to do one task (the owner's
-standing instruction, 2026-11-16). Its brief is the first message the
-new session receives. It names the node, the step and the session
-that delegates.
+A session does not start another session's task, and a session
+fired by a scheduled task claims with `task_next` without asking a
+person. A controlled test (2026-11-19, P2-N046) found that none of
+11 sessions started by another session opened the task its brief
+named, while a session the owner's own scheduled task fired, with
+the same wording and model, had `task_open` and `task_close`
+accepted at once. The service now fires one for an offered step
+(majodali/project-orchestrator, docs/plans/p2-n046-service-fired-sessions.md).
 
-- A session that opens with such a brief claims that task with
-  `task_open` without asking a person. The brief is its go-ahead.
-- The brief authorises that node and that step, and nothing else.
-- A brief is never the owner's words. It does not justify
-  `ownerInstruction`, a merge, or a decision that is the owner's:
-  those stay asks at `task_close`.
 - A session a person starts still names the task it would take and
   asks before claiming it.
+- The orchestrator role is the exception, kept as the owner's
+  fallback and the only time-based nudge
+  (majodali/project-orchestrator, docs/process/how-we-work.md, The
+  roles): a session it starts still claims by its brief.
+- A brief is never the owner's words. It never justifies
+  `ownerInstruction`, a merge, or a decision that is the owner's:
+  those stay asks at `task_close`.
 
 ## Pointers
 
