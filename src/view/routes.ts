@@ -13,6 +13,11 @@
  *        node page when the tree's script runs; born under the path
  *        scheme D225 settles for every new `/view` call, ahead of
  *        P2-N057 moving the paths above under it too
+ *   GET  /view/<owner>/<repo>/api/changed-since/<SHA>  the node
+ *        identifiers that changed between that commit and the current
+ *        one (node P5-N019, X2), for the script to mark against the
+ *        SHA it kept in `localStorage` (D224) of the commit the owner
+ *        last had open
  *   POST /view/decision/<decision ID>/close  the owner's answer to an
  *        open decision, committed through the store (milestone 4)
  *   POST /view/node/<node ID>/action  one lifecycle action on a node
@@ -58,6 +63,7 @@ import type { Context, Hono, MiddlewareHandler } from "hono";
 import { getCookie } from "hono/cookie";
 
 import { VIEW_APP_SCRIPT } from "./appScript.js";
+import { changedNodesSince } from "../model/check.js";
 import {
   NODE_ACTIONS,
   closeDecision,
@@ -736,6 +742,67 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     }
     return htmlResponse(c, renderNodePanel(state, node, commit), 200);
   });
+
+  // The nodes changed since a SHA (X2): the script's own comparison
+  // against the SHA it kept in `localStorage` for the commit the
+  // owner last had open (D224). Answers JSON, under the same `/api/`
+  // scheme and the same 401-not-303 rule as the node panel above.
+  app.get(
+    "/view/:owner/:repo/api/changed-since/:sha",
+    async (c): Promise<Response> => {
+      const sha = c.req.param("sha");
+      let source: CommitReader;
+      try {
+        source = reader();
+      } catch (err) {
+        return c.json(
+          { error: err instanceof Error ? err.message : String(err) },
+          500,
+        );
+      }
+      if (
+        source.owner !== c.req.param("owner") ||
+        source.repo !== c.req.param("repo")
+      ) {
+        return c.json({ error: "not the project this deployment serves" }, 404);
+      }
+      if (!SHA.test(sha)) {
+        return c.json({ error: "not a full commit SHA" }, 400);
+      }
+      let oldText: string;
+      try {
+        const cached = cache.get(sha, STATE_PATH);
+        oldText = cached ?? (await source.readFileAtSha(sha, STATE_PATH));
+        if (cached === undefined) cache.set(sha, STATE_PATH, oldText);
+      } catch (err) {
+        // The remembered SHA may be too old for GitHub to still answer,
+        // or simply wrong: there is nothing to compare against, so
+        // nothing is marked changed, the same as a first visit.
+        return c.json(
+          { error: err instanceof Error ? err.message : String(err) },
+          404,
+        );
+      }
+      let page: PageFiles;
+      try {
+        page = await readPageFiles(source, cache, undefined, [STATE_PATH], now);
+      } catch (err) {
+        return c.json(
+          { error: err instanceof Error ? err.message : String(err) },
+          502,
+        );
+      }
+      const { state: oldState } = stateAtPage(oldText);
+      const { state: newState } = stateAtPage(page.files.get(STATE_PATH)!);
+      if (oldState === null || newState === null) {
+        return c.json({ changed: [], sha: page.sha });
+      }
+      return c.json({
+        changed: changedNodesSince(oldState, newState),
+        sha: page.sha,
+      });
+    },
+  );
 
   /** One string field of a posted form, trimmed; empty when absent. */
   function formField(form: Record<string, unknown>, name: string): string {

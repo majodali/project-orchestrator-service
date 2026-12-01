@@ -2,13 +2,15 @@ import { describe, expect, it } from "vitest";
 
 import {
   attentionReason,
+  changedNodesSince,
   checkRepository,
   checkState,
   classifyAll,
   recentlyFinished,
+  recentlyFinishedKind,
   type Finding,
 } from "../src/model/check.js";
-import { task } from "./support/states.js";
+import { decision, task } from "./support/states.js";
 import {
   renderBacklog,
   renderPlan,
@@ -433,6 +435,192 @@ describe("recentlyFinished (D222's quasi-status)", () => {
     const s = state();
     const n = s.nodes.find((x) => x.id === "P1-N003")!;
     expect(recentlyFinished(n, s, NOW)).toBe(false);
+  });
+
+  it("is true for a node whose verification (its check child's verify task) closed blocked", () => {
+    const s = state();
+    s.nodes.push(
+      node({
+        id: "P1-N003-CHECK",
+        kind: "check",
+        title: "Verification of the second part",
+        stage: "verifying",
+        parent: "P1-N003",
+      }),
+    );
+    s.tasks.push(
+      task({
+        id: "T001",
+        node: "P1-N003-CHECK",
+        step: "verify",
+        status: "blocked",
+        closed: "2026-11-10T06:00:00Z",
+      }),
+    );
+    const n = s.nodes.find((x) => x.id === "P1-N003")!;
+    expect(recentlyFinished(n, s, NOW)).toBe(true);
+  });
+});
+
+describe("recentlyFinishedKind (the specification's stronger mark, 'Nodes worked on unattended, and rework')", () => {
+  const NOW = Date.parse("2026-11-10T12:00:00Z");
+
+  it("is null for a node that carries no quasi-status at all", () => {
+    const s = state();
+    const n = s.nodes.find((x) => x.id === "P1-N003")!;
+    expect(recentlyFinishedKind(n, s, NOW)).toBeNull();
+  });
+
+  it("is 'advanced' for a node whose own task simply closed", () => {
+    const s = state();
+    s.tasks.push(
+      task({
+        id: "T001",
+        node: "P1-N003",
+        status: "closed",
+        closed: "2026-11-10T06:00:00Z",
+      }),
+    );
+    const n = s.nodes.find((x) => x.id === "P1-N003")!;
+    expect(recentlyFinishedKind(n, s, NOW)).toBe("advanced");
+  });
+
+  it("is 'questioned' for a node whose own task closed needs-judgment", () => {
+    const s = state();
+    s.tasks.push(
+      task({
+        id: "T001",
+        node: "P1-N003",
+        status: "needs-judgment",
+        closed: "2026-11-10T06:00:00Z",
+      }),
+    );
+    const n = s.nodes.find((x) => x.id === "P1-N003")!;
+    expect(recentlyFinishedKind(n, s, NOW)).toBe("questioned");
+  });
+
+  it("is 'questioned' for a node whose own task closed blocked", () => {
+    const s = state();
+    s.tasks.push(
+      task({
+        id: "T001",
+        node: "P1-N003",
+        status: "blocked",
+        closed: "2026-11-10T06:00:00Z",
+      }),
+    );
+    const n = s.nodes.find((x) => x.id === "P1-N003")!;
+    expect(recentlyFinishedKind(n, s, NOW)).toBe("questioned");
+  });
+
+  it("is 'questioned' for a node whose verification (its check child's verify task) closed blocked", () => {
+    const s = state();
+    s.nodes.push(
+      node({
+        id: "P1-N003-CHECK",
+        kind: "check",
+        title: "Verification of the second part",
+        stage: "verifying",
+        parent: "P1-N003",
+      }),
+    );
+    s.tasks.push(
+      task({
+        id: "T001",
+        node: "P1-N003-CHECK",
+        step: "verify",
+        status: "blocked",
+        closed: "2026-11-10T06:00:00Z",
+      }),
+    );
+    const n = s.nodes.find((x) => x.id === "P1-N003")!;
+    expect(recentlyFinishedKind(n, s, NOW)).toBe("questioned");
+  });
+
+  it("does not borrow 'questioned' from another node's failed verification", () => {
+    const s = state();
+    s.tasks.push(
+      task({
+        id: "T001",
+        node: "P1-N003",
+        status: "closed",
+        closed: "2026-11-10T06:00:00Z",
+      }),
+    );
+    s.nodes.push(
+      node({
+        id: "P1-N004-CHECK",
+        kind: "check",
+        title: "Verification of the third part",
+        stage: "verifying",
+        parent: "P1-N004",
+      }),
+    );
+    s.tasks.push(
+      task({
+        id: "T002",
+        node: "P1-N004-CHECK",
+        step: "verify",
+        status: "blocked",
+        closed: "2026-11-10T06:00:00Z",
+      }),
+    );
+    const n = s.nodes.find((x) => x.id === "P1-N003")!;
+    expect(recentlyFinishedKind(n, s, NOW)).toBe("advanced");
+  });
+});
+
+describe("changedNodesSince (node P5-N019, X2: the nodes changed since a SHA, for the script's localStorage comparison, D224)", () => {
+  it("is empty for two identical readings", () => {
+    const s = state();
+    expect(changedNodesSince(s, s)).toEqual([]);
+  });
+
+  it("names a node whose stage changed, and leaves an unchanged one out", () => {
+    const before = state();
+    const after = state();
+    after.nodes.find((n) => n.id === "P1-N003")!.stage = "executing";
+    expect(changedNodesSince(before, after)).toEqual(["P1-N003"]);
+  });
+
+  it("names a node that is new", () => {
+    const before = state();
+    const after = state();
+    after.nodes.push(
+      node({
+        id: "P1-N005",
+        title: "A newly added part",
+        stage: "identified",
+        parent: "P1-N001",
+      }),
+    );
+    expect(changedNodesSince(before, after)).toContain("P1-N005");
+  });
+
+  it("names a node whose own task changed, even with its fields unchanged", () => {
+    const before = state();
+    const after = state();
+    after.tasks.push(
+      task({ id: "T001", node: "P1-N003", status: "open", closed: null }),
+    );
+    expect(changedNodesSince(before, after)).toEqual(["P1-N003"]);
+  });
+
+  it("names a node whose open decision changed", () => {
+    const before = state();
+    before.decisions.push(
+      decision({ id: "D001", node: "P1-N003", question: "Which way?" }),
+    );
+    const after = state();
+    after.decisions.push(
+      decision({
+        id: "D001",
+        node: "P1-N003",
+        question: "Which way?",
+        chosen: "this way",
+      }),
+    );
+    expect(changedNodesSince(before, after)).toEqual(["P1-N003"]);
   });
 });
 

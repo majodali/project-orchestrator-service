@@ -27,6 +27,13 @@ export function nodePanelBasePath(owner: string, repo: string): string {
   return `/view/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/api/node/`;
 }
 
+/** The nodes changed since a SHA, under the same scheme (node
+ * P5-N019, X2): the base, without a SHA, so the script can append the
+ * one it kept in `localStorage` (D224). */
+export function changedSinceBasePath(owner: string, repo: string): string {
+  return `/view/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/api/changed-since/`;
+}
+
 /** The badge's short text; the full label is its title. */
 const BADGE_TEXT: Readonly<Record<NodeClass, string>> = {
   gated: "waiting on the owner",

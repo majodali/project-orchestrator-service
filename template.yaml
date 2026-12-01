@@ -560,6 +560,17 @@ Resources:
       RouteKey: "GET /view/{owner}/{repo}/api/node/{id}"
       Target: !Sub "integrations/${McpIntegration}"
 
+  # node P5-N019 (X2) — the nodes changed since a SHA, under the same
+  # `/api/` scheme as ViewNodePanelRoute above, for the script to mark
+  # against the SHA it kept in `localStorage` (D224). Same
+  # integration, same reasoning.
+  ViewChangedSinceRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "GET /view/{owner}/{repo}/api/changed-since/{sha}"
+      Target: !Sub "integrations/${McpIntegration}"
+
   # node P2-N069 — the view's own script and the version poll it
   # reads (src/view/appScript.ts via src/view/routes.ts), unrouted
   # until now: reachable at the preprod Function URL (which serves

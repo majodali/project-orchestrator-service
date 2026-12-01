@@ -22,6 +22,7 @@ import {
   wordCount,
   type Node,
   type State,
+  type Task,
 } from "./schema.js";
 
 export type Severity = "violation" | "warning";
@@ -174,31 +175,135 @@ export function classifyAll(state: State): Map<string, NodeClass> {
  * a stage, derived from a timestamp, gating nothing. */
 export const QUASI_STATUS_HOURS = 24;
 
-/** D222's quasi-status: a node whose own task closed, or which itself
- * reached `done`, within `QUASI_STATUS_HOURS` of `nowMs`. A node's own
- * tasks are the ones recorded with its id, which for most nodes means
- * its plan, specify or execute tasks; `done` catches a parent finished
- * by a check child's verify task, recorded under the check node, not
- * the parent. The `done` date carries no time of day, so it counts as
- * recent for the whole day it names. */
+function closedWithinWindow(closed: string | null, nowMs: number): boolean {
+  if (closed === null) return false;
+  const closedMs = Date.parse(closed);
+  const limitMs = QUASI_STATUS_HOURS * 3600 * 1000;
+  return (
+    Number.isFinite(closedMs) &&
+    nowMs - closedMs >= 0 &&
+    nowMs - closedMs <= limitMs
+  );
+}
+
+/** Whether `node`'s verification — a check child's `verify` task —
+ * closed `blocked` within the window: a failed review, sent back for
+ * rework with no action from the owner, recorded under the check
+ * node rather than `node` itself. */
+function verificationRecentlyBlocked(
+  node: Node,
+  state: State,
+  nowMs: number,
+): boolean {
+  return state.tasks.some((t) => {
+    if (
+      t.step !== "verify" ||
+      t.status !== "blocked" ||
+      !closedWithinWindow(t.closed, nowMs)
+    ) {
+      return false;
+    }
+    const checkNode = state.nodes.find((c) => c.id === t.node);
+    return checkNode?.parent === node.id;
+  });
+}
+
+/** D222's quasi-status: a node whose own task closed, which itself
+ * reached `done`, or whose verification closed `blocked` (a check
+ * child's `verify` task, recorded under the check node, not this
+ * one), within `QUASI_STATUS_HOURS` of `nowMs`. The `done` date
+ * carries no time of day, so it counts as recent for the whole day it
+ * names. */
 export function recentlyFinished(
   node: Node,
   state: State,
   nowMs: number,
 ): boolean {
-  const limitMs = QUASI_STATUS_HOURS * 3600 * 1000;
-  const recentTaskClose = state.tasks.some((t) => {
-    if (t.node !== node.id || t.closed === null) return false;
-    const closedMs = Date.parse(t.closed);
-    return (
-      Number.isFinite(closedMs) &&
-      nowMs - closedMs >= 0 &&
-      nowMs - closedMs <= limitMs
-    );
-  });
+  const recentTaskClose = state.tasks.some(
+    (t) => t.node === node.id && closedWithinWindow(t.closed, nowMs),
+  );
   if (recentTaskClose) return true;
+  if (verificationRecentlyBlocked(node, state, nowMs)) return true;
   if (node.done === null) return false;
   return node.done === new Date(nowMs).toISOString().slice(0, 10);
+}
+
+/** D222's quasi-status comes in two strengths (the specification of
+ * P5-N003, "Nodes worked on unattended, and rework"): `questioned`
+ * for a node whose own task closed `needs-judgment` or `blocked`, or
+ * whose verification closed `blocked` and sent it back for rework;
+ * `advanced` for one that simply moved on. */
+export type QuasiKind = "advanced" | "questioned";
+
+function taskQuestioned(t: Task): boolean {
+  return t.status === "needs-judgment" || t.status === "blocked";
+}
+
+/** The quasi-status's strength for a node carrying one, or null for a
+ * node that does not carry it at all (`recentlyFinished`). */
+export function recentlyFinishedKind(
+  node: Node,
+  state: State,
+  nowMs: number,
+): QuasiKind | null {
+  if (!recentlyFinished(node, state, nowMs)) return null;
+  const ownQuestioned = state.tasks.some(
+    (t) =>
+      t.node === node.id &&
+      closedWithinWindow(t.closed, nowMs) &&
+      taskQuestioned(t),
+  );
+  if (ownQuestioned) return "questioned";
+  return verificationRecentlyBlocked(node, state, nowMs)
+    ? "questioned"
+    : "advanced";
+}
+
+/** Node identifiers whose observable record differs between two
+ * readings of the state file: a new node, or one whose title,
+ * outcome, stage, hold, done date, start or dependencies changed, or
+ * whose own tasks or open decisions did (the specification of
+ * P5-N003, "Nodes worked on unattended, and rework": "the skeleton's
+ * changed nodes are marked" against the SHA the owner last had open,
+ * D224). Pure, so the view can diff two readings without a second
+ * repository read of its own. */
+export function changedNodesSince(oldState: State, newState: State): string[] {
+  const oldIds = new Set(oldState.nodes.map((n) => n.id));
+  const signature = (state: State, id: string): string => {
+    const node = state.nodes.find((n) => n.id === id);
+    if (!node) return "";
+    const tasks = state.tasks
+      .filter((t) => t.node === id)
+      .map((t) => `${t.id}:${t.status}:${t.closed ?? ""}`)
+      .sort()
+      .join(",");
+    const decisions = state.decisions
+      .filter((d) => d.node === id)
+      .map((d) => `${d.id}:${d.chosen ?? ""}`)
+      .sort()
+      .join(",");
+    return JSON.stringify({
+      title: node.title,
+      outcome: node.outcome,
+      stage: node.stage,
+      hold: node.hold,
+      done: node.done,
+      start: node.start,
+      after: node.after,
+      tasks,
+      decisions,
+    });
+  };
+  const changed: string[] = [];
+  for (const n of newState.nodes) {
+    if (
+      !oldIds.has(n.id) ||
+      signature(oldState, n.id) !== signature(newState, n.id)
+    ) {
+      changed.push(n.id);
+    }
+  }
+  return changed;
 }
 
 function zodFindings(error: ZodError): Finding[] {

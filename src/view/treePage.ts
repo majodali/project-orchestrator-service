@@ -10,7 +10,15 @@
  *   and a node that finished recently carries D222's quasi-status
  *   beside it, derived from a task's closed timestamp or the node's
  *   own `done` date, not a stage and gating nothing
- *   (`recentlyFinished`, ../model/check.ts);
+ *   (`recentlyFinished`, ../model/check.ts); one whose own task closed
+ *   `needs-judgment` or `blocked`, or whose verification closed
+ *   `blocked`, carries it more strongly than one that simply advanced
+ *   (`recentlyFinishedKind`, the specification's "Nodes worked on
+ *   unattended, and rework");
+ * - a node changed since the SHA the owner last had open, kept in the
+ *   browser's `localStorage` (D224), is marked too: the script compares
+ *   against `data-changed-since-base` plus that SHA
+ *   (`changedNodesSince`, ../model/check.ts; ../view/appScript.ts);
  * - a node waiting on the owner (a hold, or a ready node whose start
  *   needs approval) is marked, and every ancestor carries a count for
  *   each of four statuses below it: waiting on the owner, ready,
@@ -39,6 +47,7 @@ import {
   nodesById,
   pausedBy,
   recentlyFinished,
+  recentlyFinishedKind,
   shownNodes,
   type Finding,
   type NodeClass,
@@ -53,7 +62,12 @@ import {
   richText,
   sourceLine,
 } from "./html.js";
-import { classBadge, nodeHref, nodePanelBasePath } from "./parts.js";
+import {
+  changedSinceBasePath,
+  classBadge,
+  nodeHref,
+  nodePanelBasePath,
+} from "./parts.js";
 import type { StateAtPage } from "./stateRead.js";
 import { STATE_PATH } from "./stateRead.js";
 
@@ -217,6 +231,7 @@ function treeRow(
   decisions: Decision[],
   commit: PageCommit,
   pausedAbove: Node | undefined,
+  questioned: boolean,
 ): string {
   const attention =
     cls === "gated"
@@ -245,7 +260,9 @@ function treeRow(
       : "";
   const quasi =
     own.quasi > 0
-      ? `<span class="flag f-quasi" data-quasi>recently finished</span>`
+      ? questioned
+        ? `<span class="flag f-quasi f-quasi-strong" data-quasi data-quasi-strong>needs a look</span>`
+        : `<span class="flag f-quasi" data-quasi>recently finished</span>`
       : "";
   return `${classBadge(cls)} ${quasi} ${kind}${titleLink(n, commit)}${stage} ${flags(below, own)}${outcome}${attention}${paused}${list}`;
 }
@@ -255,6 +272,7 @@ function renderTree(
   classes: Map<string, NodeClass>,
   openDecisions: Map<string, Decision[]>,
   quasi: Set<string>,
+  questioned: Set<string>,
   mode: OpenMode,
   commit: PageCommit,
 ): string {
@@ -286,6 +304,7 @@ function renderTree(
       openDecisions.get(n.id) ?? [],
       commit,
       pausedBy(n, byId),
+      questioned.has(n.id),
     );
     if (kids.length === 0) {
       return `<li data-node="${escapeHtml(n.id)}"${attentionAttr}><div class="leaf${attention}">${row}</div></li>`;
@@ -433,6 +452,11 @@ export function renderTreePage(
       .filter((n) => recentlyFinished(n, state, nowMs))
       .map((n) => n.id),
   );
+  const questioned = new Set(
+    state.nodes
+      .filter((n) => recentlyFinishedKind(n, state, nowMs) === "questioned")
+      .map((n) => n.id),
+  );
   const totalAttention = state.nodes.filter((n) =>
     needsAttention(ownBelow(n, classes, openDecisions, quasi)),
   ).length;
@@ -445,13 +469,14 @@ export function renderTreePage(
     modeLinks(mode, commit),
     nextAttentionControl(totalAttention),
     legend(),
-    renderTree(state, classes, openDecisions, quasi, mode, commit),
+    renderTree(state, classes, openDecisions, quasi, questioned, mode, commit),
     "</section>",
     // The node panel (P5-N017, X1): empty and hidden until a node is
     // selected, then filled by the script from `data-panel-base` plus
     // the selected id, in place of the navigation `data-select` would
-    // otherwise follow.
-    `<aside data-node-panel hidden data-panel-base="${escapeHtml(nodePanelBasePath(commit.owner, commit.repo))}"></aside>`,
+    // otherwise follow. `data-changed-since-base` is the same scheme
+    // (X2) for the SHA the script keeps in `localStorage` (D224).
+    `<aside data-node-panel hidden data-panel-base="${escapeHtml(nodePanelBasePath(commit.owner, commit.repo))}" data-changed-since-base="${escapeHtml(changedSinceBasePath(commit.owner, commit.repo))}"></aside>`,
     "</div>",
     problemsSection(read.findings),
     "</main>",

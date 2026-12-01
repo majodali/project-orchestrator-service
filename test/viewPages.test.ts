@@ -246,6 +246,40 @@ describe("the tree page", () => {
     expect(readyRow).not.toContain("data-quasi");
   });
 
+  it("marks a node whose own task closed needs-judgment or blocked more strongly than one that simply advanced (the specification's 'Nodes worked on unattended, and rework')", async () => {
+    const state = sampleState();
+    state.tasks.push(
+      task({
+        id: "T004",
+        node: "P1-N006",
+        status: "needs-judgment",
+        summary: "Could not finish without the owner.",
+      }),
+    );
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), "/view");
+    const tree = html.slice(html.indexOf("data-tree"));
+    const questionedRow = tree.slice(
+      tree.indexOf('data-node="P1-N006"'),
+      tree.indexOf('data-node="P1-N007"'),
+    );
+    expect(questionedRow).toContain(
+      '<span class="flag f-quasi f-quasi-strong" data-quasi data-quasi-strong>needs a look</span>',
+    );
+    // The node that simply advanced still carries the plain mark, not
+    // the stronger one.
+    const doneRow = tree.slice(
+      tree.indexOf('data-node="P1-N002"'),
+      tree.indexOf('data-node="P1-N003"'),
+    );
+    expect(doneRow).toContain(
+      '<span class="flag f-quasi" data-quasi>recently finished</span>',
+    );
+    expect(doneRow).not.toContain("data-quasi-strong");
+  });
+
   it("unfolds the paths to what waits on the owner by default, and the other modes on request", async () => {
     // A deeper tree: the gated node sits under a child of the root, beside a folded sibling.
     const state = sampleState();

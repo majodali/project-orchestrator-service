@@ -56,6 +56,17 @@
  * selection, or none found, it starts from the first. A second click
  * past the last one wraps around, so the control cycles.
  *
+ * Nodes changed since the owner last looked (node P5-N019, X2; the
+ * specification's "Nodes worked on unattended, and rework", D224): on
+ * load, and again after a poll replaces the page, the script compares
+ * the page's own SHA (`data-sha`) against the one it kept in
+ * `localStorage` for this deployment. When they differ, it asks
+ * `data-changed-since-base` plus the remembered SHA which nodes
+ * changed and marks each one's row, then remembers the new SHA.
+ * Nothing is marked on a first visit, when nothing is remembered yet,
+ * or when `localStorage` is unavailable (private browsing, blocked
+ * storage): the comparison is silently skipped, never an error.
+ *
  * Without this script a node's title is a plain `<a>` and navigates
  * to the node page; the panel itself is never fetched, so it and its
  * dependency links do not appear, and `[data-next-attention]` does
@@ -189,6 +200,81 @@ export const VIEW_APP_SCRIPT = `(function () {
       });
   }
 
+  /** One \`localStorage\` key for this deployment (D224): there is one
+   * project per deployment (P2-N054), so no owner/repo is needed in
+   * it. */
+  var LAST_SEEN_SHA_KEY = "view-last-seen-sha";
+
+  function lastSeenSha() {
+    try {
+      return window.localStorage.getItem(LAST_SEEN_SHA_KEY);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function rememberSeenSha(sha) {
+    try {
+      window.localStorage.setItem(LAST_SEEN_SHA_KEY, sha);
+    } catch (e) {
+      // No storage: every load looks like the first, which is safe.
+    }
+  }
+
+  function changedSinceBase() {
+    var panel = panelContainer();
+    return panel ? panel.getAttribute("data-changed-since-base") : null;
+  }
+
+  /** Adds the "changed since you last looked" flag to each named
+   * node's row, once. */
+  function markChangedSince(ids) {
+    var wanted = {};
+    for (var i = 0; i < ids.length; i++) wanted[ids[i]] = true;
+    var rows = document.querySelectorAll("li[data-node]");
+    for (var j = 0; j < rows.length; j++) {
+      var row = rows[j];
+      if (!wanted[row.getAttribute("data-node")]) continue;
+      if (row.querySelector("[data-changed-flag]")) continue;
+      var title = row.querySelector(".row-title");
+      if (!title) continue;
+      var flag = document.createElement("span");
+      flag.className = "flag f-changed";
+      flag.setAttribute("data-changed-flag", "");
+      flag.textContent = "changed since you last looked";
+      title.insertAdjacentElement("afterend", flag);
+    }
+  }
+
+  /** Compares this page's SHA against the one remembered for the last
+   * page the owner had open, marks what changed, and remembers this
+   * one in its place (node P5-N019, X2). Safe to call on any page: it
+   * does nothing without both a SHA and the tree page's
+   * \`data-changed-since-base\`. */
+  function checkChangedSince() {
+    var base = changedSinceBase();
+    var sha = currentSha();
+    if (!base || !sha) return;
+    var last = lastSeenSha();
+    if (!last || last === sha) {
+      rememberSeenSha(sha);
+      return;
+    }
+    fetch(base + encodeURIComponent(last), { credentials: "same-origin" })
+      .then(function (res) {
+        return res.ok ? res.json() : null;
+      })
+      .then(function (data) {
+        if (data && data.changed) markChangedSince(data.changed);
+      })
+      .catch(function () {
+        // Nothing to compare against: nothing is marked.
+      })
+      .then(function () {
+        rememberSeenSha(sha);
+      });
+  }
+
   function closePanel() {
     var panel = panelContainer();
     if (!panel) return;
@@ -282,6 +368,7 @@ export const VIEW_APP_SCRIPT = `(function () {
         restoreDetailsState(folds);
         window.scrollTo(scrollX, scrollY);
         if (selected) selectNode(selected);
+        checkChangedSince();
       })
       .catch(function () {
         // Left as it was; the next poll tries again.
@@ -313,6 +400,8 @@ export const VIEW_APP_SCRIPT = `(function () {
       if (document.visibilityState === "visible") poll();
     });
   }
+
+  checkChangedSince();
 
   // The owner's actions (criteria 7-10): one click of a decision's or
   // a node's action form takes over the submit, shows at once that it

@@ -125,6 +125,8 @@ export const PAGE_CSS = [
   ".flag{display:inline-block;font-size:12px;padding:0 7px;border-radius:10px;color:#fff}",
   ".f-owner{background:var(--owner)}.f-flight{background:var(--progress)}",
   ".f-ready{background:var(--ready)}.f-quasi{background:var(--done)}",
+  ".f-quasi-strong{background:var(--owner)}",
+  ".f-changed{background:var(--pending)}",
   "[data-attention-control]{margin:0 0 10px}",
   "[data-next-attention]{font-size:14px;padding:6px 12px}",
   "[data-next-attention][disabled]{opacity:.5;cursor:default}",
