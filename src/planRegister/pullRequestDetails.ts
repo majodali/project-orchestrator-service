@@ -38,8 +38,13 @@ export interface PullRequestDetail {
   description: string;
   headSha: string;
   open: boolean;
+  merged: boolean;
   /** GitHub's `mergeable`: null while GitHub is still computing it. */
   mergeable: boolean | null;
+  /** GitHub's `mergeable_state` (pullRequests.ts's `PullRequestState`
+   * carries the same field, for the service's own merge): clean,
+   * unstable, blocked, dirty, behind, draft, has_hooks or unknown. */
+  mergeableState: string;
   checks: PullRequestCheckRun[];
 }
 
@@ -112,7 +117,9 @@ export class GithubAppPullRequestDetails implements PullRequestDetails {
       title: string;
       body: string | null;
       state: string;
+      merged: boolean;
       mergeable: boolean | null;
+      mergeable_state?: string;
       head: { sha: string };
     };
     const checksRes = await this.call(
@@ -135,7 +142,9 @@ export class GithubAppPullRequestDetails implements PullRequestDetails {
       description: fitWords(pr.body ?? "", DESCRIPTION_MAX_WORDS),
       headSha: pr.head.sha,
       open: pr.state === "open",
+      merged: pr.merged === true,
       mergeable: pr.mergeable ?? null,
+      mergeableState: pr.mergeable_state ?? "unknown",
       checks: checksBody.check_runs.map((r) => ({
         name: r.name,
         conclusion: r.conclusion,
