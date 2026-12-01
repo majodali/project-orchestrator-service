@@ -592,6 +592,46 @@ describe("tasks and decisions", () => {
     });
     expect(closedAgain.content[0]!.text).toContain("already closed");
   });
+
+  it("records who answered, and the owner's words only when the close rests on them (P5-N008)", async () => {
+    const repo = repoWith(sampleState());
+    const app = appOver(repo);
+    const opened = await call(app, "decision_open", {
+      nodeId: null,
+      question: "A or B?",
+      default: "A",
+      options: ["A", "B"],
+      task: "T002",
+    });
+    const withWords = opened.structuredContent!.decisionId as string;
+    await call(app, "decision_close", {
+      decisionId: withWords,
+      chosen: "A, in a wider form",
+      session: "session_attached",
+      ownerInstruction: "go with A, but word it more broadly",
+    });
+    const d1 = stateAtHead(repo).decisions.find((x) => x.id === withWords)!;
+    expect(d1.answeredBy).toBe("session_attached");
+    expect(d1.ownerWords).toBe("go with A, but word it more broadly");
+
+    const openedAgain = await call(app, "decision_open", {
+      nodeId: null,
+      question: "A or B, again?",
+      default: "A",
+      options: ["A", "B"],
+      task: "T002",
+    });
+    const withoutWords = openedAgain.structuredContent!.decisionId as string;
+    await call(app, "decision_close", {
+      decisionId: withoutWords,
+      chosen: "A",
+      session: "session_attached",
+      task: "T002",
+    });
+    const d2 = stateAtHead(repo).decisions.find((x) => x.id === withoutWords)!;
+    expect(d2.answeredBy).toBe("session_attached");
+    expect(d2.ownerWords).toBeNull();
+  });
 });
 
 describe("the store", () => {

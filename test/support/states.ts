@@ -51,6 +51,8 @@ export function decision(
     chosen: null,
     decided: null,
     rationale: null,
+    answeredBy: null,
+    ownerWords: null,
     standing: false,
     source: null,
     ...partial,

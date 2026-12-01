@@ -1526,6 +1526,8 @@ export function registerStateTools(
               chosen: null,
               decided: null,
               rationale: input.rationale ?? null,
+              answeredBy: null,
+              ownerWords: null,
               standing: false,
               source: input.source ?? null,
             };
@@ -1570,7 +1572,11 @@ export function registerStateTools(
           input,
           `${input.decisionId}: ${input.chosen}`,
           (state) => {
-            const applied = closeDecision(state, input, today(now));
+            const applied = closeDecision(
+              state,
+              { ...input, answeredBy: input.session ?? null },
+              today(now),
+            );
             node = applied.decision.node;
             return applied.event;
           },

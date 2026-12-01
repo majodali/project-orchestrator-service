@@ -198,6 +198,16 @@ export const decisionSchema = z.object({
   chosen: z.string().min(1).nullable(),
   decided: date.nullable(),
   rationale: z.string().min(1).nullable(),
+  /** Who closed the decision: `"view"` for a close made in the view,
+   * or the closing session's string. Null on an open decision; absent
+   * on a decision closed before this field existed. Written only by
+   * `decision_close` (P5-N008). */
+  answeredBy: z.string().min(1).nullable().optional(),
+  /** The owner's words, verbatim, when a session closed the decision
+   * on `ownerInstruction`. Null otherwise; absent on a decision closed
+   * before this field existed. Written only by `decision_close`
+   * (P5-N008). */
+  ownerWords: z.string().min(1).nullable().optional(),
   /** A precedent: it decides the same question again without asking. */
   standing: z.boolean(),
   /** Where the full text is: a document and a location in it. */
