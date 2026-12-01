@@ -38,6 +38,7 @@ export function task(partial: Partial<Task> & Pick<Task, "id" | "node">): Task {
     pr: null,
     summary: "Did the thing.",
     notes: null,
+    taken: "service",
     ...partial,
   };
 }

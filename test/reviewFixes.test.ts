@@ -78,6 +78,17 @@ function appOver(
   });
 }
 
+/** A test's bare `task_open` stands for a session claiming directly,
+ * with no fired event behind it: it must name the way (P5-N010,
+ * criterion 2), and the tests here are not testing which. */
+function withTaken(
+  name: string,
+  args: Record<string, unknown>,
+): Record<string, unknown> {
+  if (name !== "task_open" || "taken" in args) return args;
+  return { ...args, taken: "assistant" };
+}
+
 async function call(
   app: ReturnType<typeof createApp>,
   name: string,
@@ -94,7 +105,7 @@ async function call(
       jsonrpc: "2.0",
       id: 1,
       method: "tools/call",
-      params: { name, arguments: args },
+      params: { name, arguments: withTaken(name, args) },
     }),
   });
   const body = (await res.json()) as { result: Record<string, unknown> };

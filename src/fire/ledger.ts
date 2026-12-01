@@ -5,6 +5,8 @@
  * reads the file and hands its text here.
  */
 
+import type { State } from "../model/schema.js";
+
 export interface FiredLine {
   readonly ts: string;
   readonly node: string;
@@ -128,6 +130,24 @@ export function lastLineDecisionClose(text: string): DecisionCloseLine | null {
   if (last === undefined) return null;
   const obj = parseLine(last);
   return obj === null ? null : asDecisionClose(obj);
+}
+
+/** The timestamp of the node's last task close, or null when none of
+ * its tasks has closed: the boundary "since its last close"
+ * (fire/decide.ts, design 3, criterion 3) counts fired lines from,
+ * and `openTask` (model/loop.ts, P5-N010) counts a preceding fire
+ * from the same way. Timestamps are fixed-width ISO-8601 UTC, so
+ * lexical order is chronological order. */
+export function lastCloseTimestamp(
+  state: State,
+  nodeId: string,
+): string | null {
+  let latest: string | null = null;
+  for (const task of state.tasks) {
+    if (task.node !== nodeId || task.closed === null) continue;
+    if (latest === null || task.closed > latest) latest = task.closed;
+  }
+  return latest;
 }
 
 /** Parses every `fired` and `fire-429` line of a journal's text. A

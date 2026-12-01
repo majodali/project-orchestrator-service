@@ -10,6 +10,11 @@
  */
 
 import { childrenOf, nodesById, openTaskByNode, pausedBy } from "./check.js";
+import {
+  lastCloseTimestamp,
+  type FiredLine,
+  type FiredSessionLine,
+} from "../fire/ledger.js";
 import { NotFoundError, type WriteEvent } from "./store.js";
 import {
   SUMMARY_MAX_WORDS,
@@ -20,6 +25,7 @@ import {
   type Step,
   type Task,
   type TaskStatus,
+  type Taken,
 } from "./schema.js";
 
 /** A task open longer than this is closed as stale by `task_next`. */
@@ -576,6 +582,9 @@ export interface OpenInput {
   /** The repository the claim is for: refused when the node resolves
    * to another (design 3, S4). */
   repository?: string;
+  /** Which of the three ways took the task; left to be read from a
+   * preceding fire when omitted (P5-N010, criterion 2). */
+  taken?: Taken;
 }
 
 export interface OpenResult {
@@ -584,15 +593,41 @@ export interface OpenResult {
   moved: string[];
 }
 
+/** True when a `fired` or `fired-session` event for `nodeId` and
+ * `step` precedes a claim on it, since the node's last close — the
+ * same window fire/decide.ts counts bare attempts from. The claim
+ * this fire led to is not a bare attempt but the fire's own intended
+ * effect, so it counts here exactly as a bare attempt does there
+ * (P5-N010, criterion 2). */
+export function firedPrecedesClaim(
+  state: State,
+  nodeId: string,
+  step: Step,
+  fired: readonly FiredLine[],
+  firedSession: readonly FiredSessionLine[],
+): boolean {
+  const since = lastCloseTimestamp(state, nodeId);
+  const matches = (node: string, s: string, ts: string) =>
+    node === nodeId && s === step && (since === null || ts > since);
+  return (
+    fired.some((f) => matches(f.node, f.step, f.ts)) ||
+    firedSession.some((f) => matches(f.node, f.step, f.ts))
+  );
+}
+
 /** The claim: refuses a node that does not offer the step, opens the
  * task with the base commit, and moves an executed node to
- * `executing`. */
+ * `executing`. `fired` and `firedSession` are the journal's own
+ * ledger lines, read before this write began: used only to default
+ * `taken` to `"service"` when the call gives none (criterion 2). */
 export function openTask(
   state: State,
   input: OpenInput,
   nextTaskId: string,
   timestamp: string,
   baseSha: string,
+  fired: readonly FiredLine[] = [],
+  firedSession: readonly FiredSessionLine[] = [],
 ): OpenResult {
   const node = state.nodes.find((n) => n.id === input.nodeId);
   if (!node) throw new NotFoundError(`no node ${input.nodeId}`);
@@ -615,6 +650,18 @@ export function openTask(
       `${node.id} is ${node.stage} and offers ${offer.steps.join(" or ")}, not ${input.step}`,
     );
   }
+  let taken: Taken;
+  if (input.taken !== undefined) {
+    taken = input.taken;
+  } else if (
+    firedPrecedesClaim(state, node.id, input.step, fired, firedSession)
+  ) {
+    taken = "service";
+  } else {
+    throw new NotFoundError(
+      `${node.id} ${input.step}: no fired event precedes this claim; pass taken ("assistant" or "delegated")`,
+    );
+  }
   const task: Task = {
     id: nextTaskId,
     node: node.id,
@@ -631,6 +678,7 @@ export function openTask(
     pr: null,
     summary: input.summary ?? null,
     notes: null,
+    taken,
   };
   state.tasks.push(task);
   const moved: string[] = [];

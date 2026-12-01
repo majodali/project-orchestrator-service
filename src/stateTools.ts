@@ -22,6 +22,7 @@ import {
   STAGES,
   STEPS,
   TASK_STATUSES,
+  TAKEN_VALUES,
   holdSchema,
   type Decision,
   type Node,
@@ -89,6 +90,7 @@ import { findPreviewDeploy, loadPreviewDeploys } from "./previewDeploys.js";
 import { GithubFetchError } from "./planRegister/registerFetcher.js";
 import { requirePendingDocs } from "./pendingDocs.js";
 import { defaultFireRuntime } from "./fire/default.js";
+import { parseJournal } from "./fire/ledger.js";
 import { runFireCheck, type FireRuntime } from "./fire/run.js";
 
 /** What every enlisted session is told when it connects: the loop's
@@ -1096,11 +1098,26 @@ export function registerStateTools(
           .describe(
             "The repository this claim is for: refused when the node resolves to another, naming which.",
           ),
+        taken: z
+          .enum(TAKEN_VALUES)
+          .optional()
+          .describe(
+            'Which of the three ways took the task. Left out, it is read as "service" from a fired or fired-session journal event for this node and step; without one, the call must name it.',
+          ),
         session: sessionField,
       },
     },
     async (input) =>
       run(async () => {
+        const preRead = await store().read();
+        if (preRead.state === null) {
+          return toolError(
+            `orchestration/state.json at ${preRead.sha} does not validate:\n${findingsText(preRead.findings)}`,
+          );
+        }
+        const { fired, firedSession } = parseJournal(
+          await store().readJournalAt(preRead.sha),
+        );
         let opened: OpenResult | null = null;
         let after: State | null = null;
         const result = await store().write(
@@ -1112,6 +1129,8 @@ export function registerStateTools(
               nextTaskId(state),
               timestamp(now),
               baseSha,
+              fired,
+              firedSession,
             );
             after = state;
             return opened.event;

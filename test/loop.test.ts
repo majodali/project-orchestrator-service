@@ -72,6 +72,17 @@ function withAuthority(
   return { ...args, ownerInstruction: AS_OWNER };
 }
 
+/** A test's bare `task_open` stands for a session claiming directly,
+ * with no fired event behind it: it must name the way (P5-N010,
+ * criterion 2), and the tests here are not testing which. */
+function withTaken(
+  name: string,
+  args: Record<string, unknown>,
+): Record<string, unknown> {
+  if (name !== "task_open" || "taken" in args) return args;
+  return { ...args, taken: "assistant" };
+}
+
 async function call(
   app: ReturnType<typeof createApp>,
   name: string,
@@ -88,7 +99,7 @@ async function call(
       jsonrpc: "2.0",
       id: 1,
       method: "tools/call",
-      params: { name, arguments: withAuthority(name, args) },
+      params: { name, arguments: withAuthority(name, withTaken(name, args)) },
     }),
   });
   expect(res.status).toBe(200);
@@ -881,6 +892,136 @@ describe("the claim and the close-out", () => {
     };
     expect(scopeOf(a)).toBe(scopeOf(b));
     expect(scopeOf({ ...a, outcome: "other" })).not.toBe(scopeOf(a));
+  });
+});
+
+describe("the way a task was taken (P5-N010)", () => {
+  /** Bare, past `withTaken`'s test default: what these tests are
+   * themselves testing. */
+  async function openRaw(
+    app: ReturnType<typeof createApp>,
+    args: Record<string, unknown>,
+  ) {
+    const res = await app.request("/mcp", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        Authorization: `Bearer ${FAKE_MCP_TOKEN}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "task_open", arguments: args },
+      }),
+    });
+    const body = (await res.json()) as {
+      result: {
+        isError?: boolean;
+        structuredContent?: Record<string, unknown>;
+        content: Array<{ text: string }>;
+      };
+    };
+    return body.result;
+  }
+
+  function firedLine(overrides: Record<string, unknown> = {}): string {
+    return JSON.stringify({
+      ts: "2026-10-30T11:00:00Z",
+      event: "fired",
+      node: "P1-N003",
+      step: "execute",
+      task: "trig_impl",
+      session: null,
+      ...overrides,
+    });
+  }
+
+  it.each(["service", "assistant", "delegated"] as const)(
+    "records taken %s when the call names it",
+    async (taken) => {
+      const repo = repoWith(plan());
+      const opened = await call(appOver(repo), "task_open", {
+        nodeId: "P1-N003",
+        step: "execute",
+        taken,
+      });
+      expect(opened.isError).toBeUndefined();
+      expect(stateAtHead(repo).tasks[0]!.taken).toBe(taken);
+    },
+  );
+
+  it("defaults to service when a fired event for this node and step precedes the claim", async () => {
+    const repo = repoWith(plan());
+    repo.setFile(SHA_A, "orchestration/journal.jsonl", firedLine());
+    const opened = await openRaw(appOver(repo), {
+      nodeId: "P1-N003",
+      step: "execute",
+    });
+    expect(opened.isError).toBeUndefined();
+    expect(stateAtHead(repo).tasks[0]!.taken).toBe("service");
+  });
+
+  it("defaults to service from a fired-session event too", async () => {
+    const repo = repoWith(plan());
+    repo.setFile(
+      SHA_A,
+      "orchestration/journal.jsonl",
+      JSON.stringify({
+        ts: "2026-10-30T11:00:00Z",
+        event: "fired-session",
+        node: "P1-N003",
+        step: "execute",
+        task: "trig_impl",
+        sessionId: "cse_abc",
+        sessionUrl: "https://claude.ai/code/session_abc",
+      }),
+    );
+    const opened = await openRaw(appOver(repo), {
+      nodeId: "P1-N003",
+      step: "execute",
+    });
+    expect(opened.isError).toBeUndefined();
+    expect(stateAtHead(repo).tasks[0]!.taken).toBe("service");
+  });
+
+  it("refuses the claim when no way is given and no fired event precedes it", async () => {
+    const repo = repoWith(plan());
+    const opened = await openRaw(appOver(repo), {
+      nodeId: "P1-N003",
+      step: "execute",
+    });
+    expect(opened.isError).toBe(true);
+    expect(opened.content[0]!.text).toContain("no fired event precedes");
+    expect(stateAtHead(repo).tasks).toHaveLength(0);
+  });
+
+  it("does not default from a fired event for another step, or one spent on a task already closed on this node", async () => {
+    const state = plan();
+    // A task closed on this node before the fire: the fire is stale,
+    // since it was fired for a round that already closed.
+    state.tasks.push(
+      task({
+        id: "T001",
+        node: "P1-N003",
+        step: "execute",
+        status: "closed",
+        closed: "2026-10-30T11:30:00Z",
+      }),
+    );
+    const repo = repoWith(state);
+    repo.setFile(
+      SHA_A,
+      "orchestration/journal.jsonl",
+      [firedLine(), firedLine({ step: "verify" })].join("\n"),
+    );
+    const opened = await openRaw(appOver(repo), {
+      nodeId: "P1-N003",
+      step: "execute",
+    });
+    expect(opened.isError).toBe(true);
+    expect(opened.content[0]!.text).toContain("no fired event precedes");
   });
 });
 
