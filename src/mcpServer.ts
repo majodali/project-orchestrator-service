@@ -55,6 +55,7 @@ export interface CreateMcpServerOptions {
 export const TOOL_NAMES = [
   "service_identity",
   "plan_read",
+  "open_decisions",
   "node_update",
   "node_add",
   "node_remove",

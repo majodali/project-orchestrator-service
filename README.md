@@ -99,6 +99,11 @@ repository, the state file (the rebuild plan there,
   branch): every node with its class, the open decisions and tasks,
   and the commit SHA; or one node in full with its tasks and
   decisions.
+- `open_decisions` — every open decision, or one node's own with
+  `node`, each with the node's title, the question, options and
+  default, and the task and session that raised it (read from
+  `orchestration/journal.jsonl`, since the decision record itself
+  carries neither), without reading the whole state file.
 - `node_update`, `node_add`, `node_remove`, `task_open`, `task_close`,
   `decision_open`, `decision_close` — the writes. Each applies one change to the state
   read at the branch head, checks the result against the model's
