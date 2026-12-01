@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  answeredFires,
   lastLineDecisionClose,
+  matchFiredFor,
   parseDecisionCloses,
   parseJournal,
+  parseTaskOpens,
+  sessionBody,
+  type FiredSessionLine,
+  type TaskOpenLine,
 } from "../src/fire/ledger.js";
 
 /** The fire ledger's two line shapes in `orchestration/journal.jsonl`
@@ -132,5 +138,153 @@ describe("lastLineDecisionClose", () => {
       '{"ts":"2026-11-27T11:22:40Z","event":"fired","node":"P2-N033","step":"execute","task":"trig_impl"}',
     ].join("\n");
     expect(lastLineDecisionClose(text)).toBeNull();
+  });
+});
+
+/** The node a fired session is offered (P2-N122): the fired session's
+ * own claim, read back from the store's `state-written` lines (F1),
+ * and the session identifier matching that ties a `fired-session`
+ * line to it (criteria 1 to 4). */
+describe("parseTaskOpens", () => {
+  it("reads every task_open line's ts, task, node and session, and skips a decision_close and non-JSON line", () => {
+    const text = [
+      '{"ts":"2026-12-01T18:56:55Z","event":"state-written","task":"T436","node":"P2-N122","session":"session_015Vm2MtcJx2K6vDV2PZBqyn","note":"task_open T436 on P2-N122, execute"}',
+      '{"ts":"2026-12-01T18:57:00Z","event":"state-written","task":null,"node":"P2-N122","note":"decision_close D173: acknowledge"}',
+      "not json at all",
+      "",
+    ].join("\n");
+    expect(parseTaskOpens(text)).toEqual([
+      {
+        ts: "2026-12-01T18:56:55Z",
+        task: "T436",
+        node: "P2-N122",
+        session: "session_015Vm2MtcJx2K6vDV2PZBqyn",
+      },
+    ]);
+  });
+
+  it("reads a claim's session as null when it carries none", () => {
+    const text =
+      '{"ts":"2026-12-01T18:56:55Z","event":"state-written","task":"T436","node":"P2-N122","note":"task_open T436 on P2-N122, execute"}';
+    expect(parseTaskOpens(text)).toEqual([
+      {
+        ts: "2026-12-01T18:56:55Z",
+        task: "T436",
+        node: "P2-N122",
+        session: null,
+      },
+    ]);
+  });
+});
+
+describe("sessionBody", () => {
+  it("answers the text after the last underscore when it is 16 or more letters and digits", () => {
+    expect(sessionBody("cse_015Vm2MtBkbHdt6MRTLXRD9J")).toBe(
+      "015Vm2MtBkbHdt6MRTLXRD9J",
+    );
+    expect(sessionBody("session_015Vm2MtcJx2K6vDV2PZBqyn")).toBe(
+      "015Vm2MtcJx2K6vDV2PZBqyn",
+    );
+    expect(sessionBody("claude-code-session_015Vm2MtcJx2K6vDV2PZBqyn")).toBe(
+      "015Vm2MtcJx2K6vDV2PZBqyn",
+    );
+    expect(sessionBody("015Vm2MtcJx2K6vDV2PZBqyn")).toBe(
+      "015Vm2MtcJx2K6vDV2PZBqyn",
+    );
+  });
+
+  it("answers null for a label such as scheduled-implementer-P2-N104", () => {
+    expect(sessionBody("scheduled-implementer-P2-N104")).toBeNull();
+  });
+});
+
+describe("matchFiredFor", () => {
+  const FIRED_SESSION: FiredSessionLine[] = [
+    {
+      ts: "2026-12-01T18:56:09Z",
+      node: "P2-N122",
+      step: "execute",
+      task: "trig_impl",
+      sessionId: "cse_015Vm2MtBkbHdt6MRTLXRD9J",
+      sessionUrl: "https://claude.ai/code/session_015Vm2MtBkbHdt6MRTLXRD9J",
+    },
+  ];
+  const NOW = new Date("2026-12-01T20:00:00Z"); // under 6 hours later
+
+  it("matches the latest fired-session line by session body, within the window", () => {
+    expect(
+      matchFiredFor(FIRED_SESSION, "session_015Vm2MtBkbHdt6MRTLXRD9J", NOW),
+    ).toEqual(FIRED_SESSION[0]);
+  });
+
+  it("answers null when the session is absent, unmatched, or the window has passed", () => {
+    expect(matchFiredFor(FIRED_SESSION, undefined, NOW)).toBeNull();
+    expect(
+      matchFiredFor(FIRED_SESSION, "session_someOtherSessionBody0", NOW),
+    ).toBeNull();
+    expect(
+      matchFiredFor(FIRED_SESSION, "scheduled-implementer-P2-N104", NOW),
+    ).toBeNull();
+    expect(
+      matchFiredFor(
+        FIRED_SESSION,
+        "session_015Vm2MtBkbHdt6MRTLXRD9J",
+        new Date("2026-12-02T01:00:00Z"), // just over 6 hours later
+      ),
+    ).toBeNull();
+  });
+
+  it("answers the latest of two matching lines", () => {
+    const earlier: FiredSessionLine = {
+      ...FIRED_SESSION[0]!,
+      ts: "2026-12-01T18:00:00Z",
+    };
+    const later: FiredSessionLine = {
+      ...FIRED_SESSION[0]!,
+      ts: "2026-12-01T19:00:00Z",
+    };
+    expect(
+      matchFiredFor([earlier, later], "session_015Vm2MtBkbHdt6MRTLXRD9J", NOW),
+    ).toEqual(later);
+  });
+});
+
+describe("answeredFires", () => {
+  const FIRE: FiredSessionLine = {
+    ts: "2026-12-01T18:56:09Z",
+    node: "P2-N122",
+    step: "execute",
+    task: "trig_impl",
+    sessionId: "cse_015Vm2MtBkbHdt6MRTLXRD9J",
+    sessionUrl: "https://claude.ai/code/session_015Vm2MtBkbHdt6MRTLXRD9J",
+  };
+  const KEY = `${FIRE.ts}|${FIRE.node}|${FIRE.step}|${FIRE.task}`;
+
+  it("answers a fire whose session opened a task on any node", () => {
+    const taskOpens: TaskOpenLine[] = [
+      {
+        ts: "2026-12-01T18:56:55Z",
+        task: "T436",
+        node: "P2-N083", // another node: still counts (design 3)
+        session: "session_015Vm2MtBkbHdt6MRTLXRD9J",
+      },
+    ];
+    expect(answeredFires([FIRE], taskOpens)).toEqual(new Set([KEY]));
+  });
+
+  it("does not answer a fire whose session opened no task", () => {
+    const taskOpens: TaskOpenLine[] = [
+      {
+        ts: "2026-12-01T18:56:55Z",
+        task: "T436",
+        node: "P2-N083",
+        session: "session_someOtherSessionBody0",
+      },
+    ];
+    expect(answeredFires([FIRE], taskOpens)).toEqual(new Set());
+  });
+
+  it("does not answer a fire with no fired-session line at all", () => {
+    expect(answeredFires([], [])).toEqual(new Set());
   });
 });

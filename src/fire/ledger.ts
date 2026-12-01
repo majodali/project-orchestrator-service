@@ -45,6 +45,20 @@ export interface ParsedJournal {
   readonly firedSession: readonly FiredSessionLine[];
 }
 
+/** A `state-written` line whose note is a claim, read back for the
+ * node a fired session is offered (P2-N122): which session, if any,
+ * opened a task, and on which node. */
+export interface TaskOpenLine {
+  readonly ts: string;
+  readonly task: string;
+  readonly node: string;
+  readonly session: string | null;
+}
+
+/** How long a `fired-session` line stays eligible to match a caller's
+ * `session` (P2-N122, design 1). */
+export const FIRED_FOR_WINDOW_HOURS = 6;
+
 /** One `decision_close` of the store's own `state-written` lines
  * (`src/model/mutations.ts`'s `closeDecision`), read back for the
  * fire check's recovery rule (P2-N082, criterion 1): a closed
@@ -190,4 +204,95 @@ export function parseJournal(text: string): ParsedJournal {
     }
   }
   return { fired, fire429, firedSession };
+}
+
+/** Every `state-written` line whose `note` begins `task_open `
+ * (`src/model/loop.ts`'s `openTask`, whose event already carries
+ * `task`, `node` and `session` at the top level — F1), skipping every
+ * other line. */
+export function parseTaskOpens(text: string): TaskOpenLine[] {
+  const out: TaskOpenLine[] = [];
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.trim();
+    if (line === "") continue;
+    const obj = parseLine(line);
+    if (obj === null) continue;
+    if (
+      obj.event !== "state-written" ||
+      !isString(obj.ts) ||
+      !isString(obj.task) ||
+      !isString(obj.node) ||
+      !isString(obj.note) ||
+      !obj.note.startsWith("task_open ")
+    ) {
+      continue;
+    }
+    out.push({
+      ts: obj.ts,
+      task: obj.task,
+      node: obj.node,
+      session: isString(obj.session) ? obj.session : null,
+    });
+  }
+  return out;
+}
+
+const SESSION_BODY = /^[A-Za-z0-9]{16,}$/;
+
+/** The text after a session identifier's last `_` (the whole string
+ * when it carries none, which is how a bare body normalises the same
+ * way as a prefixed one), when it matches `SESSION_BODY`; null
+ * otherwise — a label such as `scheduled-implementer-P2-N104` never
+ * matches, since it carries no run of 16 or more letters and digits
+ * alone. */
+export function sessionBody(id: string): string | null {
+  const body = id.slice(id.lastIndexOf("_") + 1);
+  return SESSION_BODY.test(body) ? body : null;
+}
+
+/** The latest `fired-session` line whose session body equals the
+ * caller's own, within `FIRED_FOR_WINDOW_HOURS` of `now`; null when
+ * there is none, when `session` is absent, or when either session's
+ * body does not parse. */
+export function matchFiredFor(
+  firedSession: readonly FiredSessionLine[],
+  session: string | undefined,
+  now: Date,
+): FiredSessionLine | null {
+  if (session === undefined) return null;
+  const callerBody = sessionBody(session);
+  if (callerBody === null) return null;
+  const windowStart = new Date(
+    now.getTime() - FIRED_FOR_WINDOW_HOURS * 3600_000,
+  ).toISOString();
+  let latest: FiredSessionLine | null = null;
+  for (const line of firedSession) {
+    if (line.ts <= windowStart) continue;
+    if (sessionBody(line.sessionId) !== callerBody) continue;
+    if (latest === null || line.ts > latest.ts) latest = line;
+  }
+  return latest;
+}
+
+/** The `fired` lines (keyed `ts|node|step|task`, tying each to its
+ * `fired-session` line) whose session went on to open a task on any
+ * node (design 3): a fire a bare-attempt count should not count. */
+export function answeredFires(
+  firedSession: readonly FiredSessionLine[],
+  taskOpens: readonly TaskOpenLine[],
+): Set<string> {
+  const openedBodies: { ts: string; body: string }[] = [];
+  for (const t of taskOpens) {
+    if (t.session === null) continue;
+    const body = sessionBody(t.session);
+    if (body !== null) openedBodies.push({ ts: t.ts, body });
+  }
+  const answered = new Set<string>();
+  for (const fs of firedSession) {
+    const body = sessionBody(fs.sessionId);
+    if (body === null) continue;
+    const claimed = openedBodies.some((o) => o.body === body && o.ts >= fs.ts);
+    if (claimed) answered.add(`${fs.ts}|${fs.node}|${fs.step}|${fs.task}`);
+  }
+  return answered;
 }

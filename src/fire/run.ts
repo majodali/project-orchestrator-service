@@ -44,6 +44,7 @@ import {
   lastLineDecisionClose,
   parseDecisionCloses,
   parseJournal,
+  parseTaskOpens,
 } from "./ledger.js";
 import { parseFireSettings } from "./settings.js";
 
@@ -141,9 +142,10 @@ export async function runFireCheck(
   if (!settings.enabled) return;
 
   const journalText = await store.readJournalAt(read.sha);
-  const { fired, fire429 } = parseJournal(journalText);
+  const { fired, fire429, firedSession } = parseJournal(journalText);
   const decisionCloses = parseDecisionCloses(journalText);
   const lastDecisionClose = lastLineDecisionClose(journalText);
+  const taskOpens = parseTaskOpens(journalText);
   const now = runtime.now();
   const plan = decideFires(
     state,
@@ -153,6 +155,8 @@ export async function runFireCheck(
     now,
     decisionCloses,
     lastDecisionClose,
+    firedSession,
+    taskOpens,
   );
 
   for (const report of plan.reports) {
