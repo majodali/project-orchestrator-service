@@ -97,7 +97,9 @@ export function stepsForStage(
     case "planned":
       return ["specify"];
     case "specified":
-      return ["execute", "break down"];
+      return node.nextStep === "break down"
+        ? ["break down"]
+        : ["execute", "break down"];
     case "executing":
       return ["execute"];
     case "verifying":
@@ -166,6 +168,21 @@ export function repositoryOf(node: Node, state: State): string {
   return node.repository ?? state.project;
 }
 
+/** The repository a step is claimed from and worked in (P2-N071,
+ * design 2): the coordinating repository for `plan`, `specify` and
+ * `break down`, wherever the node's own work is; the node's own
+ * repository, as `repositoryOf` answers, for `execute` and `verify`. */
+export function repositoryForStep(
+  node: Node,
+  step: Step,
+  state: State,
+): string {
+  if (step === "plan" || step === "specify" || step === "break down") {
+    return state.project;
+  }
+  return repositoryOf(node, state);
+}
+
 /** Nodes in tree order: each root, then its subtree, in file order. */
 export function treeOrdered(state: State): Node[] {
   const children = childrenOf(state);
@@ -204,7 +221,10 @@ export function candidates(
     // to a claim that names them (break down instead of execute).
     const first = offer.steps[0]!;
     if (role !== undefined && STEP_ROLES[first] !== role) continue;
-    if (repository !== undefined && repositoryOf(node, state) !== repository) {
+    if (
+      repository !== undefined &&
+      repositoryForStep(node, first, state) !== repository
+    ) {
       continue;
     }
     out.push({
@@ -329,6 +349,7 @@ export function enterVerifying(state: State, node: Node): Node {
     after: [],
     hold: null,
     start: "auto",
+    nextStep: "execute",
     docs: { ...node.docs },
     done: null,
     note: null,
@@ -597,7 +618,7 @@ export function openTask(
   const node = state.nodes.find((n) => n.id === input.nodeId);
   if (!node) throw new NotFoundError(`no node ${input.nodeId}`);
   if (input.repository !== undefined) {
-    const resolved = repositoryOf(node, state);
+    const resolved = repositoryForStep(node, input.step, state);
     if (resolved !== input.repository) {
       throw new NotFoundError(
         `${node.id} belongs to ${resolved}, not ${input.repository}`,
@@ -693,6 +714,10 @@ export interface CloseInput {
   title?: string;
   outcome?: string;
   docs?: { plan?: string | null; spec?: string | null };
+  /** What a `plan` or `specify` step closing `closed` says the node
+   * offers next: `execute` or `break down`. A `specify` step closing
+   * `closed` must give it (design 1). */
+  next?: Node["nextStep"];
   session?: string;
 }
 
@@ -729,6 +754,15 @@ export function closeTask(
   const node = state.nodes.find((n) => n.id === task.node);
   if (!node)
     throw new NotFoundError(`no node ${task.node} for task ${task.id}`);
+  if (
+    input.status === "closed" &&
+    task.step === "specify" &&
+    input.next === undefined
+  ) {
+    throw new NotFoundError(
+      "a specify step closing closed must give `next`, `execute` or `break down`: what the node offers once specified",
+    );
+  }
 
   let status = input.status;
   let summary = input.summary;
@@ -793,6 +827,12 @@ export function closeTask(
     if (input.outcome !== undefined) node.outcome = input.outcome;
     if (input.docs?.plan !== undefined) node.docs.plan = input.docs.plan;
     if (input.docs?.spec !== undefined) node.docs.spec = input.docs.spec;
+    if (
+      (task.step === "plan" || task.step === "specify") &&
+      input.next !== undefined
+    ) {
+      node.nextStep = input.next;
+    }
     moved.push(...closeOut(state, node, task, today));
     // A verification's questions go on the node it verified: its own
     // check node is done now, and hidden.
@@ -969,6 +1009,7 @@ export function addNode(
     after: input.after ?? [],
     hold: null,
     start: input.start ?? "auto",
+    nextStep: "execute",
     docs: input.docs ?? { plan: null, spec: null },
     done: null,
     note: input.note ?? null,

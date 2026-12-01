@@ -87,6 +87,41 @@ describe("decideFires", () => {
     });
   });
 
+  it("fires a planner under the coordinating repository for a plan step on a node carrying the service repository (P2-N111)", () => {
+    const COORDINATING = "majodali/project-orchestrator";
+    const PLANNER_REF = { trig: "trig_plan", secret: "fire/plan" };
+    const state: State = {
+      schema: 0,
+      project: COORDINATING,
+      nodes: [
+        node({
+          id: "P2-N200",
+          title: "A node planned from the service repository",
+          stage: "identified",
+          repository: REPO,
+        }),
+      ],
+      tasks: [],
+      decisions: [],
+    };
+    const settings = settingsWith({
+      // No planner configured for REPO: before P2-N111, the step
+      // resolved to the node's own repository and this reported
+      // no-task-configured instead of firing.
+      repositories: new Map([[COORDINATING, { planner: PLANNER_REF }]]),
+    });
+    const plan = decideFires(state, settings, [], [], NOW);
+    expect(plan.reports).toEqual([]);
+    expect(plan.attempts).toHaveLength(1);
+    expect(plan.attempts[0]).toMatchObject({
+      node: { id: "P2-N200" },
+      step: "plan",
+      role: "planner",
+      repository: COORDINATING,
+      ref: PLANNER_REF,
+    });
+  });
+
   it("does not fire again within checkAfterMinutes of the last fire for the same node and step", () => {
     const fired: FiredLine[] = [
       {

@@ -72,7 +72,7 @@ export function richText(value: string): string {
  * Long SHAs, refs and notes wrap instead of scrolling.
  */
 export const PAGE_CSS = [
-  ":root{--fg:#1f2328;--muted:#59636e;--bg:#f6f8fa;--card:#fff;--line:#d1d9e0;--soft:#eef1f4;--link:#0969da;--done:#1a7f37;--owner:#bc4c00;--progress:#0969da;--pending:#8250df;--ready:#59636e;--err:#b42318}",
+  ":root{--fg:#1f2328;--muted:#59636e;--bg:#f6f8fa;--card:#fff;--line:#d1d9e0;--soft:#eef1f4;--link:#0969da;--done:#1a7f37;--owner:#bc4c00;--progress:#0969da;--pending:#8250df;--ready:#59636e;--err:#b42318;--dep-requires:#0e7490;--dep-required-by:#be185d}",
   "*{box-sizing:border-box}",
   "body{margin:0;padding:16px 24px 40px;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-size:15px;line-height:1.5;color:var(--fg);background:var(--bg);overflow-wrap:anywhere}",
   "header,main,.source{max-width:1100px;margin-left:auto;margin-right:auto}",
@@ -169,9 +169,16 @@ export const PAGE_CSS = [
   ".panel{padding:12px 14px}",
   ".panel-head h1{font-size:18px;margin:0 0 4px}",
   "li[data-node].selected>summary,li[data-node].selected>.leaf{box-shadow:inset 3px 0 0 var(--link)}",
+  // The selected node's dependencies (P5-N023, X6): what it requires
+  // and what requires it, each direct or transitive, the transitive
+  // ones in a lighter tint of the same colour.
+  "li[data-node].dep-requires>summary,li[data-node].dep-requires>.leaf{box-shadow:inset 3px 0 0 var(--dep-requires);background:color-mix(in srgb,var(--dep-requires) 12%,var(--card))}",
+  "li[data-node].dep-requires-indirect>summary,li[data-node].dep-requires-indirect>.leaf{box-shadow:inset 3px 0 0 color-mix(in srgb,var(--dep-requires) 45%,var(--card));background:color-mix(in srgb,var(--dep-requires) 5%,var(--card))}",
+  "li[data-node].dep-required-by>summary,li[data-node].dep-required-by>.leaf{box-shadow:inset 3px 0 0 var(--dep-required-by);background:color-mix(in srgb,var(--dep-required-by) 12%,var(--card))}",
+  "li[data-node].dep-required-by-indirect>summary,li[data-node].dep-required-by-indirect>.leaf{box-shadow:inset 3px 0 0 color-mix(in srgb,var(--dep-required-by) 45%,var(--card));background:color-mix(in srgb,var(--dep-required-by) 5%,var(--card))}",
   "button.linklike{background:none;border:none;color:var(--link);padding:0;font:inherit;font-size:inherit;cursor:pointer;text-decoration:none}",
   "button.linklike:hover{text-decoration:underline}",
-  "@media (prefers-color-scheme:dark){:root{--fg:#e6edf3;--muted:#9198a1;--bg:#0d1117;--card:#151b23;--line:#3d444d;--soft:#212830;--link:#4493f8;--done:#3fb950;--owner:#f0883e;--progress:#4493f8;--pending:#ab7df8;--ready:#9198a1;--err:#ff7b72}}",
+  "@media (prefers-color-scheme:dark){:root{--fg:#e6edf3;--muted:#9198a1;--bg:#0d1117;--card:#151b23;--line:#3d444d;--soft:#212830;--link:#4493f8;--done:#3fb950;--owner:#f0883e;--progress:#4493f8;--pending:#ab7df8;--ready:#9198a1;--err:#ff7b72;--dep-requires:#22d3ee;--dep-required-by:#f472b6}}",
 ].join("\n");
 
 const CSS_HASH = createHash("sha256").update(PAGE_CSS).digest("base64");

@@ -1,15 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../src/httpApp.js";
-import { checkState } from "../src/model/check.js";
+import { checkState, childrenOf } from "../src/model/check.js";
 import {
   TASK_TIME_LIMIT_HOURS,
   candidates,
   offerOn,
+  repositoryForStep,
   scopeOf,
+  stepsForStage,
 } from "../src/model/loop.js";
 import { StateStore } from "../src/model/store.js";
-import type { State } from "../src/model/schema.js";
+import { nodeSchema, type State } from "../src/model/schema.js";
 import {
   decision,
   node,
@@ -258,6 +260,186 @@ describe("what a node offers", () => {
         (c) => c.node.id,
       ),
     ).toEqual(["P0-N001"]);
+  });
+});
+
+describe("the step's repository and the break down offer (P2-N111)", () => {
+  it("validates a node without nextStep, defaulting it to execute, and validates one carrying it", () => {
+    const bare = node({
+      id: "P1-N009",
+      title: "No nextStep here",
+      stage: "specified",
+    });
+    const parsedBare = nodeSchema.parse(bare);
+    expect(parsedBare.nextStep).toBe("execute");
+    const withIt = { ...bare, nextStep: "break down" as const };
+    const parsedWithIt = nodeSchema.parse(withIt);
+    expect(parsedWithIt.nextStep).toBe("break down");
+  });
+
+  it("materialises nextStep on every node at the first write, as start and repository already are (F9)", async () => {
+    const state = plan();
+    const raw = stateJson(state);
+    expect(
+      (JSON.parse(raw) as { nodes: Array<Record<string, unknown>> }).nodes.some(
+        (n) => Object.hasOwn(n, "nextStep"),
+      ),
+    ).toBe(false);
+    const repo = repoWith(state);
+    const app = appOver(repo);
+    await call(app, "task_open", { nodeId: "P1-N003", step: "execute" });
+    const written = stateAtHead(repo);
+    expect(written.nodes.every((n) => n.nextStep === "execute")).toBe(true);
+  });
+
+  it("offers only break down, to a planner, when nextStep says so; execute and break down, taking execute first, when it is absent or execute", () => {
+    const state = plan();
+    const n003 = state.nodes.find((n) => n.id === "P1-N003")!;
+    expect(stepsForStage(n003, childrenOf(state))).toEqual([
+      "execute",
+      "break down",
+    ]);
+    n003.nextStep = "execute";
+    expect(stepsForStage(n003, childrenOf(state))).toEqual([
+      "execute",
+      "break down",
+    ]);
+    n003.nextStep = "break down";
+    expect(stepsForStage(n003, childrenOf(state))).toEqual(["break down"]);
+    expect(offerOn(n003, state)).toEqual({
+      offered: true,
+      steps: ["break down"],
+      role: "planner",
+    });
+  });
+
+  it("resolves plan, specify and break down to the coordinating repository, and execute and verify to the node's own", () => {
+    const state = plan();
+    state.project = "majodali/project-orchestrator";
+    const n003 = state.nodes.find((n) => n.id === "P1-N003")!;
+    n003.repository = "majodali/project-orchestrator-service";
+    for (const step of ["plan", "specify", "break down"] as const) {
+      expect(repositoryForStep(n003, step, state)).toBe(
+        "majodali/project-orchestrator",
+      );
+    }
+    for (const step of ["execute", "verify"] as const) {
+      expect(repositoryForStep(n003, step, state)).toBe(
+        "majodali/project-orchestrator-service",
+      );
+    }
+  });
+
+  it("offers a planner, under the coordinating repository, the break down of a node whose work is in another repository", () => {
+    const state = plan();
+    state.project = "majodali/project-orchestrator";
+    const n003 = state.nodes.find((n) => n.id === "P1-N003")!;
+    n003.repository = "majodali/project-orchestrator-service";
+    n003.nextStep = "break down";
+    expect(
+      candidates(state, "planner", "majodali/project-orchestrator").map(
+        (c) => `${c.node.id} ${c.step} ${c.role}`,
+      ),
+    ).toEqual(["P1-N003 break down planner"]);
+    expect(candidates(state, "implementer")).toEqual([]);
+    expect(
+      candidates(state, undefined, "majodali/project-orchestrator-service"),
+    ).toEqual([]);
+  });
+
+  it("refuses an execute claim on a node whose nextStep is break down, and claims a planning step's repository by the step, not the node's own", async () => {
+    const state = plan();
+    state.project = "majodali/project-orchestrator";
+    const n003 = state.nodes.find((n) => n.id === "P1-N003")!;
+    n003.repository = "majodali/project-orchestrator-service";
+    n003.nextStep = "break down";
+    const repo = repoWith(state);
+    const app = appOver(repo);
+    const refused = await call(app, "task_open", {
+      nodeId: "P1-N003",
+      step: "execute",
+    });
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0]!.text).toContain(
+      "offers break down, not execute",
+    );
+
+    const wrongRepo = await call(app, "task_open", {
+      nodeId: "P1-N003",
+      step: "break down",
+      repository: "majodali/project-orchestrator-service",
+    });
+    expect(wrongRepo.isError).toBe(true);
+    expect(wrongRepo.content[0]!.text).toContain(
+      "P1-N003 belongs to majodali/project-orchestrator, not majodali/project-orchestrator-service",
+    );
+
+    const claimed = await call(app, "task_open", {
+      nodeId: "P1-N003",
+      step: "break down",
+      repository: "majodali/project-orchestrator",
+    });
+    expect(claimed.isError).toBeUndefined();
+  });
+
+  it("refuses a specify step closing closed without next, naming the field and its two values, and nothing is committed", async () => {
+    const state = plan();
+    state.nodes.find((n) => n.id === "P1-N003")!.stage = "planned";
+    const repo = repoWith(state);
+    const app = appOver(repo);
+    await call(app, "task_open", { nodeId: "P1-N003", step: "specify" });
+    const before = stateAtHead(repo);
+    const refused = await call(app, "task_close", {
+      taskId: "T001",
+      status: "closed",
+      summary: "Specified, but forgot to say what it offers next.",
+    });
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0]!.text).toContain("next");
+    expect(refused.content[0]!.text).toContain("execute");
+    expect(refused.content[0]!.text).toContain("break down");
+    expect(stateAtHead(repo)).toEqual(before);
+
+    const closed = await call(app, "task_close", {
+      taskId: "T001",
+      status: "closed",
+      summary: "Specified.",
+      next: "break down",
+    });
+    expect(closed.isError).toBeUndefined();
+    expect(
+      stateAtHead(repo).nodes.find((n) => n.id === "P1-N003"),
+    ).toMatchObject({ stage: "specified", nextStep: "break down" });
+  });
+
+  it("lets a plan step's close omit next, defaulting it to execute, and node_update correct nextStep under an open task", async () => {
+    const state = plan();
+    state.nodes.find((n) => n.id === "P1-N003")!.stage = "identified";
+    const repo = repoWith(state);
+    const app = appOver(repo);
+    await call(app, "task_open", { nodeId: "P1-N003", step: "plan" });
+    const planned = await call(app, "task_close", {
+      taskId: "T001",
+      status: "closed",
+      summary: "Planned, no next yet.",
+      outcome: "The part is planned.",
+    });
+    expect(planned.isError).toBeUndefined();
+    expect(
+      stateAtHead(repo).nodes.find((n) => n.id === "P1-N003"),
+    ).toMatchObject({ nextStep: "execute" });
+
+    await call(app, "task_open", { nodeId: "P1-N003", step: "specify" });
+    const corrected = await call(app, "node_update", {
+      nodeId: "P1-N003",
+      reason: "Its specification names children; break it down instead.",
+      nextStep: "break down",
+      task: "T002",
+    });
+    expect(corrected.isError).toBeUndefined();
+    expect(
+      stateAtHead(repo).nodes.find((n) => n.id === "P1-N003"),
+    ).toMatchObject({ nextStep: "break down" });
   });
 });
 
@@ -626,6 +808,7 @@ describe("the claim and the close-out", () => {
       status: "closed",
       summary: "Specified.",
       docs: { spec: "docs/specs/fourth.md" },
+      next: "break down",
     });
     expect(
       stateAtHead(repo).nodes.find((n) => n.id === "P1-N004"),

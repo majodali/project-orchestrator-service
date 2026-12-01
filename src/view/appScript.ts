@@ -67,11 +67,22 @@
  * or when `localStorage` is unavailable (private browsing, blocked
  * storage): the comparison is silently skipped, never an error.
  *
+ * Selecting a node also highlights its dependencies in the tree
+ * (node P5-N023, X6): every `li[data-node]` carries `data-after`, the
+ * ids of what it waits for among the shown nodes (treePage.ts). The
+ * script reads every row's `data-after` to build the edges, then
+ * marks what the selected node requires (`dep-requires`, direct;
+ * `dep-requires-indirect`, transitive) and what requires it
+ * (`dep-required-by`, direct; `dep-required-by-indirect`,
+ * transitive) by the shortest path from it either way. Closing the
+ * panel clears the marks.
+ *
  * Without this script a node's title is a plain `<a>` and navigates
  * to the node page; the panel itself is never fetched, so it and its
- * dependency links do not appear, and `[data-next-attention]` does
- * nothing (D223: the view requires the script). Every action form is
- * a plain HTML form, posted and followed by the browser itself.
+ * dependency links do not appear, `[data-next-attention]` does
+ * nothing, and nothing is highlighted (D223: the view requires the
+ * script). Every action form is a plain HTML form, posted and
+ * followed by the browser itself.
  */
 
 // Chosen together with `routes.ts`'s `VERSION_CACHE_MS` so a commit
@@ -174,6 +185,103 @@ export const VIEW_APP_SCRIPT = `(function () {
     }
   }
 
+  /** The ids each shown row waits for, among the shown nodes
+   * (treePage.ts's \`data-after\`), and the row element for each id. */
+  function readRows() {
+    var rows = {};
+    var after = {};
+    var all = document.querySelectorAll("li[data-node]");
+    for (var i = 0; i < all.length; i++) {
+      var id = all[i].getAttribute("data-node");
+      rows[id] = all[i];
+      var raw = all[i].getAttribute("data-after") || "";
+      after[id] = raw === "" ? [] : raw.split(" ");
+    }
+    return { rows: rows, after: after };
+  }
+
+  /** The ids reachable from \`id\` by following \`edges\` (a map from an
+   * id to the ids it points at), one step away or further, by the
+   * shortest path. */
+  function reachable(edges, id) {
+    var direct = {};
+    var indirect = {};
+    var seen = {};
+    seen[id] = true;
+    var frontier = edges[id] || [];
+    var queue = [];
+    for (var i = 0; i < frontier.length; i++) {
+      if (seen[frontier[i]]) continue;
+      direct[frontier[i]] = true;
+      seen[frontier[i]] = true;
+      queue.push(frontier[i]);
+    }
+    while (queue.length > 0) {
+      var next = queue.shift();
+      var onward = edges[next] || [];
+      for (var j = 0; j < onward.length; j++) {
+        var target = onward[j];
+        if (seen[target]) continue;
+        seen[target] = true;
+        indirect[target] = true;
+        queue.push(target);
+      }
+    }
+    return { direct: direct, indirect: indirect };
+  }
+
+  /** \`edges\`, with every arrow reversed. */
+  function reversed(edges) {
+    var out = {};
+    for (var id in edges) {
+      if (Object.prototype.hasOwnProperty.call(edges, id)) out[id] = [];
+    }
+    for (var src in edges) {
+      if (!Object.prototype.hasOwnProperty.call(edges, src)) continue;
+      var targets = edges[src];
+      for (var k = 0; k < targets.length; k++) {
+        out[targets[k]].push(src);
+      }
+    }
+    return out;
+  }
+
+  var DEP_CLASSES = [
+    "dep-requires",
+    "dep-requires-indirect",
+    "dep-required-by",
+    "dep-required-by-indirect",
+  ];
+
+  function clearDependencyHighlight() {
+    for (var i = 0; i < DEP_CLASSES.length; i++) {
+      var marked = document.querySelectorAll("li.".concat(DEP_CLASSES[i]));
+      for (var j = 0; j < marked.length; j++) {
+        marked[j].classList.remove(DEP_CLASSES[i]);
+      }
+    }
+  }
+
+  function markIds(rows, ids, className) {
+    for (var id in ids) {
+      if (!Object.prototype.hasOwnProperty.call(ids, id)) continue;
+      if (rows[id]) rows[id].classList.add(className);
+    }
+  }
+
+  /** What \`id\` requires and what requires it, each direct and
+   * transitive, highlighted in two colours (P5-N023, X6). */
+  function highlightDependencies(id) {
+    clearDependencyHighlight();
+    var read = readRows();
+    var requires = reachable(read.after, id);
+    var requiredBy = reachable(reversed(read.after), id);
+    markIds(read.rows, requires.direct, "dep-requires");
+    markIds(read.rows, requires.indirect, "dep-requires-indirect");
+    markIds(read.rows, requiredBy.direct, "dep-required-by");
+    markIds(read.rows, requiredBy.indirect, "dep-required-by-indirect");
+  }
+
   function selectNode(id) {
     var panel = panelContainer();
     var base = panel && panel.getAttribute("data-panel-base");
@@ -181,6 +289,7 @@ export const VIEW_APP_SCRIPT = `(function () {
     panel.removeAttribute("hidden");
     panel.setAttribute("data-selected", id);
     markSelected(id);
+    highlightDependencies(id);
     fetch(base + encodeURIComponent(id), { credentials: "same-origin" })
       .then(function (res) {
         return res.text();
@@ -282,6 +391,7 @@ export const VIEW_APP_SCRIPT = `(function () {
     panel.removeAttribute("data-selected");
     panel.innerHTML = "";
     markSelected(null);
+    clearDependencyHighlight();
   }
 
   /** Every node needing the owner, in tree order (document order, the

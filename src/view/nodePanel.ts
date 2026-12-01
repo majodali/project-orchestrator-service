@@ -12,8 +12,9 @@
  * (2) its outcome and criteria, with the one met-or-not judgement its
  * check child's last verify task carries (section "Which criteria are
  * met, today and later"); (3) its tasks; (4) its dependencies, each a
- * link that selects that node rather than navigating to it (item 7
- * highlights them later, at X6); (5) its note.
+ * link that selects that node rather than navigating to it, which
+ * also highlights them in the tree (item 7, X6: appScript.ts); (5)
+ * its note.
  *
  * Kept apart from nodePage.ts and treePage.ts (./parts.ts: "the tree,
  * node and task pages import downward and never each other"): this

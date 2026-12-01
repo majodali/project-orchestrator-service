@@ -267,6 +267,13 @@ function treeRow(
   return `${classBadge(cls)} ${quasi} ${kind}${titleLink(n, commit)}${stage} ${flags(below, own)}${outcome}${attention}${paused}${list}`;
 }
 
+/** The ids of `n.after` that have a row of their own in this tree
+ * (P5-N023, X6): a hidden check node can be named in `after` but
+ * carries no row to highlight. */
+function shownAfter(n: Node, byId: Map<string, Node>): string[] {
+  return n.after.filter((id) => byId.has(id));
+}
+
 function renderTree(
   state: State,
   classes: Map<string, NodeClass>,
@@ -306,12 +313,21 @@ function renderTree(
       pausedBy(n, byId),
       questioned.has(n.id),
     );
+    // What this node waits for, among the shown nodes: the script
+    // reads this to highlight, on selection, what a node requires and
+    // what requires it (P5-N023, X6). Today that is `after`; once C2
+    // (P3-N027) gives edges their own field, this reads those instead.
+    const after = shownAfter(n, byId);
+    const afterAttr =
+      after.length > 0
+        ? ` data-after="${after.map(escapeHtml).join(" ")}"`
+        : "";
     if (kids.length === 0) {
-      return `<li data-node="${escapeHtml(n.id)}"${attentionAttr}><div class="leaf${attention}">${row}</div></li>`;
+      return `<li data-node="${escapeHtml(n.id)}"${attentionAttr}${afterAttr}><div class="leaf${attention}">${row}</div></li>`;
     }
     const open = isOpen(n, depth) ? " open" : "";
     return [
-      `<li data-node="${escapeHtml(n.id)}"${attentionAttr}><details${open}><summary class="${attention.trim()}">${row}</summary>`,
+      `<li data-node="${escapeHtml(n.id)}"${attentionAttr}${afterAttr}><details${open}><summary class="${attention.trim()}">${row}</summary>`,
       "<ul>",
       ...kids.map((k) => visit(k, depth + 1)),
       "</ul>",
