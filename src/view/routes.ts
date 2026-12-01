@@ -18,6 +18,10 @@
  *        one (node P5-N019, X2), for the script to mark against the
  *        SHA it kept in `localStorage` (D224) of the commit the owner
  *        last had open
+ *   GET  /view/<owner>/<repo>/api/tree  the skeleton (node P5-N020,
+ *        X3 of the specification of P5-N003): the tree without its
+ *        prose, for the script to patch the rendered rows against on
+ *        a background update instead of fetching the whole page
  *   POST /view/decision/<decision ID>/close  the owner's answer to an
  *        open decision, committed through the store (milestone 4)
  *   POST /view/node/<node ID>/action  one lifecycle action on a node
@@ -128,6 +132,7 @@ import { nodePagePath, taskPagePath } from "./parts.js";
 import { STATE_PATH, stateAtPage } from "./stateRead.js";
 import { renderTaskPage } from "./taskPage.js";
 import { openMode, renderTreePage } from "./treePage.js";
+import { buildSkeleton } from "./treeSkeleton.js";
 import {
   VIEW_COOKIE_NAME,
   loadViewTokenConfig,
@@ -803,6 +808,51 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       });
     },
   );
+
+  // The tree served as data (X3): the skeleton, for the script to
+  // patch rows against on a background update instead of re-fetching
+  // the whole page. Same ownership check, `/api/` 401 rule and `ref`
+  // handling as the node panel and changed-since above.
+  app.get("/view/:owner/:repo/api/tree", async (c): Promise<Response> => {
+    let source: CommitReader;
+    try {
+      source = reader();
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : String(err) },
+        500,
+      );
+    }
+    if (
+      source.owner !== c.req.param("owner") ||
+      source.repo !== c.req.param("repo")
+    ) {
+      return c.json({ error: "not the project this deployment serves" }, 404);
+    }
+    const requestedRef = c.req.query("ref") || undefined;
+    let page: PageFiles;
+    try {
+      page = await readPageFiles(
+        source,
+        cache,
+        requestedRef,
+        [STATE_PATH],
+        now,
+      );
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : String(err) },
+        502,
+      );
+    }
+    const { state } = stateAtPage(page.files.get(STATE_PATH)!);
+    if (state === null) {
+      return c.json({ sha: page.sha, fetchedAt: page.fetchedAt, nodes: [] });
+    }
+    return c.json(
+      buildSkeleton(state, page.sha, page.fetchedAt, now().getTime()),
+    );
+  });
 
   /** One string field of a posted form, trimmed; empty when absent. */
   function formField(form: Record<string, unknown>, name: string): string {
