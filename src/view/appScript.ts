@@ -34,11 +34,15 @@
  * refuse a second click or submit while the first is still in
  * flight, and, on a refusal, an error or no answer within
  * `ACTION_TIMEOUT_MS`, say so in words and let the owner try again
- * without losing what they typed. On success the service's redirect
- * is followed and the fetched page's content replaces the body, as a
- * real navigation would have shown it; the address bar is updated to
- * match with `history.replaceState`, which never throws where it is
- * unsupported.
+ * without losing what they typed. On success (node P5-N021, X4 of the
+ * specification of P5-N003) the answer is JSON, not a page: the
+ * changed node's panel (`[data-node-panel]`, when it is open on that
+ * node) and its own page (`main[data-node-main]`, when this is it)
+ * are replaced in place, the tree's rows and counts are patched from
+ * the carried skeleton the same way a poll does, and a closed
+ * decision's own line is removed wherever `[data-open-decision]`
+ * names it. No whole page is fetched for a write that succeeds, and
+ * the address bar does not change.
  *
  * On a page that carries the node panel's container
  * (`[data-node-panel]`, today only `/view`; node P5-N017, X1): a
@@ -628,6 +632,44 @@ export const VIEW_APP_SCRIPT = `(function () {
    * fetch failed, or a node was added or removed since the rows were
    * rendered — the one case this patch does not attempt, left to the
    * whole-page fetch it falls back to. */
+  /** Patches the rendered rows against an already-fetched skeleton
+   * (node P5-N020, X3; also used in place by a write's own answer,
+   * node P5-N021, X4). False without patching anything: there is no
+   * tree on this page, the skeleton carries no \`nodes\`, or a node was
+   * added or removed since the rows were rendered — the one case this
+   * does not attempt. */
+  function patchRowsFrom(data) {
+    if (!data || !data.nodes) return false;
+    if (!document.querySelector("[data-tree]")) return false;
+    var rows = {};
+    var existing = document.querySelectorAll("li[data-node]");
+    for (var i = 0; i < existing.length; i++) {
+      rows[existing[i].getAttribute("data-node")] = existing[i];
+    }
+    var seen = {};
+    for (var j = 0; j < data.nodes.length; j++) {
+      var id = data.nodes[j].id;
+      seen[id] = true;
+      if (!rows[id]) return false; // a node added: fall back
+    }
+    for (var rowId in rows) {
+      if (Object.prototype.hasOwnProperty.call(rows, rowId) && !seen[rowId]) {
+        return false; // a node removed: fall back
+      }
+    }
+    for (var k = 0; k < data.nodes.length; k++) {
+      patchRow(rows[data.nodes[k].id], data.nodes[k]);
+    }
+    var shaEl = document.querySelector("[data-sha]");
+    if (shaEl && data.sha) shaEl.textContent = data.sha;
+    var fetchedEl = document.querySelector("[data-fetched]");
+    if (fetchedEl && data.fetchedAt) fetchedEl.textContent = data.fetchedAt;
+    rememberFoldState();
+    return true;
+  }
+
+  /** Fetches the skeleton and patches the rendered rows against it in
+   * place, in lieu of fetching the whole page (node P5-N020, X3). */
   function patchFromSkeleton() {
     var base = treeBase();
     if (!base) return Promise.resolve(false);
@@ -636,35 +678,7 @@ export const VIEW_APP_SCRIPT = `(function () {
         return res.ok ? res.json() : null;
       })
       .then(function (data) {
-        if (!data || !data.nodes) return false;
-        var rows = {};
-        var existing = document.querySelectorAll("li[data-node]");
-        for (var i = 0; i < existing.length; i++) {
-          rows[existing[i].getAttribute("data-node")] = existing[i];
-        }
-        var seen = {};
-        for (var j = 0; j < data.nodes.length; j++) {
-          var id = data.nodes[j].id;
-          seen[id] = true;
-          if (!rows[id]) return false; // a node added: fall back
-        }
-        for (var rowId in rows) {
-          if (
-            Object.prototype.hasOwnProperty.call(rows, rowId) &&
-            !seen[rowId]
-          ) {
-            return false; // a node removed: fall back
-          }
-        }
-        for (var k = 0; k < data.nodes.length; k++) {
-          patchRow(rows[data.nodes[k].id], data.nodes[k]);
-        }
-        var shaEl = document.querySelector("[data-sha]");
-        if (shaEl && data.sha) shaEl.textContent = data.sha;
-        var fetchedEl = document.querySelector("[data-fetched]");
-        if (fetchedEl && data.fetchedAt) fetchedEl.textContent = data.fetchedAt;
-        rememberFoldState();
-        return true;
+        return patchRowsFrom(data);
       })
       .catch(function () {
         return false;
@@ -818,6 +832,54 @@ export const VIEW_APP_SCRIPT = `(function () {
     return data;
   }
 
+  /** The \`main\` carrying one node's own page, tagged with its id
+   * (../view/nodePage.ts, \`renderNodePage\`), or null off that page. */
+  function nodeMainFor(id) {
+    var all = document.querySelectorAll("main[data-node-main]");
+    for (var i = 0; i < all.length; i++) {
+      if (all[i].getAttribute("data-node-main") === id) return all[i];
+    }
+    return null;
+  }
+
+  /** Every element naming \`id\` as an open decision, removed: the
+   * tree's own per-node and project-decision lists are the one place
+   * closing a decision does not already refresh by replacing a panel
+   * or a node page whole (below). */
+  function removeOpenDecision(id) {
+    var all = document.querySelectorAll("[data-open-decision]");
+    for (var i = 0; i < all.length; i++) {
+      if (
+        all[i].getAttribute("data-open-decision") === id &&
+        all[i].parentNode
+      ) {
+        all[i].parentNode.removeChild(all[i]);
+      }
+    }
+  }
+
+  /** A write's own answer (node P5-N021, X4 of the specification of
+   * P5-N003): the changed node's panel and page, and the tree's
+   * counts, patched in place wherever this page carries them. No
+   * whole page is fetched for a write that succeeds. */
+  function applyWriteAnswer(data) {
+    patchRowsFrom(data.tree);
+    if (data.decisionClosed) removeOpenDecision(data.decisionClosed);
+    var panel = panelContainer();
+    if (
+      data.node &&
+      data.panel &&
+      panel &&
+      panel.getAttribute("data-selected") === data.node
+    ) {
+      panel.innerHTML = data.panel;
+    }
+    if (data.node && data.main) {
+      var main = nodeMainFor(data.node);
+      if (main) main.innerHTML = data.main;
+    }
+  }
+
   document.addEventListener("submit", function (ev) {
     var form = ev.target;
     if (!form || typeof form.matches !== "function") return;
@@ -852,20 +914,12 @@ export const VIEW_APP_SCRIPT = `(function () {
             return Promise.reject({ html: html });
           });
         }
-        return res.text().then(function (html) {
-          return { url: res.url, html: html };
-        });
+        return res.json();
       })
-      .then(function (success) {
+      .then(function (data) {
         pending = false;
-        var doc = new DOMParser().parseFromString(success.html, "text/html");
-        document.title = doc.title;
-        document.body.innerHTML = doc.body.innerHTML;
-        try {
-          window.history.replaceState(null, doc.title, success.url);
-        } catch (e) {
-          // No history support: the address bar simply stays as it was.
-        }
+        setFormsDisabled(false);
+        applyWriteAnswer(data);
       })
       .catch(function (err) {
         window.clearTimeout(timer);

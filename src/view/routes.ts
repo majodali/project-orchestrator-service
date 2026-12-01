@@ -122,7 +122,7 @@ import {
   sourceLine,
   viewLink,
 } from "./html.js";
-import { renderNodePage } from "./nodePage.js";
+import { renderNodeMain, renderNodePage } from "./nodePage.js";
 import {
   renderNodePanel,
   renderNodePanelError,
@@ -951,6 +951,45 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     );
   }
 
+  /**
+   * The write routes' successful answer (X4 of the specification of
+   * P5-N003): the changed node's panel and full-page fragment, and the
+   * tree's counts, for the script to patch in place — whichever of
+   * them the page the form was posted from carries — with no second
+   * request for a whole page (D223: the script always runs it).
+   * `state` is the state the write just committed, read from the
+   * `mutate` callback's own argument, which `StateStore.write` mutates
+   * and reorders in place, so this needs no extra read of its own.
+   */
+  function writeAnswer(
+    c: Context,
+    source: CommitReader,
+    result: WriteResult,
+    state: State,
+    nodeId: string | null,
+    decisionClosed: string | null,
+  ): Response {
+    const fetchedAt = now().toISOString();
+    const commit: PageCommit = {
+      owner: source.owner,
+      repo: source.repo,
+      requestedRef: undefined,
+      resolvedRef: result.branch,
+      sha: result.sha,
+      fetchedAt,
+    };
+    const node =
+      nodeId === null ? undefined : state.nodes.find((n) => n.id === nodeId);
+    return c.json({
+      sha: result.sha,
+      node: node ? node.id : null,
+      decisionClosed,
+      panel: node ? renderNodePanel(state, node, commit) : null,
+      main: node ? renderNodeMain(state, node, commit, result.sha) : null,
+      tree: buildSkeleton(state, result.sha, fetchedAt, now().getTime()),
+    });
+  }
+
   app.post("/view/decision/:id/close", async (c) => {
     const id = c.req.param("id");
     const form = await postedForm(c);
@@ -969,7 +1008,9 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       );
     }
     let node: string | null = null;
+    let written: State | null = null;
     try {
+      const source = reader();
       const result = await store().write(`${id}: ${chosen}`, (state) => {
         const applied = closeDecision(
           state,
@@ -984,11 +1025,11 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
           now().toISOString().slice(0, 10),
         );
         node = applied.decision.node;
+        written = state;
         return applied.event;
       });
       await checkFire();
-      const target = node === null ? "/view" : nodePagePath(node);
-      return c.redirect(`${target}?committed=${result.sha}`, 303);
+      return writeAnswer(c, source, result, written!, node, id);
     } catch (err) {
       return writeFailed(c, err, back);
     }
@@ -1053,11 +1094,15 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
             }
           : undefined;
       let result: WriteResult;
+      let written: State | null = null;
       try {
         result = await store().write(
           `${id}: ${input.reason}`,
-          (state) =>
-            updateNode(state, input, now().toISOString().slice(0, 10)).event,
+          (state) => {
+            written = state;
+            return updateNode(state, input, now().toISOString().slice(0, 10))
+              .event;
+          },
           step,
         );
       } catch (err) {
@@ -1067,7 +1112,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         throw err;
       }
       await checkFire();
-      return c.redirect(`${back}?committed=${result.sha}`, 303);
+      return writeAnswer(c, reader(), result, written!, id, null);
     } catch (err) {
       return writeFailed(c, err, back);
     }
