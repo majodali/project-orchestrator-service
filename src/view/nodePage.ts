@@ -114,7 +114,14 @@ function decisionRow(d: Decision): string {
   const source = d.source
     ? `<br><span class="note">${escapeHtml(d.source)}</span>`
     : "";
-  return `<li id="${escapeHtml(d.id)}" data-decision="${escapeHtml(d.id)}"><span class="id">${escapeHtml(d.id)}</span> ${richSpan(d.question)}<br>${status}${d.rationale ? `<br>${richSpan(d.rationale, "note")}` : ""}${source}${decisionForm(d)}</li>`;
+  const answeredBy =
+    d.chosen !== null && d.answeredBy
+      ? `<br><span class="note" data-answered-by>answered by ${escapeHtml(d.answeredBy)}</span>`
+      : "";
+  const ownerWords = d.ownerWords
+    ? `<br><span class="note" data-owner-words>the owner: ${richSpan(d.ownerWords)}</span>`
+    : "";
+  return `<li id="${escapeHtml(d.id)}" data-decision="${escapeHtml(d.id)}"><span class="id">${escapeHtml(d.id)}</span> ${richSpan(d.question)}<br>${status}${d.rationale ? `<br>${richSpan(d.rationale, "note")}` : ""}${answeredBy}${ownerWords}${source}${decisionForm(d)}</li>`;
 }
 
 function decisionsSection(node: Node, state: State): string {

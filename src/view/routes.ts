@@ -900,6 +900,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
             ...(note ? { rationale: note } : {}),
             standing,
             session: VIEW_SESSION,
+            answeredBy: "view",
           },
           now().toISOString().slice(0, 10),
         );

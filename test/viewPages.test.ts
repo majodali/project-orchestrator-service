@@ -481,6 +481,64 @@ describe("the node page", () => {
       "The contract is under discussion.\n\nSee docs/rulings.md.",
     );
   });
+
+  it("shows who answered a closed decision and the owner's words when a session gave them, and nothing for a decision closed before the fields existed (P5-N008)", async () => {
+    const state = sampleState();
+    state.decisions.push(
+      decision({
+        id: "D900",
+        node: "P1-N002",
+        question: "Answered in the view?",
+        chosen: "yes",
+        decided: "2026-11-01",
+        answeredBy: "view",
+      }),
+      decision({
+        id: "D901",
+        node: "P1-N002",
+        question: "Answered by a session on the owner's words?",
+        chosen: "the wider reading",
+        decided: "2026-11-01",
+        answeredBy: "session_attached",
+        ownerWords: "go with the wider reading",
+      }),
+    );
+    // A decision closed before answeredBy and ownerWords existed: the
+    // keys are absent, not null, as on the real file today.
+    const legacy = decision({
+      id: "D902",
+      node: "P1-N002",
+      question: "Closed before the fields existed?",
+      chosen: "yes",
+      decided: "2026-01-01",
+    });
+    delete (legacy as { answeredBy?: string | null }).answeredBy;
+    delete (legacy as { ownerWords?: string | null }).ownerWords;
+    state.decisions.push(legacy);
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { res, html } = await get(appOver(repo), "/view/node/P1-N002");
+    expect(res.status).toBe(200);
+
+    const viewRow = all(html, "data-decision").find((t) =>
+      t.includes("Answered in the view?"),
+    )!;
+    expect(viewRow).toContain("answered by view");
+    expect(viewRow).not.toContain("the owner:");
+
+    const sessionRow = all(html, "data-decision").find((t) =>
+      t.includes("owner's words"),
+    )!;
+    expect(sessionRow).toContain("answered by session_attached");
+    expect(sessionRow).toContain("go with the wider reading");
+
+    const legacyRow = all(html, "data-decision").find((t) =>
+      t.includes("Closed before the fields existed?"),
+    )!;
+    expect(legacyRow).not.toContain("answered by");
+    expect(legacyRow).not.toContain("the owner:");
+  });
 });
 
 describe("the task page", () => {
