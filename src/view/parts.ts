@@ -19,6 +19,14 @@ export function nodeHref(id: string, requestedRef: string | undefined): string {
   return viewLink(nodePagePath(id), requestedRef);
 }
 
+/** The node panel's call (P5-N017, X1), under the scheme D225
+ * settles for every new `/view` call: `/<surface>/<owner>/<repo>/<resource>/<id>`.
+ * The base, without an id, so the script can append one it already
+ * has encoded. */
+export function nodePanelBasePath(owner: string, repo: string): string {
+  return `/view/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/api/node/`;
+}
+
 /** The badge's short text; the full label is its title. */
 const BADGE_TEXT: Readonly<Record<NodeClass, string>> = {
   gated: "waiting on the owner",

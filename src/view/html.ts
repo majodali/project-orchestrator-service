@@ -156,6 +156,15 @@ export const PAGE_CSS = [
   ".committed{margin:0 0 10px;padding:6px 12px;border-left:3px solid var(--done);background:var(--card);font-size:14px}",
   "input,button{font:inherit;font-size:16px;max-width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg)}",
   "button{background:var(--link);border-color:var(--link);color:#fff;cursor:pointer}",
+  ".split{display:flex;flex-wrap:wrap;align-items:flex-start;gap:12px}",
+  ".split>section{flex:3 1 420px;min-width:0}",
+  "aside[data-node-panel]{flex:2 1 320px;min-width:0;background:var(--card);border:1px solid var(--line);border-radius:8px;position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto}",
+  "aside[data-node-panel][hidden]{display:none}",
+  ".panel{padding:12px 14px}",
+  ".panel-head h1{font-size:18px;margin:0 0 4px}",
+  "li[data-node].selected>summary,li[data-node].selected>.leaf{box-shadow:inset 3px 0 0 var(--link)}",
+  "button.linklike{background:none;border:none;color:var(--link);padding:0;font:inherit;font-size:inherit;cursor:pointer;text-decoration:none}",
+  "button.linklike:hover{text-decoration:underline}",
   "@media (prefers-color-scheme:dark){:root{--fg:#e6edf3;--muted:#9198a1;--bg:#0d1117;--card:#151b23;--line:#3d444d;--soft:#212830;--link:#4493f8;--done:#3fb950;--owner:#f0883e;--progress:#4493f8;--pending:#ab7df8;--ready:#9198a1;--err:#ff7b72}}",
 ].join("\n");
 
