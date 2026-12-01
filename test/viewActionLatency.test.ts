@@ -129,7 +129,7 @@ function get(app: ReturnType<typeof createApp>, path: string) {
 }
 
 describe("the round trips the owner's click causes, by part", () => {
-  it("a write whose fire check finds nothing to fire: 8 round trips", async () => {
+  it("a write whose fire check finds nothing to fire: 11 round trips", async () => {
     // D001 is on P1-N003, a held node; closing it does not newly offer
     // a step, so the fire check (settings enabled) reads the state,
     // the settings and stops there (no attempt, so the journal is
@@ -175,7 +175,7 @@ describe("the round trips the owner's click causes, by part", () => {
     });
   });
 
-  it("a node action that lifts a hold and fires exactly one task: 16 round trips", async () => {
+  it("a node action that lifts a hold and fires exactly one task: 19 round trips", async () => {
     const repo = repoAt(heldPlannedState(), FIRE_SETTINGS);
     const store = new StateStore({
       reader: repo,
