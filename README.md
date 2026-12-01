@@ -101,23 +101,26 @@ repository, the state file (the rebuild plan there,
   decisions.
 - `open_decisions` — every open decision, or one node's own with
   `node`, each with the node's title, the question, options and
-  default, and the task and session that raised it (read from
-  `orchestration/journal.jsonl`, since the decision record itself
-  carries neither), without reading the whole state file.
+  default, and the task and session that raised it (read from the
+  journal's current and previous month, since the decision record
+  itself carries neither, and a decision older than that has a null
+  origin), without reading the whole state file.
 - `node_update`, `node_add`, `node_remove`, `task_open`, `task_close`,
   `decision_open`, `decision_close` — the writes. Each applies one change to the state
   read at the branch head, checks the result against the model's
   invariants and refuses a violation with nothing committed, renders
   `docs/plan-register.md`, `docs/plan.md` and `docs/backlog.md` from
   the new state,
-  appends one `state-written` event to `orchestration/journal.jsonl`,
+  appends one `state-written` event to the current calendar month's
+  journal file, `orchestration/journal/YYYY-MM.jsonl`,
   and makes one commit on the default branch through the GitHub App,
   with the head it read as the parent. The branch moving meanwhile
   is the concurrency check: the ref update is refused, the store
   reads again and retries once (`src/model/store.ts`,
   `src/planRegister/gitWriter.ts`, `src/stateTools.ts`). The service
-  writes only those five paths; nothing else holds state, and there
-  is no lease.
+  writes only those paths; nothing else holds state, and there
+  is no lease. The pre-rotation journal, `orchestration/journal.jsonl`,
+  is frozen as the record up to the cutover and never written again.
 - `task_next`, `task_open`, `task_close` — the task loop (the rebuild
   plan, "The loop and the close-out"; `src/model/loop.ts`).
   `task_next(role?)` answers the first node in tree order that offers
