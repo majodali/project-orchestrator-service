@@ -238,7 +238,7 @@ describe("the round trips the owner's click causes, by part", () => {
     expect(getTokenCalls).toBe(1);
   });
 
-  it("a direct visit to the node page, no longer chained after a write: 2 round trips (3 in production, with a real checks call)", async () => {
+  it("a direct visit to the node page, no longer chained after a write: 3 round trips (4 in production, with a real checks call)", async () => {
     const repo = repoAt(sampleState());
     const app = createApp({ view: { reader: repo, now: () => NOW } });
     const before = counts(repo);
@@ -246,15 +246,17 @@ describe("the round trips the owner's click causes, by part", () => {
     const res = await get(app, `/view/node/P1-N003?committed=${sha}`);
     expect(res.status).toBe(200);
     const after = counts(repo);
-    // resolve + read(state); this test gives no `checks` client, so
-    // the page's own extra read of the commit's check status (one
-    // more real call in production, src/view/routes.ts's `checksOf`)
-    // does not run here.
+    // resolve + read(state) + read(journal, for the open
+    // merge-watch-failed reports beside the commit-check line,
+    // P2-N080, C2); this test gives no `checks` client, so the page's
+    // own extra read of the commit's check status (one more real call
+    // in production, src/view/routes.ts's `checksOf`) does not run
+    // here.
     expect({
       resolve: after.resolve - before.resolve,
       read: after.read - before.read,
       commit: after.commit - before.commit,
       total: after.total - before.total,
-    }).toEqual({ resolve: 1, read: 1, commit: 0, total: 2 });
+    }).toEqual({ resolve: 1, read: 2, commit: 0, total: 3 });
   });
 });

@@ -73,6 +73,12 @@ export interface MergeWatchCloseLine {
   readonly sha: string;
   readonly decision?: string;
   readonly reason?: "running" | "count";
+  /** Each check GitHub reported failing, named and linked: present
+   * only on the `merge-watch-failed` close that opened `decision`,
+   * never on a later duplicate (P2-N080, criterion 11). What the
+   * landing and node pages name beside the open watch (P2-N080, C2,
+   * criterion 1). */
+  readonly failing?: readonly { name: string; detailsUrl: string | null }[];
 }
 
 export interface ParsedJournal {
@@ -117,6 +123,26 @@ export function mergeWatchCloseLine(line: MergeWatchCloseLine): string {
 
 function isString(value: unknown): value is string {
   return typeof value === "string";
+}
+
+/** `value` as a `merge-watch-failed` close's `failing` list: every
+ * entry names a check and either links or does not. Anything else —
+ * absent, not an array, or one malformed entry — answers false, so
+ * the line is read with `failing` left out rather than a guess. */
+function isFailingList(
+  value: unknown,
+): value is { name: string; detailsUrl: string | null }[] {
+  return (
+    Array.isArray(value) &&
+    value.every((f) => {
+      if (typeof f !== "object" || f === null) return false;
+      const rec = f as Record<string, unknown>;
+      return (
+        isString(rec.name) &&
+        (rec.detailsUrl === null || isString(rec.detailsUrl))
+      );
+    })
+  );
 }
 
 function parseLine(raw: string): Record<string, unknown> | null {
@@ -279,6 +305,7 @@ export function parseJournal(text: string): ParsedJournal {
         ...(obj.reason === "running" || obj.reason === "count"
           ? { reason: obj.reason }
           : {}),
+        ...(isFailingList(obj.failing) ? { failing: obj.failing } : {}),
       });
     }
   }
