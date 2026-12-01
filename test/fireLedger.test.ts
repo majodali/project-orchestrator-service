@@ -55,6 +55,8 @@ describe("parseJournal", () => {
       fired: [],
       fire429: [],
       firedSession: [],
+      mergeWatchOpens: [],
+      mergeWatchCloses: [],
     });
   });
 

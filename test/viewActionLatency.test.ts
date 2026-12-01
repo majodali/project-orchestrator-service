@@ -163,8 +163,16 @@ describe("the round trips the owner's click causes, by part", () => {
     // checkFire(): store.read() [resolve+read(state)] + readSettingsAt
     // [read] = 3, then the settings are enabled but nothing is newly
     // offered, so decideFires finds no attempt and runFireCheck stops
-    // before ever reading the journal.
-    expect(counts(repo)).toEqual({ resolve: 2, read: 5, commit: 1, total: 8 });
+    // before ever reading the journal. The merge watch check runs
+    // right after it (P2-N080, F7): store.read() [resolve+read(state)]
+    // + readJournalAt [read] = 3, finding no open watch and making no
+    // GitHub call.
+    expect(counts(repo)).toEqual({
+      resolve: 3,
+      read: 7,
+      commit: 1,
+      total: 11,
+    });
   });
 
   it("a node action that lifts a hold and fires exactly one task: 16 round trips", async () => {
@@ -207,12 +215,15 @@ describe("the round trips the owner's click causes, by part", () => {
     // for every action to check whether a verification failed) + the
     // write (4) + the fire check's state/settings/journal reads (1
     // resolve + 3 read) + the fired and fire-session journal lines,
-    // each its own commit (1 resolve + 1 read + 1 commit, twice).
+    // each its own commit (1 resolve + 1 read + 1 commit, twice) + the
+    // merge watch check right after it (P2-N080, F7): store.read()
+    // [resolve+read(state)] + readJournalAt [read] = 3, finding no
+    // open watch.
     expect(counts(repo)).toEqual({
-      resolve: 5,
-      read: 8,
+      resolve: 6,
+      read: 10,
       commit: 3,
-      total: 16,
+      total: 19,
     });
     // The Secrets Manager read and the fire endpoint's own call are
     // not GitHub round trips, so they are not in the count above; they

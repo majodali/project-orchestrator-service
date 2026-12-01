@@ -29,6 +29,12 @@
 import { nextDecisionId } from "../model/loop.js";
 import type { Decision, State } from "../model/schema.js";
 import type { StateStore } from "../model/store.js";
+import type { CheckRunsReader } from "../planRegister/commitChecks.js";
+import {
+  getDefaultCommitChecks,
+  getDefaultCommitReader,
+} from "../planRegister/defaultFetcher.js";
+import { parsePullRequestRef } from "../planRegister/pullRequests.js";
 import { GithubFetchError } from "../planRegister/registerFetcher.js";
 import type { CommitReader } from "../planRegister/registerFetcher.js";
 import {
@@ -42,9 +48,20 @@ import {
 import { FireHttpError, type FireFn } from "./client.js";
 import {
   lastLineDecisionClose,
+  mergeWatchCloseLine,
+  mergeWatchOpenLine,
   parseDecisionCloses,
   parseJournal,
 } from "./ledger.js";
+import {
+  ageMinutes,
+  decideWatches,
+  MERGE_WATCH_READ_CAP,
+  MERGE_WATCH_VERDICT_BOUND_MINUTES,
+  openMergeWatches,
+  type OpenMergeWatch,
+  type WatchReadResult,
+} from "./mergeWatch.js";
 import { parseFireSettings } from "./settings.js";
 
 const SETTINGS_PATH = "orchestration/orchestrator.json";
@@ -56,6 +73,11 @@ export interface FireRuntime {
   readonly getToken: (secretName: string) => Promise<string>;
   readonly fire: FireFn;
   readonly now: () => Date;
+  /** The merge watch's own GitHub reads (P2-N080), one repository at a
+   * time, each defaulting to the production, GitHub-App-backed client
+   * so a test can inject either without touching the other. */
+  readonly getCommitChecks?: (owner: string, repo: string) => CheckRunsReader;
+  readonly getCommitReader?: (owner: string, repo: string) => CommitReader;
 }
 
 async function readSettingsAt(reader: CommitReader, sha: string) {
@@ -233,4 +255,427 @@ export async function runFireCheck(
       // checkAfterMinutes and twice-since-last-close rules.
     }
   }
+}
+
+/**
+ * The merge watch and its report (P2-N080, C1). Runs at the same two
+ * places `runFireCheck` runs — after a committing write, and on the
+ * view's own write — and nowhere else: no timer, no poll, and never
+ * gated by the fire settings' `enabled` (F7), since a watch must
+ * report with firing switched off. The open watches derive from the
+ * journal alone; nothing is added to `orchestration/state.json`.
+ */
+
+/** The three options every merge-watch report offers the owner, and
+ * its default. */
+export const RERUN_ANSWER = "rerun the failed run";
+export const ADD_NODE_ANSWER = "add a node for the fix";
+export const ACCEPT_ANSWER = "accept that the commit is not live";
+
+/** The start of the question a merge watch's report opens as a
+ * decision: a failed check, or one still unread at the verdict bound
+ * or the read cap. Shared with the second guard below, which
+ * recognises such a decision by its question, not only by the event
+ * that would otherwise reopen it. */
+const FAILED_PREFIX = "Post-merge check failed";
+const UNREAD_PREFIX = "Post-merge check unread";
+
+function watchKey(repository: string, sha: string): string {
+  return `${repository}@${sha}`;
+}
+
+function splitRepository(repository: string): { owner: string; repo: string } {
+  const [owner, repo] = repository.split("/");
+  return { owner: owner!, repo: repo! };
+}
+
+/** The second guard against a duplicate report (criterion 11): none
+ * opens while an open decision on `node` already has a question
+ * beginning with `prefix` and naming `sha` — the backstop for a crash
+ * between opening the decision and writing the closing line that
+ * would otherwise make this watch look open again. */
+function hasOpenMergeWatchDecision(
+  state: State,
+  node: string,
+  prefix: string,
+  sha: string,
+): boolean {
+  return state.decisions.some(
+    (d) =>
+      d.node === node &&
+      d.chosen === null &&
+      d.question.startsWith(prefix) &&
+      d.question.includes(sha),
+  );
+}
+
+/** Opens one decision on `node`, the way `reportToOwner` opens a fire
+ * report, and answers its new identifier: the closing line names it
+ * (criterion 10). The caller has already run the second guard above. */
+async function openMergeWatchReport(
+  store: StateStore,
+  node: string,
+  question: string,
+  rationale: string,
+  session: string | null,
+): Promise<string> {
+  let decisionId = "";
+  await store.write(`${node}: post-merge check reported`, (state) => {
+    const decision: Decision = {
+      id: nextDecisionId(state),
+      node,
+      question,
+      options: [RERUN_ANSWER, ADD_NODE_ANSWER, ACCEPT_ANSWER],
+      default: RERUN_ANSWER,
+      chosen: null,
+      decided: null,
+      rationale,
+      standing: false,
+      source: null,
+    };
+    state.decisions.push(decision);
+    decisionId = decision.id;
+    return {
+      task: null,
+      node,
+      session,
+      note: `post-merge check reported on ${node} (${decision.id}): ${question}`,
+    };
+  });
+  return decisionId;
+}
+
+/** One decision with no single node, for the read cap's own report
+ * (criterion 14): several watches, on nodes that need not share one,
+ * left unread by the cap. */
+async function openMergeWatchCapReport(
+  store: StateStore,
+  count: number,
+  session: string | null,
+): Promise<void> {
+  const question = `${UNREAD_PREFIX}: the read cap (at most ${MERGE_WATCH_READ_CAP} per check) left ${count} merge watch(es) unread past the verdict bound, with no GitHub call made for them`;
+  await store.write(`merge watch: read cap reported`, (state) => {
+    const decision: Decision = {
+      id: nextDecisionId(state),
+      node: null,
+      question,
+      options: [ACKNOWLEDGE_ANSWER],
+      default: ACKNOWLEDGE_ANSWER,
+      chosen: null,
+      decided: null,
+      rationale:
+        "Opened by the service's merge watch check (P2-N080, criterion 14).",
+      standing: false,
+      source: null,
+    };
+    state.decisions.push(decision);
+    return {
+      task: null,
+      node: null,
+      session,
+      note: `merge watch read cap reported (${decision.id}): ${count} unread`,
+    };
+  });
+}
+
+/** Whether `sha` is still the default branch's head of `repository`,
+ * or null when that could not be told — read only on the failing path
+ * (F9), and never lets an unreadable default branch fail the check. */
+async function stillDefaultHead(
+  getCommitReader: (owner: string, repo: string) => CommitReader,
+  repository: string,
+  sha: string,
+): Promise<boolean | null> {
+  try {
+    const { owner, repo } = splitRepository(repository);
+    const resolved = await getCommitReader(owner, repo).resolveRef();
+    return resolved.sha === sha;
+  } catch {
+    return null;
+  }
+}
+
+function headNote(stillHead: boolean | null): string {
+  if (stillHead === null) {
+    return "Whether that commit is still the default branch's head could not be read.";
+  }
+  return stillHead
+    ? "That commit is still the default branch's head."
+    : "That commit is no longer the default branch's head.";
+}
+
+function failingList(
+  failing: readonly { name: string; detailsUrl: string | null }[],
+): string {
+  return failing
+    .map((f) => `${f.name} (${f.detailsUrl ?? "no run URL"})`)
+    .join("; ");
+}
+
+/**
+ * Opens one `merge-watch` line per merge commit the tool call just
+ * made (P2-N080, criterion 2): called after the write that merged them
+ * has committed, and before the fire check. `repository` comes from
+ * each merge's own pull request ref, never from configuration or from
+ * the node (criterion 18, D067).
+ */
+export async function appendMergeWatchLines(
+  store: StateStore,
+  mergeCommits: readonly { ref: string; sha: string }[],
+  node: string,
+  task: string | null,
+  session: string | null,
+  now: Date,
+): Promise<void> {
+  const ts = now.toISOString().replace(/\.\d{3}Z$/, "Z");
+  for (const mc of mergeCommits) {
+    const parsed = parsePullRequestRef(mc.ref);
+    const repository = parsed ? `${parsed.owner}/${parsed.repo}` : mc.ref;
+    await store.appendJournalLine(`${node}: merge watch opened`, () =>
+      mergeWatchOpenLine({
+        ts,
+        repository,
+        sha: mc.sha,
+        pr: mc.ref,
+        node,
+        task,
+        session,
+      }),
+    );
+  }
+}
+
+/**
+ * Runs one merge watch check against the store's current head
+ * (P2-N080, C1). `session` is the session whose write this check
+ * follows, recorded on any decision it opens — never the session a
+ * rerun would go on to create.
+ */
+export async function runMergeWatchCheck(
+  store: StateStore,
+  runtime: FireRuntime,
+  trigger: { session: string | null },
+): Promise<void> {
+  const read = await store.read();
+  if (read.state === null) return;
+  const state = read.state;
+
+  const journalText = await store.readJournalAt(read.sha);
+  const { mergeWatchOpens, mergeWatchCloses } = parseJournal(journalText);
+  const watches = openMergeWatches(mergeWatchOpens, mergeWatchCloses);
+  if (watches.length === 0) return; // no watch open: no GitHub call (criterion 7)
+
+  const now = runtime.now();
+  const getChecks = runtime.getCommitChecks ?? getDefaultCommitChecks;
+  const getCommitReader = runtime.getCommitReader ?? getDefaultCommitReader;
+
+  const admitted = watches.slice(0, MERGE_WATCH_READ_CAP);
+  const overflow = watches.slice(MERGE_WATCH_READ_CAP);
+
+  const reads = new Map<string, WatchReadResult>();
+  for (const watch of admitted) {
+    try {
+      const { owner, repo } = splitRepository(watch.repository);
+      const runs = await getChecks(owner, repo).listCheckRuns(
+        owner,
+        repo,
+        watch.sha,
+      );
+      reads.set(watchKey(watch.repository, watch.sha), toReadResult(runs));
+    } catch {
+      // A failure to read GitHub never fails this check, closes no
+      // watch and opens no decision (criterion 16): the next check
+      // tries again.
+      reads.set(watchKey(watch.repository, watch.sha), {
+        state: "unreadable",
+      });
+    }
+  }
+
+  for (const decided of decideWatches(admitted, now, reads)) {
+    if (decided.close === null) continue;
+    await closeWatch(
+      store,
+      state,
+      decided.watch,
+      decided.close,
+      now,
+      getCommitReader,
+      trigger.session,
+    );
+  }
+
+  // The read cap leaves `overflow` unread; one left past the verdict
+  // bound closes with no GitHub call, batched into one report
+  // (criterion 14) rather than one per watch.
+  const cappedUnread = overflow.filter(
+    (w) => ageMinutes(w, now) >= MERGE_WATCH_VERDICT_BOUND_MINUTES,
+  );
+  for (const watch of cappedUnread) {
+    await store.appendJournalLine(`${watch.node}: merge watch unread`, () =>
+      mergeWatchCloseLine({
+        ts: now.toISOString().replace(/\.\d{3}Z$/, "Z"),
+        event: "merge-watch-unread",
+        repository: watch.repository,
+        sha: watch.sha,
+        reason: "count",
+      }),
+    );
+  }
+  if (cappedUnread.length > 0) {
+    await openMergeWatchCapReport(store, cappedUnread.length, trigger.session);
+  }
+}
+
+/** The raw check runs a read answered, reduced to what `decideWatches`
+ * needs: the same four-state classification `summarizeCheckRuns` uses
+ * (none/running/passing/failing), but keeping each failing run's
+ * `details_url` (F8), through a shape of its own rather than widening
+ * `CheckSummary`. */
+function toReadResult(
+  runs: readonly {
+    name: string;
+    status: string;
+    conclusion: string | null;
+    detailsUrl: string | null;
+  }[],
+): WatchReadResult {
+  if (runs.length === 0) return { state: "none" };
+  const FAILED = new Set([
+    "failure",
+    "timed_out",
+    "cancelled",
+    "action_required",
+  ]);
+  const failing = runs.filter(
+    (r) => r.conclusion !== null && FAILED.has(r.conclusion),
+  );
+  if (failing.length > 0) {
+    return {
+      state: "failing",
+      failing: failing.map((r) => ({ name: r.name, detailsUrl: r.detailsUrl })),
+    };
+  }
+  if (runs.some((r) => r.status !== "completed")) return { state: "running" };
+  return { state: "passing" };
+}
+
+type WatchClose =
+  | { event: "merge-watch-passed" }
+  | {
+      event: "merge-watch-failed";
+      failing: readonly { name: string; detailsUrl: string | null }[];
+    }
+  | { event: "merge-watch-none" }
+  | { event: "merge-watch-unread"; reason: "running" };
+
+/** Closes one watch (criteria 2, 9, 11 and 13): the closing journal
+ * line, and — for `failed` or an unread `running` — the one decision
+ * it reports, each guarded against a duplicate by the open decision
+ * already on the node (the second guard; the first is the closing line
+ * itself, which keeps a closed watch from being considered again). */
+async function closeWatch(
+  store: StateStore,
+  state: State,
+  watch: OpenMergeWatch,
+  close: WatchClose,
+  now: Date,
+  getCommitReader: (owner: string, repo: string) => CommitReader,
+  session: string | null,
+): Promise<void> {
+  const ts = now.toISOString().replace(/\.\d{3}Z$/, "Z");
+
+  if (
+    close.event === "merge-watch-passed" ||
+    close.event === "merge-watch-none"
+  ) {
+    await store.appendJournalLine(`${watch.node}: merge watch closed`, () =>
+      mergeWatchCloseLine({
+        ts,
+        event: close.event,
+        repository: watch.repository,
+        sha: watch.sha,
+      }),
+    );
+    return;
+  }
+
+  if (close.event === "merge-watch-failed") {
+    if (
+      hasOpenMergeWatchDecision(state, watch.node, FAILED_PREFIX, watch.sha)
+    ) {
+      // The decision from an earlier, interrupted close already
+      // stands (criterion 11): just record that this watch is closed.
+      await store.appendJournalLine(`${watch.node}: merge watch closed`, () =>
+        mergeWatchCloseLine({
+          ts,
+          event: "merge-watch-failed",
+          repository: watch.repository,
+          sha: watch.sha,
+        }),
+      );
+      return;
+    }
+    const stillHead = await stillDefaultHead(
+      getCommitReader,
+      watch.repository,
+      watch.sha,
+    );
+    const question =
+      `${FAILED_PREFIX}: repository ${watch.repository}, commit ${watch.sha}, ` +
+      `pull request ${watch.pr} merged, node ${watch.node} completed. ` +
+      `Failing: ${failingList(close.failing)}. ${headNote(stillHead)}`;
+    const decisionId = await openMergeWatchReport(
+      store,
+      watch.node,
+      question,
+      "Opened by the service's merge watch check (P2-N080, criterion 9).",
+      session,
+    );
+    await store.appendJournalLine(`${watch.node}: merge watch closed`, () =>
+      mergeWatchCloseLine({
+        ts,
+        event: "merge-watch-failed",
+        repository: watch.repository,
+        sha: watch.sha,
+        decision: decisionId,
+      }),
+    );
+    return;
+  }
+
+  // merge-watch-unread, reason "running"
+  if (hasOpenMergeWatchDecision(state, watch.node, UNREAD_PREFIX, watch.sha)) {
+    await store.appendJournalLine(`${watch.node}: merge watch closed`, () =>
+      mergeWatchCloseLine({
+        ts,
+        event: "merge-watch-unread",
+        repository: watch.repository,
+        sha: watch.sha,
+        reason: "running",
+      }),
+    );
+    return;
+  }
+  const question =
+    `${UNREAD_PREFIX}: repository ${watch.repository}, commit ${watch.sha}, ` +
+    `pull request ${watch.pr} merged, node ${watch.node} completed. ` +
+    `Its checks were still running ${MERGE_WATCH_VERDICT_BOUND_MINUTES} minutes after the merge.`;
+  const decisionId = await openMergeWatchReport(
+    store,
+    watch.node,
+    question,
+    "Opened by the service's merge watch check (P2-N080, criterion 13).",
+    session,
+  );
+  await store.appendJournalLine(`${watch.node}: merge watch closed`, () =>
+    mergeWatchCloseLine({
+      ts,
+      event: "merge-watch-unread",
+      repository: watch.repository,
+      sha: watch.sha,
+      reason: "running",
+      decision: decisionId,
+    }),
+  );
 }

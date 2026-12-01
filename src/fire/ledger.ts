@@ -39,10 +39,57 @@ export interface FiredSessionLine {
   readonly sessionUrl: string;
 }
 
+/** Opened by the tool call that merges a pull request, after its write
+ * commits and before the fire check (P2-N080, F6): one per merge the
+ * service makes. `task` and `session` are the ones named by the write
+ * that merged, never a later session. */
+export interface MergeWatchLine {
+  readonly ts: string;
+  readonly repository: string;
+  readonly sha: string;
+  readonly pr: string;
+  readonly node: string;
+  readonly task: string | null;
+  readonly session: string | null;
+}
+
+export const MERGE_WATCH_CLOSING_EVENTS = [
+  "merge-watch-passed",
+  "merge-watch-failed",
+  "merge-watch-none",
+  "merge-watch-unread",
+] as const;
+export type MergeWatchClosingEvent =
+  (typeof MERGE_WATCH_CLOSING_EVENTS)[number];
+
+/** Closes a `MergeWatchLine` of the same `repository` and `sha`:
+ * `merge-watch-failed` names the decision it opened; `merge-watch-unread`
+ * names why it gave up reading one — `running`, still unfinished at the
+ * verdict bound, or `count`, left unread by the read cap. */
+export interface MergeWatchCloseLine {
+  readonly ts: string;
+  readonly event: MergeWatchClosingEvent;
+  readonly repository: string;
+  readonly sha: string;
+  readonly decision?: string;
+  readonly reason?: "running" | "count";
+}
+
 export interface ParsedJournal {
   readonly fired: readonly FiredLine[];
   readonly fire429: readonly Fire429Line[];
   readonly firedSession: readonly FiredSessionLine[];
+  readonly mergeWatchOpens: readonly MergeWatchLine[];
+  readonly mergeWatchCloses: readonly MergeWatchCloseLine[];
+}
+
+function isMergeWatchClosingEvent(
+  value: unknown,
+): value is MergeWatchClosingEvent {
+  return (
+    typeof value === "string" &&
+    (MERGE_WATCH_CLOSING_EVENTS as readonly string[]).includes(value)
+  );
 }
 
 /** One `decision_close` of the store's own `state-written` lines
@@ -55,6 +102,17 @@ export interface DecisionCloseLine {
   readonly node: string | null;
   readonly decisionId: string;
   readonly chosen: string;
+}
+
+/** The `merge-watch` line a merge opens, as `appendJournalLine` writes
+ * it (P2-N080, F6). */
+export function mergeWatchOpenLine(line: MergeWatchLine): string {
+  return JSON.stringify({ event: "merge-watch", ...line });
+}
+
+/** One of the four lines that closes a `merge-watch` line. */
+export function mergeWatchCloseLine(line: MergeWatchCloseLine): string {
+  return JSON.stringify(line);
 }
 
 function isString(value: unknown): value is string {
@@ -138,6 +196,8 @@ export function parseJournal(text: string): ParsedJournal {
   const fired: FiredLine[] = [];
   const fire429: Fire429Line[] = [];
   const firedSession: FiredSessionLine[] = [];
+  const mergeWatchOpens: MergeWatchLine[] = [];
+  const mergeWatchCloses: MergeWatchCloseLine[] = [];
   for (const rawLine of text.split("\n")) {
     const line = rawLine.trim();
     if (line === "") continue;
@@ -187,7 +247,40 @@ export function parseJournal(text: string): ParsedJournal {
         sessionId: obj.sessionId,
         sessionUrl: obj.sessionUrl,
       });
+    } else if (
+      obj.event === "merge-watch" &&
+      isString(obj.ts) &&
+      isString(obj.repository) &&
+      isString(obj.sha) &&
+      isString(obj.pr) &&
+      isString(obj.node)
+    ) {
+      mergeWatchOpens.push({
+        ts: obj.ts,
+        repository: obj.repository,
+        sha: obj.sha,
+        pr: obj.pr,
+        node: obj.node,
+        task: isString(obj.task) ? obj.task : null,
+        session: isString(obj.session) ? obj.session : null,
+      });
+    } else if (
+      isMergeWatchClosingEvent(obj.event) &&
+      isString(obj.ts) &&
+      isString(obj.repository) &&
+      isString(obj.sha)
+    ) {
+      mergeWatchCloses.push({
+        ts: obj.ts,
+        event: obj.event,
+        repository: obj.repository,
+        sha: obj.sha,
+        ...(isString(obj.decision) ? { decision: obj.decision } : {}),
+        ...(obj.reason === "running" || obj.reason === "count"
+          ? { reason: obj.reason }
+          : {}),
+      });
     }
   }
-  return { fired, fire429, firedSession };
+  return { fired, fire429, firedSession, mergeWatchOpens, mergeWatchCloses };
 }
