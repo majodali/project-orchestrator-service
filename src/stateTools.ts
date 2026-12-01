@@ -50,12 +50,8 @@ import {
   type OpenResult,
   type RemoveResult,
 } from "./model/loop.js";
-import {
-  closeDecision,
-  decisionsForTask,
-  standingDecisions,
-  updateNode,
-} from "./model/mutations.js";
+import { buildEnvelope } from "./model/claimEnvelope.js";
+import { closeDecision, updateNode } from "./model/mutations.js";
 import {
   NotFoundError,
   StateStore,
@@ -901,7 +897,16 @@ export function registerStateTools(
 
   /** What a session needs to start on a node: the node in full, its
    * step and role, its documents, its ancestors, the tasks that ran on
-   * it, and the decisions it reads first. */
+   * it, and the decisions it reads first.
+   *
+   * `outerFields` is whatever the caller wraps this brief in — for
+   * `task_next`, `ref`, `sha`, `fetchedAt`, `staleClosed` and
+   * `candidates`; for `task_open`, the write wrapper's `committed`,
+   * `branch`, `sha`, `parentSha`, `warnings`, `taskId` and `moved`
+   * (F6). It is never returned — the caller already carries those
+   * fields — but it counts toward the claim's envelope budget, since
+   * that budget bounds the whole answer less the claimed node's
+   * record, not just what this function returns. */
   async function brief(
     state: State,
     node: Node,
@@ -911,6 +916,7 @@ export function registerStateTools(
     sha: string,
     includePullRequests = false,
     precomputedVerification?: PullRequestDetailsAnswer,
+    outerFields: Record<string, unknown> = {},
   ): Promise<Record<string, unknown>> {
     const classes = classifyAll(state);
     const byId = new Map(state.nodes.map((n) => [n.id, n]));
@@ -923,12 +929,10 @@ export function registerStateTools(
     const verification =
       precomputedVerification ??
       (await verificationPullRequests(state, node, includePullRequests));
-    return {
-      node: {
-        ...node,
-        class: classes.get(node.id),
-        classLabel: NODE_CLASS_LABELS[classes.get(node.id)!],
-      },
+    // The claim's envelope (P2-N081 §2-3): everything below but `node`
+    // is leaned, then reduced in a stated order only as far as the
+    // answer budget still requires (never the node's own record).
+    const fixedFields = {
       step,
       steps,
       role,
@@ -951,19 +955,16 @@ export function registerStateTools(
           ? `https://github.com/${state.project}/blob/${sha}/${node.docs.spec}`
           : null,
       },
-      tasks: state.tasks
-        .filter((t) => t.node === node.id)
-        .map((t) => ({
-          id: t.id,
-          step: t.step,
-          status: t.status,
-          closed: t.closed,
-          pr: t.pr,
-          summary: t.summary,
-        })),
-      decisions: decisionsForTask(state, node.id),
-      standing: standingDecisions(state),
       ...(verification ? { pullRequests: verification } : {}),
+    };
+    return {
+      node: {
+        ...node,
+        class: classes.get(node.id),
+        classLabel: NODE_CLASS_LABELS[classes.get(node.id)!],
+      },
+      ...fixedFields,
+      ...buildEnvelope(state, node.id, fixedFields, undefined, outerFields),
     };
   }
 
@@ -975,8 +976,13 @@ export function registerStateTools(
         "Answers the first node in tree order that offers a step, for a role when " +
         "given (planner, implementer, reviewer): the node in full, its step, its " +
         "documents at the commit, its ancestors, the tasks that ran on it and the " +
-        "decisions to read first. Closes tasks open past the time limit as stale " +
-        "first, in one commit. The claim is `task_open`.",
+        "decisions to read first. Everything but the node's own record is the " +
+        "claim's envelope (P2-N081): the five highest task identifiers and a count " +
+        "of the rest, the ancestors' decisions leaned, and every standing decision " +
+        "by identifier, leaned — reduced further, never dropping a precedent, only " +
+        "as far as its 24 KB budget requires, with `shortened` then saying what was " +
+        "cut and how to read it in full. Closes tasks open past the time limit as " +
+        "stale first, in one commit. The claim is `task_open`.",
       inputSchema: {
         role: z.enum(["planner", "implementer", "reviewer"]).optional(),
         repository: z
@@ -1033,6 +1039,13 @@ export function registerStateTools(
             message: `no node offers a step${input.role ? ` for ${input.role}` : ""}${input.repository ? ` in ${input.repository}` : ""}; what remains waits on the owner, on a dependency or on an open task`,
           });
         }
+        const candidateList = found.slice(0, 10).map((c) => ({
+          id: c.node.id,
+          title: c.node.title,
+          step: c.step,
+          role: c.role,
+          rework: c.step === "execute" && c.node.stage === "verifying",
+        }));
         return ok({
           ref: read.ref,
           sha: read.sha,
@@ -1045,14 +1058,17 @@ export function registerStateTools(
             first.steps,
             first.role,
             read.sha,
+            false,
+            undefined,
+            {
+              ref: read.ref,
+              sha: read.sha,
+              fetchedAt: read.fetchedAt,
+              staleClosed,
+              candidates: candidateList,
+            },
           ),
-          candidates: found.slice(0, 10).map((c) => ({
-            id: c.node.id,
-            title: c.node.title,
-            step: c.step,
-            role: c.role,
-            rework: c.step === "execute" && c.node.stage === "verifying",
-          })),
+          candidates: candidateList,
         });
       }),
   );
@@ -1065,7 +1081,10 @@ export function registerStateTools(
         "Claims a node for a step, with the next task identifier, and commits: one " +
         "conditional commit, so two sessions cannot claim the same node. Refuses a " +
         "node that does not offer the step, naming why. An `execute` step moves the " +
-        "node to `executing`. Answers what task_next answers for the node. " +
+        "node to `executing`. Answers what task_next answers for the node: the " +
+        "node's own record whole, and the claim's envelope (P2-N081) — the tasks, " +
+        "the ancestors' decisions and the standing decisions, leaned and, under its " +
+        "24 KB budget, reduced no further than that budget requires. " +
         WARNINGS_NOTE,
       inputSchema: {
         nodeId,
@@ -1125,6 +1144,17 @@ export function registerStateTools(
               result.sha,
               input.step === "verify",
               verification,
+              {
+                committed: true,
+                branch: result.branch,
+                sha: result.sha,
+                parentSha: result.parentSha,
+                warnings: result.warnings.map(
+                  (f) => `${f.subject ?? "-"}: ${f.message}`,
+                ),
+                taskId: done.task.id,
+                moved: done.moved,
+              },
             )),
             ...(input.step === "verify"
               ? ((await previewForVerify(state, node, verification)) ?? {})
@@ -1538,6 +1568,8 @@ export function registerStateTools(
               chosen: null,
               decided: null,
               rationale: input.rationale ?? null,
+              answeredBy: null,
+              ownerWords: null,
               standing: false,
               source: input.source ?? null,
             };
@@ -1582,7 +1614,11 @@ export function registerStateTools(
           input,
           `${input.decisionId}: ${input.chosen}`,
           (state) => {
-            const applied = closeDecision(state, input, today(now));
+            const applied = closeDecision(
+              state,
+              { ...input, answeredBy: input.session ?? null },
+              today(now),
+            );
             node = applied.decision.node;
             return applied.event;
           },

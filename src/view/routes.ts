@@ -8,6 +8,11 @@
  *   GET  /view          the tree page over the state file
  *   GET  /view/node/<node ID>  a node page
  *   GET  /view/task/<task ID>  a task page
+ *   GET  /view/<owner>/<repo>/api/node/<node ID>  the node panel beside
+ *        the tree (node P5-N017), fetched and shown in place of the
+ *        node page when the tree's script runs; born under the path
+ *        scheme D225 settles for every new `/view` call, ahead of
+ *        P2-N057 moving the paths above under it too
  *   POST /view/decision/<decision ID>/close  the owner's answer to an
  *        open decision, committed through the store (milestone 4)
  *   POST /view/node/<node ID>/action  one lifecycle action on a node
@@ -31,8 +36,11 @@
  * here are writes too.
  *
  * Every other `/view` route requires a valid view cookie and refuses a
- * request without one by a `303` to the sign-in page. Only the sign-in
- * and the two write routes accept `POST`; nothing accepts any other
+ * request without one by a `303` to the sign-in page, except a
+ * background call under the `/api/` path scheme (node P5-N017; D225),
+ * which is refused with a bare `401` instead: the script fetching it
+ * cannot act on a redirect to an HTML page. Only the sign-in and the
+ * two write routes accept `POST`; nothing accepts any other
  * method (V17). A `POST` the browser marks as cross-site
  * (`Sec-Fetch-Site`), or whose `Origin` names another host, is refused
  * (403); the pages' `Referrer-Policy: no-referrer` makes browsers send
@@ -111,6 +119,11 @@ import {
   type ReviewInfo,
 } from "./landing.js";
 import { renderNodePage } from "./nodePage.js";
+import {
+  renderNodePanel,
+  renderNodePanelError,
+  renderNodePanelNotFound,
+} from "./nodePanel.js";
 import { nodePagePath, pullRequestUrl, taskPagePath } from "./parts.js";
 import { STATE_PATH, stateAtPage } from "./stateRead.js";
 import { renderTaskPage } from "./taskPage.js";
@@ -160,6 +173,15 @@ function acceptsPost(path: string): boolean {
 
 export function isViewPath(path: string): boolean {
   return path === "/view" || path.startsWith("/view/");
+}
+
+/** A background call under the path scheme (`/view/<owner>/<repo>/api/…`,
+ * D225): an expired cookie answers it `401` with no body, never the
+ * `303` a document request gets, because the script fetching it
+ * cannot act on a redirect to an HTML sign-in page. */
+const API_PATH = /^\/view\/[^/]+\/[^/]+\/api\//;
+function isApiPath(path: string): boolean {
+  return API_PATH.test(path);
 }
 
 function nowSeconds(now: () => Date): number {
@@ -495,6 +517,9 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     const viewToken = config.ok ? config.viewToken : "";
     const value = getCookie(c, VIEW_COOKIE_NAME);
     if (!config.ok || !verifyViewCookie(viewToken, value, nowSeconds(now))) {
+      if (isApiPath(c.req.path)) {
+        return c.body(null, 401);
+      }
       return c.redirect(SIGN_IN_PATH, 303);
     }
     return next();
@@ -687,6 +712,69 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     );
   });
 
+  // The node panel (X1): under the full `/<surface>/<owner>/<repo>/...`
+  // scheme (D225) a new call is born under, even though the routes
+  // above it are not yet — P2-N057 moves them. This deployment serves
+  // one project (P2-N054), so an owner/repo that is not it answers the
+  // same not-found fragment a missing node does.
+  app.get("/view/:owner/:repo/api/node/:id", async (c) => {
+    const id = c.req.param("id");
+    let source: CommitReader;
+    try {
+      source = reader();
+    } catch (err) {
+      return htmlResponse(
+        c,
+        renderNodePanelError(err instanceof Error ? err.message : String(err)),
+        500,
+      );
+    }
+    if (
+      source.owner !== c.req.param("owner") ||
+      source.repo !== c.req.param("repo")
+    ) {
+      return htmlResponse(
+        c,
+        renderNodePanelNotFound(
+          `${c.req.param("owner")}/${c.req.param("repo")} is not the project this deployment serves.`,
+        ),
+        404,
+      );
+    }
+    const requestedRef = c.req.query("ref") || undefined;
+    let page: PageFiles;
+    try {
+      page = await readPageFiles(
+        source,
+        cache,
+        requestedRef,
+        [STATE_PATH],
+        now,
+      );
+    } catch (err) {
+      return htmlResponse(
+        c,
+        renderNodePanelError(err instanceof Error ? err.message : String(err)),
+        502,
+      );
+    }
+    const commit = pageCommit(source, requestedRef, page);
+    const { state } = stateAtPage(page.files.get(STATE_PATH)!);
+    const node = state?.nodes.find((n) => n.id === id);
+    if (state === null || node === undefined) {
+      return htmlResponse(
+        c,
+        renderNodePanelNotFound(
+          state === null
+            ? `${STATE_PATH} at ${page.sha} does not validate; the plan tree lists the problems.`
+            : `No node ${id} in ${STATE_PATH} at ${page.sha}.`,
+        ),
+        404,
+      );
+    }
+    return htmlResponse(c, renderNodePanel(state, node, commit), 200);
+  });
+
   /** One string field of a posted form, trimmed; empty when absent. */
   function formField(form: Record<string, unknown>, name: string): string {
     const value = form[name];
@@ -812,6 +900,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
             ...(note ? { rationale: note } : {}),
             standing,
             session: VIEW_SESSION,
+            answeredBy: "view",
           },
           now().toISOString().slice(0, 10),
         );

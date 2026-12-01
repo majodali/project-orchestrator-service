@@ -179,6 +179,8 @@ describe("closing a decision", () => {
     expect(d.decided).toBe("2026-10-30");
     expect(d.rationale).toBe("git is the only state");
     expect(d.standing).toBe(false);
+    expect(d.answeredBy).toBe("view");
+    expect(d.ownerWords).toBeNull();
     const event = journalAtHead(repo).at(-1)!;
     expect(event.event).toBe("state-written");
     expect(event.node).toBe("P1-N003");

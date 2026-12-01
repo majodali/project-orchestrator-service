@@ -19,6 +19,14 @@ export function nodeHref(id: string, requestedRef: string | undefined): string {
   return viewLink(nodePagePath(id), requestedRef);
 }
 
+/** The node panel's call (P5-N017, X1), under the scheme D225
+ * settles for every new `/view` call: `/<surface>/<owner>/<repo>/<resource>/<id>`.
+ * The base, without an id, so the script can append one it already
+ * has encoded. */
+export function nodePanelBasePath(owner: string, repo: string): string {
+  return `/view/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/api/node/`;
+}
+
 /** The badge's short text; the full label is its title. */
 const BADGE_TEXT: Readonly<Record<NodeClass, string>> = {
   gated: "waiting on the owner",
@@ -41,4 +49,17 @@ export function classBadge(cls: NodeClass): string {
 export function pullRequestUrl(pr: string): string | null {
   const m = /^([\w.-]+)\/([\w.-]+)#(\d+)$/.exec(pr);
   return m ? `https://github.com/${m[1]}/${m[2]}/pull/${m[3]}` : null;
+}
+
+/** A `session_…` identifier found anywhere in a task's recorded
+ * session, bare or inside a URL with or without its scheme (the
+ * journal carries all three forms). */
+const CLAUDE_SESSION_ID = /session_[A-Za-z0-9]+/;
+
+/** The canonical link for a task's session when it names a Claude
+ * session (X7, docs/specs/p5-n003-view-target-form.md), or null when
+ * it is some other free text. */
+export function claudeSessionUrl(session: string): string | null {
+  const m = CLAUDE_SESSION_ID.exec(session);
+  return m ? `https://claude.ai/code/${m[0]}` : null;
 }

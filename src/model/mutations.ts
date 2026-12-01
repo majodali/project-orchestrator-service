@@ -202,6 +202,15 @@ export interface DecisionCloseInput {
   /** True when the answer is a precedent. */
   standing?: boolean;
   session?: string;
+  /** Who closed the decision, for the record: `"view"` for a close
+   * made in the view, or the closing session's string; null when
+   * neither is given. Recorded as `answeredBy` (P5-N008). */
+  answeredBy: string | null;
+  /** The owner's words, verbatim, only when the close rests on them
+   * (`ownerInstruction`, the same authority that lets a session close
+   * a decision without a task). Recorded as `ownerWords`, null
+   * otherwise (P5-N008). */
+  ownerInstruction?: string;
 }
 
 export interface DecisionCloseResult {
@@ -209,8 +218,10 @@ export interface DecisionCloseResult {
   decision: Decision;
 }
 
-/** Applies a `decision_close`: the answer, today's date, and the
- * rationale and standing flag when given. */
+/** Applies a `decision_close`: the answer, today's date, the
+ * rationale and standing flag when given, and who answered
+ * (`answeredBy`) with the owner's own words when the close rests on
+ * them (`ownerWords`, from `ownerInstruction`). */
 export function closeDecision(
   state: State,
   input: DecisionCloseInput,
@@ -224,6 +235,8 @@ export function closeDecision(
   d.decided = today;
   if (input.rationale !== undefined) d.rationale = input.rationale;
   if (input.standing !== undefined) d.standing = input.standing;
+  d.answeredBy = input.answeredBy;
+  d.ownerWords = input.ownerInstruction ?? null;
   return {
     decision: d,
     event: {

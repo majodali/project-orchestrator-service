@@ -86,7 +86,13 @@ async function call(
  * many filler nodes are added, so a test over two sizes shows what
  * does, and does not, grow with the plan.
  */
-function syntheticState(totalNodes: number): State {
+function syntheticState(
+  totalNodes: number,
+  counts: { standing?: number; ancestorDecisions?: number } = {},
+): State {
+  const standingCount = counts.standing ?? STANDING_COUNT;
+  const ancestorDecisionCount =
+    counts.ancestorDecisions ?? ANCESTOR_DECISION_COUNT;
   const root = node({
     id: ROOT,
     title: "The root of the synthetic plan",
@@ -99,7 +105,7 @@ function syntheticState(totalNodes: number): State {
     parent: ROOT,
   });
   const decisions = [
-    ...Array.from({ length: ANCESTOR_DECISION_COUNT }, (_, i) =>
+    ...Array.from({ length: ancestorDecisionCount }, (_, i) =>
       decision({
         id: `D${100 + i}`,
         node: ROOT,
@@ -109,7 +115,7 @@ function syntheticState(totalNodes: number): State {
         decided: "2026-10-01",
       }),
     ),
-    ...Array.from({ length: STANDING_COUNT }, (_, i) =>
+    ...Array.from({ length: standingCount }, (_, i) =>
       decision({
         id: `RU-${900 + i}`,
         node: null,
@@ -245,5 +251,82 @@ describe("the answer budgets (P2-N081 §5)", () => {
     expect(large.claim).toBeLessThanOrEqual(ANSWER_BUDGETS.claimEnvelope.bytes);
     // The node index, and only the node index, grows with plan size.
     expect(large.bareIndex).toBeGreaterThan(small.bareIndex);
+  });
+});
+
+/**
+ * The claim's envelope (P2-N081 §2-3, C2): everything `task_next` and
+ * `task_open` answer besides the claimed node's own record. The
+ * reduction itself is tested directly in test/claimEnvelope.test.ts,
+ * at byte thresholds this harness cannot pin exactly; here, the full
+ * tool answers are exercised end to end.
+ */
+describe("the claim's envelope (P2-N081 §2-3, C2)", () => {
+  beforeEach(() => viewEnv());
+  afterEach(() => {
+    process.env = { ...ORIGINAL_ENV };
+  });
+
+  it("answers the claimed node's own record whole, note included, even for a node with a note over 15,000 characters (criterion 8)", async () => {
+    const longNote = "x".repeat(15_500);
+    const state = syntheticState(200, { standing: 100 });
+    const claimed = state.nodes.find((n) => n.id === CLAIMED)!;
+    claimed.note = longNote;
+    const app = appOver(repoWith(state));
+    const claim = await call(app, "task_next", { role: "implementer" });
+    const next = claim.next as { node: { note: string } };
+    expect(next.node.note).toBe(longNote);
+    expect(next.node.note).toHaveLength(15_500);
+  });
+
+  it("keeps every claim's envelope under 24 KB and no standing precedent missing by identifier, over 200 nodes and 100 standing precedents (criterion 12)", async () => {
+    const state = syntheticState(200, { standing: 100 });
+    const standingIds = state.decisions
+      .filter((d) => d.standing)
+      .map((d) => d.id);
+    const app = appOver(repoWith(state));
+    const claim = await call(app, "task_next", { role: "implementer" });
+    const next = claim.next as Record<string, unknown>;
+    const envelope = Object.fromEntries(
+      Object.entries(next).filter(([key]) => key !== "node"),
+    );
+    const envelopeBytes = answerBytes(envelope);
+    console.log(
+      `the claim's envelope over 200 nodes and 100 standing precedents: ${envelopeBytes} bytes (budget ${ANSWER_BUDGETS.claimEnvelope.bytes})`,
+    );
+    expect(envelopeBytes).toBeLessThanOrEqual(
+      ANSWER_BUDGETS.claimEnvelope.bytes,
+    );
+    const standing = (next as { standing: Array<{ id: string }> }).standing;
+    expect(standing.map((s) => s.id).sort()).toEqual([...standingIds].sort());
+  });
+
+  it("describes, for task_next and task_open, what the claim carries and leaves out (criterion 16)", async () => {
+    const app = appOver(repoWith(sampleState()));
+    const res = await app.request("/mcp", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        Authorization: `Bearer ${FAKE_MCP_TOKEN}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/list",
+        params: {},
+      }),
+    });
+    const body = (await res.json()) as {
+      result: { tools: Array<{ name: string; description: string }> };
+    };
+    const byName = new Map(
+      body.result.tools.map((t) => [t.name, t.description]),
+    );
+    for (const name of ["task_next", "task_open"]) {
+      const description = byName.get(name)!;
+      expect(description).toContain("P2-N081");
+      expect(description).toContain("24 KB");
+    }
   });
 });

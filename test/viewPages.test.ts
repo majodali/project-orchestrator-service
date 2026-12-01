@@ -368,6 +368,17 @@ describe("the node page", () => {
     expect(all(html, "data-decision")[0]).toContain("standing");
   });
 
+  it("links a task's session when it names a Claude session, and shows it plainly otherwise (X7)", async () => {
+    const { html } = await get(appOver(sampleRepo()), "/view/node/P1-N002");
+    expect(html).toContain(
+      'href="https://claude.ai/code/session_01BoUauR49MCSqFvb32nEK2Q"',
+    );
+    expect(html).toContain("session_01BoUauR49MCSqFvb32nEK2Q");
+    // T003 has no session recorded: the cell is empty, no stray link.
+    const sessionCells = all(html, "data-session");
+    expect(sessionCells).toEqual(["session_01BoUauR49MCSqFvb32nEK2Q", ""]);
+  });
+
   it("answers 404 for a node the state file lacks, naming the SHA", async () => {
     const { res, html } = await get(
       appOver(sampleRepo()),
@@ -470,6 +481,64 @@ describe("the node page", () => {
       "The contract is under discussion.\n\nSee docs/rulings.md.",
     );
   });
+
+  it("shows who answered a closed decision and the owner's words when a session gave them, and nothing for a decision closed before the fields existed (P5-N008)", async () => {
+    const state = sampleState();
+    state.decisions.push(
+      decision({
+        id: "D900",
+        node: "P1-N002",
+        question: "Answered in the view?",
+        chosen: "yes",
+        decided: "2026-11-01",
+        answeredBy: "view",
+      }),
+      decision({
+        id: "D901",
+        node: "P1-N002",
+        question: "Answered by a session on the owner's words?",
+        chosen: "the wider reading",
+        decided: "2026-11-01",
+        answeredBy: "session_attached",
+        ownerWords: "go with the wider reading",
+      }),
+    );
+    // A decision closed before answeredBy and ownerWords existed: the
+    // keys are absent, not null, as on the real file today.
+    const legacy = decision({
+      id: "D902",
+      node: "P1-N002",
+      question: "Closed before the fields existed?",
+      chosen: "yes",
+      decided: "2026-01-01",
+    });
+    delete (legacy as { answeredBy?: string | null }).answeredBy;
+    delete (legacy as { ownerWords?: string | null }).ownerWords;
+    state.decisions.push(legacy);
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { res, html } = await get(appOver(repo), "/view/node/P1-N002");
+    expect(res.status).toBe(200);
+
+    const viewRow = all(html, "data-decision").find((t) =>
+      t.includes("Answered in the view?"),
+    )!;
+    expect(viewRow).toContain("answered by view");
+    expect(viewRow).not.toContain("the owner:");
+
+    const sessionRow = all(html, "data-decision").find((t) =>
+      t.includes("owner's words"),
+    )!;
+    expect(sessionRow).toContain("answered by session_attached");
+    expect(sessionRow).toContain("go with the wider reading");
+
+    const legacyRow = all(html, "data-decision").find((t) =>
+      t.includes("Closed before the fields existed?"),
+    )!;
+    expect(legacyRow).not.toContain("answered by");
+    expect(legacyRow).not.toContain("the owner:");
+  });
 });
 
 describe("the task page", () => {
@@ -491,6 +560,47 @@ describe("the task page", () => {
   it("answers 404 for a task the state file lacks", async () => {
     const { res } = await get(appOver(sampleRepo()), "/view/task/T999");
     expect(res.status).toBe(404);
+  });
+
+  it("links the session field when it names a Claude session (X7)", async () => {
+    const { html } = await get(appOver(sampleRepo()), "/view/task/T001");
+    expect(fieldText(html, "session")).toBe("session_01BoUauR49MCSqFvb32nEK2Q");
+    expect(html).toContain(
+      'href="https://claude.ai/code/session_01BoUauR49MCSqFvb32nEK2Q"',
+    );
+  });
+
+  it("shows a task's session as plain text when it does not name a Claude session, and 'none' when absent", async () => {
+    const state = sampleState();
+    state.tasks.find((t) => t.id === "T001")!.session = "a design session";
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), "/view/task/T001");
+    expect(fieldText(html, "session")).toBe("a design session");
+    expect(html).not.toContain('href="https://claude.ai/code/');
+    expect(
+      fieldText((await get(appOver(repo), "/view/task/T003")).html, "session"),
+    ).toBe("none");
+  });
+
+  it("links a session recorded as a full URL, with or without its scheme, by its session_… identifier", async () => {
+    const state = sampleState();
+    state.tasks.find((t) => t.id === "T001")!.session =
+      "https://claude.ai/code/session_015Vm2MrGZk2bHMHKEmVeUDv";
+    state.tasks.find((t) => t.id === "T003")!.session =
+      "claude.ai/code/session_015Vm2MsAfpu5VxbcgE5Xpdq";
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const t001 = await get(appOver(repo), "/view/task/T001");
+    expect(t001.html).toContain(
+      'href="https://claude.ai/code/session_015Vm2MrGZk2bHMHKEmVeUDv"',
+    );
+    const t003 = await get(appOver(repo), "/view/task/T003");
+    expect(t003.html).toContain(
+      'href="https://claude.ai/code/session_015Vm2MsAfpu5VxbcgE5Xpdq"',
+    );
   });
 
   it("shows a task's summary with its line breaks and backtick code style, on its own page and on its node's page (P2-N077)", async () => {

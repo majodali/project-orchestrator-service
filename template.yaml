@@ -548,6 +548,18 @@ Resources:
       RouteKey: "GET /view/task/{taskId}"
       Target: !Sub "integrations/${McpIntegration}"
 
+  # node P5-N017 — the node panel beside the tree (X1), fetched by the
+  # tree page's script in place of a navigation to ViewNodeRoute. Born
+  # under the full `/<surface>/<owner>/<repo>/<resource>/<id>` scheme
+  # D225 settles for every new `/view` call, ahead of P2-N057 moving
+  # the routes above under it too. Same integration, same reasoning.
+  ViewNodePanelRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "GET /view/{owner}/{repo}/api/node/{id}"
+      Target: !Sub "integrations/${McpIntegration}"
+
   # node P2-N069 — the view's own script and the version poll it
   # reads (src/view/appScript.ts via src/view/routes.ts), unrouted
   # until now: reachable at the preprod Function URL (which serves

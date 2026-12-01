@@ -643,6 +643,7 @@ export function openTask(
     status: "open",
     role: input.role ?? STEP_ROLES[input.step],
     model: input.model ?? null,
+    session: input.session ?? null,
     tokens: { in: null, out: null },
     opened: timestamp,
     closed: null,

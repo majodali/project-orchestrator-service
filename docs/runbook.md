@@ -1695,7 +1695,7 @@ anywhere in the file — no job in it can assume the deploy role
 (criterion G1). The deploy credentials and the merge-triggered deploy
 workflow live in a separate file (child D), by design.
 
-Make each of these four checks required in this repository's branch
+Make each of these five checks required in this repository's branch
 protection rule for `main` (**Settings → Branches → Branch protection
 rules → main → Require status checks to pass before merging**), so
 O10 is a selection from this exact list rather than a guess:
@@ -1704,12 +1704,17 @@ O10 is a selection from this exact list rather than a guess:
 - `Lint`
 - `Test`
 - `SAM validate --lint`
+- `Format`
 
 These are the workflow's job `name:` values verbatim
 (`.github/workflows/checks.yml`), which is what GitHub's branch
 protection check-name picker shows once the workflow has run at least
 once against this repository — GitHub does not offer a check name to
 require until it has produced one real run.
+
+`Format` is new (P2-N115): the owner adds it to the required list
+above once a workflow run that carries it has completed against this
+repository. The node does not wait for that action.
 
 **Not yet proven:** the workflow has not yet run on GitHub (it exists
 only on a not-yet-opened pull request as of this writing), so the

@@ -35,9 +35,32 @@
  * match with `history.replaceState`, which never throws where it is
  * unsupported.
  *
- * Without this script every page still works exactly as it did
- * before node P2-N037: a form is a plain HTML form, posted and
- * followed by the browser itself.
+ * On a page that carries the node panel's container
+ * (`[data-node-panel]`, today only `/view`; node P5-N017, X1): a
+ * click of a node's title, or of a dependency link inside the panel
+ * itself (`[data-select]`), is taken over the same way and fetches
+ * that node's panel from `data-panel-base` plus the id, shown beside
+ * the tree in place of a navigation to the node page. A modified
+ * click (a modifier key, a non-primary button) is left alone, so
+ * opening a node in a new tab still works. `[data-panel-close]`
+ * clears the panel. A poll's `replacePage` keeps the open panel
+ * across the swap by re-fetching it once the new body is in.
+ *
+ * Selecting a node also highlights its dependencies in the tree
+ * (node P5-N023, X6): every `li[data-node]` carries `data-after`, the
+ * ids of what it waits for among the shown nodes (treePage.ts). The
+ * script reads every row's `data-after` to build the edges, then
+ * marks what the selected node requires (`dep-requires`, direct;
+ * `dep-requires-indirect`, transitive) and what requires it
+ * (`dep-required-by`, direct; `dep-required-by-indirect`,
+ * transitive) by the shortest path from it either way. Closing the
+ * panel clears the marks.
+ *
+ * Without this script a node's title is a plain `<a>` and navigates
+ * to the node page; the panel itself is never fetched, so it and its
+ * dependency links do not appear, and nothing is highlighted. Every
+ * action form is a plain HTML form, posted and followed by the
+ * browser itself.
  */
 
 // Chosen together with `routes.ts`'s `VERSION_CACHE_MS` so a commit
@@ -121,6 +144,176 @@ export const VIEW_APP_SCRIPT = `(function () {
     main.insertBefore(p, main.firstChild);
   }
 
+  /** The panel's own container, or null on a page that carries none
+   * (P5-N017, X1). */
+  function panelContainer() {
+    return document.querySelector("[data-node-panel]");
+  }
+
+  function markSelected(id) {
+    var rows = document.querySelectorAll("li[data-node].selected");
+    for (var i = 0; i < rows.length; i++) rows[i].classList.remove("selected");
+    if (!id) return;
+    var all = document.querySelectorAll("li[data-node]");
+    for (var j = 0; j < all.length; j++) {
+      if (all[j].getAttribute("data-node") === id) {
+        all[j].classList.add("selected");
+        break;
+      }
+    }
+  }
+
+  /** The ids each shown row waits for, among the shown nodes
+   * (treePage.ts's \`data-after\`), and the row element for each id. */
+  function readRows() {
+    var rows = {};
+    var after = {};
+    var all = document.querySelectorAll("li[data-node]");
+    for (var i = 0; i < all.length; i++) {
+      var id = all[i].getAttribute("data-node");
+      rows[id] = all[i];
+      var raw = all[i].getAttribute("data-after") || "";
+      after[id] = raw === "" ? [] : raw.split(" ");
+    }
+    return { rows: rows, after: after };
+  }
+
+  /** The ids reachable from \`id\` by following \`edges\` (a map from an
+   * id to the ids it points at), one step away or further, by the
+   * shortest path. */
+  function reachable(edges, id) {
+    var direct = {};
+    var indirect = {};
+    var seen = {};
+    seen[id] = true;
+    var frontier = edges[id] || [];
+    var queue = [];
+    for (var i = 0; i < frontier.length; i++) {
+      if (seen[frontier[i]]) continue;
+      direct[frontier[i]] = true;
+      seen[frontier[i]] = true;
+      queue.push(frontier[i]);
+    }
+    while (queue.length > 0) {
+      var next = queue.shift();
+      var onward = edges[next] || [];
+      for (var j = 0; j < onward.length; j++) {
+        var target = onward[j];
+        if (seen[target]) continue;
+        seen[target] = true;
+        indirect[target] = true;
+        queue.push(target);
+      }
+    }
+    return { direct: direct, indirect: indirect };
+  }
+
+  /** \`edges\`, with every arrow reversed. */
+  function reversed(edges) {
+    var out = {};
+    for (var id in edges) {
+      if (Object.prototype.hasOwnProperty.call(edges, id)) out[id] = [];
+    }
+    for (var src in edges) {
+      if (!Object.prototype.hasOwnProperty.call(edges, src)) continue;
+      var targets = edges[src];
+      for (var k = 0; k < targets.length; k++) {
+        out[targets[k]].push(src);
+      }
+    }
+    return out;
+  }
+
+  var DEP_CLASSES = [
+    "dep-requires",
+    "dep-requires-indirect",
+    "dep-required-by",
+    "dep-required-by-indirect",
+  ];
+
+  function clearDependencyHighlight() {
+    for (var i = 0; i < DEP_CLASSES.length; i++) {
+      var marked = document.querySelectorAll("li.".concat(DEP_CLASSES[i]));
+      for (var j = 0; j < marked.length; j++) {
+        marked[j].classList.remove(DEP_CLASSES[i]);
+      }
+    }
+  }
+
+  function markIds(rows, ids, className) {
+    for (var id in ids) {
+      if (!Object.prototype.hasOwnProperty.call(ids, id)) continue;
+      if (rows[id]) rows[id].classList.add(className);
+    }
+  }
+
+  /** What \`id\` requires and what requires it, each direct and
+   * transitive, highlighted in two colours (P5-N023, X6). */
+  function highlightDependencies(id) {
+    clearDependencyHighlight();
+    var read = readRows();
+    var requires = reachable(read.after, id);
+    var requiredBy = reachable(reversed(read.after), id);
+    markIds(read.rows, requires.direct, "dep-requires");
+    markIds(read.rows, requires.indirect, "dep-requires-indirect");
+    markIds(read.rows, requiredBy.direct, "dep-required-by");
+    markIds(read.rows, requiredBy.indirect, "dep-required-by-indirect");
+  }
+
+  function selectNode(id) {
+    var panel = panelContainer();
+    var base = panel && panel.getAttribute("data-panel-base");
+    if (!panel || !base) return;
+    panel.removeAttribute("hidden");
+    panel.setAttribute("data-selected", id);
+    markSelected(id);
+    highlightDependencies(id);
+    fetch(base + encodeURIComponent(id), { credentials: "same-origin" })
+      .then(function (res) {
+        return res.text();
+      })
+      .then(function (html) {
+        // A later selection may have landed first; show only the
+        // panel this fetch was for.
+        if (panel.getAttribute("data-selected") === id) {
+          panel.innerHTML = html;
+        }
+      })
+      .catch(function () {
+        if (panel.getAttribute("data-selected") === id) {
+          panel.innerHTML =
+            '<div class="panel" data-node-panel-content data-node-panel-error><p class="error" data-error>The panel could not be fetched. Try again.</p></div>';
+        }
+      });
+  }
+
+  function closePanel() {
+    var panel = panelContainer();
+    if (!panel) return;
+    panel.setAttribute("hidden", "");
+    panel.removeAttribute("data-selected");
+    panel.innerHTML = "";
+    markSelected(null);
+    clearDependencyHighlight();
+  }
+
+  document.addEventListener("click", function (ev) {
+    var target = ev.target;
+    if (!target || typeof target.closest !== "function") return;
+    if (target.closest("[data-panel-close]")) {
+      ev.preventDefault();
+      closePanel();
+      return;
+    }
+    var selector = target.closest("[data-select]");
+    if (!selector || !panelContainer()) return;
+    if (ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) {
+      return; // a modified click opens the full page instead
+    }
+    ev.preventDefault();
+    selectNode(selector.getAttribute("data-select"));
+  });
+
   function replacePage(force) {
     if (!force && hasTypedText()) {
       showChangedBanner();
@@ -129,6 +322,8 @@ export const VIEW_APP_SCRIPT = `(function () {
     var scrollX = window.scrollX;
     var scrollY = window.scrollY;
     var folds = detailsState();
+    var panel = panelContainer();
+    var selected = panel ? panel.getAttribute("data-selected") : null;
     fetch(location.pathname + location.search, {
       credentials: "same-origin",
     })
@@ -142,6 +337,7 @@ export const VIEW_APP_SCRIPT = `(function () {
         document.body.innerHTML = doc.body.innerHTML;
         restoreDetailsState(folds);
         window.scrollTo(scrollX, scrollY);
+        if (selected) selectNode(selected);
       })
       .catch(function () {
         // Left as it was; the next poll tries again.
