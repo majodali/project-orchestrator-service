@@ -141,6 +141,12 @@ export const taskSchema = z.object({
   status: z.enum(TASK_STATUSES),
   role: z.string().min(1).nullable(),
   model: z.string().min(1).nullable(),
+  /** The session that ran the task, its own name or identifier, as
+   * given to `task_open` (whoever claimed it): never changed at
+   * close. Null for a task opened before this field, and for one
+   * written by the importer. The panel and the task page link it
+   * when it names a Claude session (X7, docs/specs/p5-n003-view-target-form.md). */
+  session: z.string().min(1).nullable().default(null),
   tokens: z.object({
     in: z.number().int().nonnegative().nullable(),
     out: z.number().int().nonnegative().nullable(),
