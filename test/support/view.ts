@@ -29,6 +29,8 @@ import type {
   PullRequestDetailsAnswer,
   UnreadablePullRequest,
 } from "../../src/planRegister/pullRequestDetails.js";
+import { PreviewDispatchError } from "../../src/planRegister/previewDispatch.js";
+import type { PreviewDispatch } from "../../src/planRegister/previewDispatch.js";
 import { signViewCookie } from "../../src/view/viewAuth.js";
 import { VIEW_COOKIE_NAME } from "../../src/view/viewAuth.js";
 
@@ -238,6 +240,38 @@ export class FakePullRequestDetails implements PullRequestDetails {
       });
     }
     return { readable, unreadable };
+  }
+}
+
+/**
+ * A fake preview dispatcher (P2-N074): records every call; `failNext`
+ * makes the next one throw, as a real dispatch failure would.
+ */
+export class FakePreviewDispatch implements PreviewDispatch {
+  readonly calls: Array<{
+    owner: string;
+    repo: string;
+    workflowFile: string;
+    pullRequestNumber: number;
+  }> = [];
+  private nextFailure: string | undefined;
+
+  failNext(reason: string): void {
+    this.nextFailure = reason;
+  }
+
+  async dispatch(input: {
+    owner: string;
+    repo: string;
+    workflowFile: string;
+    pullRequestNumber: number;
+  }): Promise<void> {
+    this.calls.push(input);
+    if (this.nextFailure !== undefined) {
+      const reason = this.nextFailure;
+      this.nextFailure = undefined;
+      throw new PreviewDispatchError(reason, 403, "fake failure");
+    }
   }
 }
 

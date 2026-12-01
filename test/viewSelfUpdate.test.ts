@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../src/httpApp.js";
-import { VIEW_APP_SCRIPT } from "../src/view/appScript.js";
+import { POLL_MS, VIEW_APP_SCRIPT } from "../src/view/appScript.js";
+import { VERSION_CACHE_MS } from "../src/view/routes.js";
 import { sampleState, stateJson } from "./support/states.js";
 import {
   FakeRepository,
@@ -65,7 +66,7 @@ describe("GET /view/version", () => {
     expect(anonymous.headers.get("Location")).toBe("/view/sign-in");
   });
 
-  it("answers from a 10-second memory, so two calls make one read of the repository", async () => {
+  it("answers from a 2-second memory, so two calls make one read of the repository", async () => {
     const repo = sampleRepo();
     let clock = NOW;
     const app = createApp({
@@ -77,15 +78,15 @@ describe("GET /view/version", () => {
     await app.request("/view/version", cookie);
     expect(repo.resolveCalls).toHaveLength(1);
 
-    // Still within the 10-second memory: one read so far.
-    clock = new Date(NOW.getTime() + 9_000);
+    // Still within the 2-second memory: one read so far.
+    clock = new Date(NOW.getTime() + 1_900);
     const stillCached = await app.request("/view/version", cookie);
     expect(await stillCached.json()).toEqual({ sha: SHA_A });
     expect(repo.resolveCalls).toHaveLength(1);
 
-    // Past 10 seconds, and the head moved: a fresh read answers it.
+    // Past 2 seconds, and the head moved: a fresh read answers it.
     repo.heads.set("main", SHA_B);
-    clock = new Date(NOW.getTime() + 11_000);
+    clock = new Date(NOW.getTime() + 2_100);
     const fresh = await app.request("/view/version", cookie);
     expect(await fresh.json()).toEqual({ sha: SHA_B });
     expect(repo.resolveCalls).toHaveLength(2);
@@ -99,6 +100,14 @@ describe("GET /view/version", () => {
       headers: { Cookie: validCookie() },
     });
     expect(res.status).toBe(502);
+  });
+});
+
+describe("the two intervals that bound a commit's time to show (P5-N002, criterion 1)", () => {
+  it("sum to about five seconds: a poll just missed, plus one full cache window", () => {
+    expect(POLL_MS).toBe(3_000);
+    expect(VERSION_CACHE_MS).toBe(2_000);
+    expect(POLL_MS + VERSION_CACHE_MS).toBeLessThanOrEqual(5_000);
   });
 });
 

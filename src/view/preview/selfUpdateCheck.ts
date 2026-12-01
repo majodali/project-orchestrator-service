@@ -12,9 +12,10 @@
  * mid-check without touching GitHub. It checks, in one browser
  * session:
  *
- *   1. the open tree page shows a new commit within 30 seconds, with
- *      no reload, the scroll position and the manually-toggled
- *      `<details>` kept (criterion 3);
+ *   1. the open tree page shows a new commit within about five
+ *      seconds (P5-N002, criterion 1), with no reload, the scroll
+ *      position and the manually-toggled `<details>` kept
+ *      (criterion 3);
  *   2. typed, unsent text in a form is kept, with "The plan changed"
  *      shown instead of a silent replace, until "Update" is clicked
  *      (criterion 4);
@@ -353,10 +354,10 @@ async function main(): Promise<void> {
           document.querySelector("[data-sha]")?.textContent?.trim() ===
           expected,
         rev2,
-        { timeout: 30_000 },
+        { timeout: 8_000 },
       );
       check(
-        "the open tree page shows the new commit within 30 seconds, with no reload",
+        "the open tree page shows the new commit within about five seconds, with no reload",
         true,
       );
 
@@ -395,7 +396,7 @@ async function main(): Promise<void> {
       await page.fill('input[name="note"]', "typed but not sent");
 
       const rev3 = commit(repo, 3);
-      await page.waitForTimeout(21_000); // past one poll tick
+      await page.waitForTimeout(6_000); // past one poll tick and the cache
       const bannerVisible = await page.isVisible("[data-plan-changed]");
       check(
         '"The plan changed" shows instead of a silent replace',

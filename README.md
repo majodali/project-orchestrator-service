@@ -99,6 +99,11 @@ repository, the state file (the rebuild plan there,
   branch): every node with its class, the open decisions and tasks,
   and the commit SHA; or one node in full with its tasks and
   decisions.
+- `open_decisions` — every open decision, or one node's own with
+  `node`, each with the node's title, the question, options and
+  default, and the task and session that raised it (read from
+  `orchestration/journal.jsonl`, since the decision record itself
+  carries neither), without reading the whole state file.
 - `node_update`, `node_add`, `node_remove`, `task_open`, `task_close`,
   `decision_open`, `decision_close` — the writes. Each applies one change to the state
   read at the branch head, checks the result against the model's
@@ -218,12 +223,20 @@ repository, the state file (the rebuild plan there,
 | `GET /view`                               | the view cookie             | the plan of the coordinating repository at one commit, from `orchestration/state.json`: every node in its tree with its class and outcome, what waits on the owner marked in context and unfolded, and the problems `check` reports; `?ref=` picks a branch, tag or SHA; `?open=` picks what is unfolded                        |
 | `GET /view/node/<node ID>`                | the view cookie             | a node page: class and stage, outcome, position in the tree, what it waits on and what waits on it, documents at the SHA, decisions and tasks; `404` for an ID the state file lacks                                                                                                                                             |
 | `GET /view/task/<task ID>`                | the view cookie             | a task page: the task's fields and notes from the state file; `404` for an ID it lacks                                                                                                                                                                                                                                          |
+| `GET /view/app.js`                        | the view cookie             | the view's one first-party script, served with a script content type                                                                                                                                                                                                                                                            |
+| `GET /view/version`                       | the view cookie             | the default branch's SHA, for the script to poll; answered from a short memory so several open tabs cost one read of GitHub                                                                                                                                                                                                     |
 | `POST /view/decision/<decision ID>/close` | the view cookie             | the owner's answer to an open decision, from the form under it: one commit through the store, then `303` back to the page naming the commit; `400`, `404`, `409`, `422` or `502` with nothing committed when the answer is empty, the decision unknown or closed, the branch moved twice, the invariants refuse, or GitHub does |
 | `POST /view/node/<node ID>/action`        | the view cookie             | one lifecycle action on a node, `approve-start`, `lift-hold` or `accept-review`, each a `node_update`: one commit, then `303` back to the node page naming the commit; the same refusals as above                                                                                                                               |
 
-The `/view` routes are the web view: server-rendered HTML with no
-script, for a desktop browser (the rebuild plan, decision 9). Since
-the rebuild's milestone 2 every page reads one file,
+The `/view` routes are the web view: server-rendered HTML, for a
+desktop browser (the rebuild plan, decision 9). Since node P2-N037
+(D085) every page also loads one first-party script, `/view/app.js`,
+which polls for a newer commit and replaces the body with it, and, on
+every page, takes over a form's submit to show at once that the
+owner's click was taken and the page is waiting (node P5-N002); a
+page still works exactly the same without it, since every form is
+plain HTML with a real `action` and `method`. Since the rebuild's
+milestone 2 every page reads one file,
 `orchestration/state.json`, at one commit, through the GitHub App, and
 renders the planning/execution model it holds (`src/model/`); the
 Markdown registers are no longer read. Each page resolves its ref to
@@ -246,7 +259,12 @@ each on its page: approve a start that waits on the owner, lift a
 hold, accept a review (the node is done with today's date). Each
 goes through the same store as the tools, as the journal's session
 "the owner, in the view", and the browser returns to the page, which
-names the commit and says whether it already reads it. Nothing is
+names the commit and says whether it already reads it. With the
+view's script loaded, the click disables every action form on the
+page at once and says in words that it is waiting, refuses a second
+click or submit while the first is still in flight, and, on a refusal
+or no answer in time, says so and keeps what the owner typed
+(P5-N002). Nothing is
 held outside git.
 
 The tree page is the plan hierarchy, the primary view (owner,

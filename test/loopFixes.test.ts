@@ -860,7 +860,7 @@ describe("GithubAppPullRequests", () => {
 });
 
 describe("what a session is told", () => {
-  it("sends the loop's protocol as the server's instructions, and lists eleven tools", async () => {
+  it("sends the loop's protocol as the server's instructions, and lists twelve tools", async () => {
     const app = appOver(repoWith(plan()));
     const init = await rpc(app, "initialize", {
       protocolVersion: "2025-03-26",
@@ -879,7 +879,7 @@ describe("what a session is told", () => {
       expect(SERVER_INSTRUCTIONS).toContain(word);
     }
     const tools = await rpc(app, "tools/list", {});
-    expect((tools.result.tools as unknown[]).length).toBe(11);
+    expect((tools.result.tools as unknown[]).length).toBe(12);
   });
 });
 

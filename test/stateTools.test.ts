@@ -4,7 +4,7 @@ import { createApp } from "../src/httpApp.js";
 import { StateStore, WriteRefusedError } from "../src/model/store.js";
 import type { State } from "../src/model/schema.js";
 import { GitConflictError } from "../src/planRegister/gitWriter.js";
-import { sampleState, stateJson } from "./support/states.js";
+import { decision, sampleState, stateJson } from "./support/states.js";
 import {
   FAKE_MCP_TOKEN,
   FakePullRequests,
@@ -136,6 +136,157 @@ describe("plan_read", () => {
     const missing = await call(app, "plan_read", { node: "P9-N999" });
     expect(missing.isError).toBe(true);
     expect(missing.content[0]!.text).toContain("no node P9-N999");
+  });
+
+  it("answers the node index bare, and the ten fields with detail: true (P2-N103)", async () => {
+    const app = appOver(repoWith(sampleState()));
+    const bare = await call(app, "plan_read");
+    const bareNode = (
+      bare.structuredContent!.nodes as Array<Record<string, unknown>>
+    ).find((n) => n.id === "P1-N003")!;
+    expect(Object.keys(bareNode).sort()).toEqual([
+      "class",
+      "id",
+      "stage",
+      "title",
+    ]);
+
+    const detailed = await call(app, "plan_read", { detail: true });
+    const detailedNode = (
+      detailed.structuredContent!.nodes as Array<Record<string, unknown>>
+    ).find((n) => n.id === "P1-N003")!;
+    expect(Object.keys(detailedNode).sort()).toEqual(
+      [
+        "after",
+        "class",
+        "done",
+        "hold",
+        "id",
+        "outcome",
+        "parent",
+        "stage",
+        "start",
+        "title",
+      ].sort(),
+    );
+    expect(detailedNode).toMatchObject({
+      outcome: "The part the owner reviews exists and works.",
+      parent: "P1-N001",
+      hold: { kind: "gated", reason: "owner review of the plan" },
+    });
+  });
+});
+
+describe("open_decisions", () => {
+  it("answers nothing over a state with no open decision", async () => {
+    const state = sampleState();
+    state.decisions = state.decisions.filter((d) => d.chosen !== null);
+    const repo = repoWith(state);
+    const app = appOver(repo);
+    const result = await call(app, "open_decisions");
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent!.decisions).toEqual([]);
+  });
+
+  it("answers every open decision across nodes, including one on a held node, with the node's title", async () => {
+    const repo = repoWith(sampleState());
+    const app = appOver(repo);
+    const result = await call(app, "open_decisions");
+    expect(result.isError).toBeUndefined();
+    const content = result.structuredContent!;
+    expect(content.sha).toBe(SHA_A);
+    const decisions = content.decisions as Array<{
+      id: string;
+      node: string | null;
+      nodeTitle: string | null;
+      question: string;
+      options: string[];
+      default: string | null;
+      rationale: string | null;
+      task: string | null;
+      session: string | null;
+    }>;
+    expect(decisions.map((d) => d.id).sort()).toEqual(["D001", "D002"]);
+    const onHeldNode = decisions.find((d) => d.id === "D001")!;
+    expect(onHeldNode).toMatchObject({
+      node: "P1-N003",
+      nodeTitle: "The part the owner reviews",
+      question: "Which store holds the answers?",
+      default: "git",
+    });
+    const projectDecision = decisions.find((d) => d.id === "D002")!;
+    expect(projectDecision.node).toBeNull();
+    expect(projectDecision.nodeTitle).toBeNull();
+  });
+
+  it("answers one node's own open decisions when `node` is given", async () => {
+    const repo = repoWith(sampleState());
+    const app = appOver(repo);
+    const result = await call(app, "open_decisions", { node: "P1-N003" });
+    expect(result.isError).toBeUndefined();
+    const decisions = result.structuredContent!.decisions as Array<{
+      id: string;
+    }>;
+    expect(decisions.map((d) => d.id)).toEqual(["D001"]);
+
+    const missing = await call(app, "open_decisions", { node: "P9-N999" });
+    expect(missing.isError).toBe(true);
+    expect(missing.content[0]!.text).toContain("no node P9-N999");
+  });
+
+  it("names the task and session that raised a decision, from the journal, both ways", async () => {
+    const state = sampleState();
+    state.decisions.push(
+      decision({
+        id: "D010",
+        node: "P1-N001",
+        question: "Opened directly: is this the right call?",
+        default: "yes",
+      }),
+      decision({
+        id: "D011",
+        node: "P1-N004",
+        question: "Asked at a task's close: which way?",
+        default: "A",
+        rationale: "Asked by T050 at close.",
+      }),
+      decision({
+        id: "D012",
+        node: "P1-N001",
+        question: "A decision that predates the journal.",
+        default: "yes",
+      }),
+    );
+    const repo = repoWith(state);
+    repo.setFile(
+      SHA_A,
+      "orchestration/journal.jsonl",
+      [
+        '{"ts":"2026-11-01T00:00:00Z","event":"state-written","task":"T040","node":"P1-N001","session":"session_opener","note":"decision_open D010: Opened directly: is this the right call?"}',
+        '{"ts":"2026-11-02T00:00:00Z","event":"state-written","task":"T050","node":"P1-N004","session":"session_closer","note":"task_close T050 needs-judgment (P1-N004 waits for D011): which way"}',
+      ].join("\n") + "\n",
+    );
+    const app = appOver(repo);
+    const result = await call(app, "open_decisions");
+    expect(result.isError).toBeUndefined();
+    const byId = new Map(
+      (
+        result.structuredContent!.decisions as Array<{
+          id: string;
+          task: string | null;
+          session: string | null;
+        }>
+      ).map((d) => [d.id, d]),
+    );
+    expect(byId.get("D010")).toMatchObject({
+      task: "T040",
+      session: "session_opener",
+    });
+    expect(byId.get("D011")).toMatchObject({
+      task: "T050",
+      session: "session_closer",
+    });
+    expect(byId.get("D012")).toMatchObject({ task: null, session: null });
   });
 });
 

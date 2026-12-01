@@ -10,7 +10,7 @@
  * state.
  */
 
-import { checkState, type Finding } from "./check.js";
+import { checkState, childrenOf, type Finding } from "./check.js";
 import { orderSiblingsByDependency } from "./order.js";
 import { renderBacklog, renderPlan, renderRegister } from "./render.js";
 import { formatState, type State } from "./schema.js";
@@ -61,7 +61,46 @@ export interface WriteResult {
   /** The commit the write was based on. */
   parentSha: string;
   branch: string;
+  /** The check's warnings about the node the write named, and its
+   * descendants, in full (P2-N081 §4): a task's or decision's subject
+   * resolves through its own `node`. */
   warnings: Finding[];
+  /** Every other warning the check found over the whole state, whole,
+   * for the caller to count and name by subject; the full text is
+   * always `plan_read`'s `problems`. */
+  warningsElsewhere: Finding[];
+}
+
+/** `rootId` and every node beneath it, by identifier: the scope a
+ * write tool's answer bounds its warnings to (P2-N081 §4). */
+function descendantIds(state: State, rootId: string): Set<string> {
+  const children = childrenOf(state);
+  const out = new Set<string>();
+  const visit = (id: string): void => {
+    if (out.has(id)) return;
+    out.add(id);
+    for (const c of children.get(id) ?? []) visit(c.id);
+  };
+  visit(rootId);
+  return out;
+}
+
+/** Whether a finding's subject — a node, task or decision identifier,
+ * or null — falls in `scope`: a task or decision's subject resolves
+ * through its own `node` (P2-N081 §4). */
+function subjectInScope(
+  state: State,
+  scope: ReadonlySet<string>,
+  subject: string | null,
+): boolean {
+  if (subject === null) return false;
+  if (scope.has(subject)) return true;
+  const task = state.tasks.find((t) => t.id === subject);
+  if (task) return scope.has(task.node);
+  const decision = state.decisions.find((d) => d.id === subject);
+  return (
+    decision !== undefined && decision.node !== null && scope.has(decision.node)
+  );
 }
 
 /** The state at the head does not validate; nothing can be written
@@ -251,11 +290,23 @@ export class StateStore {
           message,
           files,
         });
+        const warningFindings = findings.filter(
+          (f) => f.severity === "warning",
+        );
+        const scope =
+          event.node === null
+            ? new Set<string>()
+            : descendantIds(next, event.node);
         return {
           sha: result.sha,
           parentSha: baseSha,
           branch,
-          warnings: findings.filter((f) => f.severity === "warning"),
+          warnings: warningFindings.filter((f) =>
+            subjectInScope(next, scope, f.subject),
+          ),
+          warningsElsewhere: warningFindings.filter(
+            (f) => !subjectInScope(next, scope, f.subject),
+          ),
         };
       } catch (err) {
         if (err instanceof GitConflictError) {
@@ -312,7 +363,13 @@ export class StateStore {
           message,
           files,
         });
-        return { sha: result.sha, parentSha: baseSha, branch, warnings: [] };
+        return {
+          sha: result.sha,
+          parentSha: baseSha,
+          branch,
+          warnings: [],
+          warningsElsewhere: [],
+        };
       } catch (err) {
         if (err instanceof GitConflictError) {
           lastConflict = err;

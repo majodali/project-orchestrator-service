@@ -45,12 +45,22 @@
 #                                   it was.
 #
 # Optional:
-#   STACK_NAME    Default: project-orchestrator-service
-#   STAGE         Default: prod — a deployment label only (resource
-#                 tag), NOT the API Gateway stage. The HTTP API's
-#                 stage is fixed to $default in template.yaml so the
-#                 endpoint carries no stage segment; see that file's
-#                 Stage parameter and HttpApi resource for why.
+#   STACK_NAME       Default: project-orchestrator-service
+#   STAGE            Default: prod — a deployment label only (resource
+#                    tag), NOT the API Gateway stage. The HTTP API's
+#                    stage is fixed to $default in template.yaml so the
+#                    endpoint carries no stage segment; see that file's
+#                    Stage parameter and HttpApi resource for why.
+#   PREVIEW_DEPLOYS  Comma-separated list of
+#                    "<owner>/<repo>|<workflow file>|<endpoint>", one
+#                    per repository whose pull requests the service
+#                    starts a preview run for at `task_open` of a
+#                    `verify` step (node P2-N074; see docs/runbook.md,
+#                    "Preview deployments"). Unlike MCP_PROJECTS, this
+#                    is optional: unset means no repository has a
+#                    preview configured, and template.yaml's
+#                    PreviewDeploys parameter defaults to the same
+#                    empty value this script passes when it is unset.
 
 set -euo pipefail
 
@@ -68,6 +78,17 @@ if [ -n "${VIEW_TOKEN_SECRET_NAME:-}" ]; then
   VIEW_TOKEN_OVERRIDE=("ViewTokenSecretName=${VIEW_TOKEN_SECRET_NAME}")
 else
   echo "== WARNING: VIEW_TOKEN_SECRET_NAME is not set (owner actions O-view-1 and O-view-3; docs/runbook.md, \"The web view\"). sam deploy will refuse the missing ViewTokenSecretName parameter. ==" >&2
+fi
+
+# node P2-N099 (fault A) — `sam deploy --parameter-overrides` refuses
+# "PreviewDeploys=" (an empty value in that shorthand form) with
+# "Invalid value for '--parameter-overrides'", so an unset or empty
+# PREVIEW_DEPLOYS must omit the override entirely; template.yaml's own
+# default ("") then applies, the same value this would otherwise have
+# passed.
+PREVIEW_DEPLOYS_OVERRIDE=()
+if [ -n "${PREVIEW_DEPLOYS:-}" ]; then
+  PREVIEW_DEPLOYS_OVERRIDE=("PreviewDeploys=${PREVIEW_DEPLOYS}")
 fi
 
 STACK_NAME="${STACK_NAME:-project-orchestrator-service}"
@@ -167,7 +188,8 @@ sam deploy \
     "GithubAppId=${GITHUB_APP_ID}" \
     "GithubAppPrivateKeySecretName=${GITHUB_APP_PRIVATE_KEY_SECRET_NAME}" \
     "LiveVersion=${LIVE_VERSION}" \
-    ${VIEW_TOKEN_OVERRIDE[@]+"${VIEW_TOKEN_OVERRIDE[@]}"}
+    ${VIEW_TOKEN_OVERRIDE[@]+"${VIEW_TOKEN_OVERRIDE[@]}"} \
+    ${PREVIEW_DEPLOYS_OVERRIDE[@]+"${PREVIEW_DEPLOYS_OVERRIDE[@]}"}
 
 echo
 echo "== Endpoint =="

@@ -16,6 +16,7 @@ import {
   classifyAll,
   type Finding,
 } from "./model/check.js";
+import { originsOfDecisions } from "./model/decisionOrigins.js";
 import {
   COST_SOURCES,
   STAGES,
@@ -68,12 +69,14 @@ import {
   GithubAppNotConfiguredError,
   getDefaultCommitReader,
   getDefaultGitWriter,
+  getDefaultPreviewDispatch,
   getDefaultPullRequestDetails,
   getDefaultPullRequests,
 } from "./planRegister/defaultFetcher.js";
 import { GitConflictError, GitWriteError } from "./planRegister/gitWriter.js";
 import {
   NotMergeableError,
+  parsePullRequestRef,
   PullRequestError,
   ensureMerged,
   type PullRequests,
@@ -82,6 +85,11 @@ import type {
   PullRequestDetails,
   PullRequestDetailsAnswer,
 } from "./planRegister/pullRequestDetails.js";
+import {
+  PreviewDispatchError,
+  type PreviewDispatch,
+} from "./planRegister/previewDispatch.js";
+import { findPreviewDeploy, loadPreviewDeploys } from "./previewDeploys.js";
 import { GithubFetchError } from "./planRegister/registerFetcher.js";
 import { requirePendingDocs } from "./pendingDocs.js";
 import { defaultFireRuntime } from "./fire/default.js";
@@ -119,6 +127,10 @@ export interface StateToolsOptions {
   /** Test-only: the pull request detail reader (P2-N087), for a
    * `verify` step's claim. Production uses the App. */
   pullRequestDetails?: PullRequestDetails;
+  /** Test-only: the preview-run dispatcher (P2-N074), for a `verify`
+   * step's claim on a node with a preview configured. Production uses
+   * the App. */
+  previewDispatch?: PreviewDispatch;
   now?: () => Date;
   /** The project this server's endpoint path resolved to (P2-N054,
    * design 1, S2): required in production, where `store` and
@@ -152,13 +164,12 @@ function toolError(text: string): ToolResult {
   return { content: [{ type: "text", text }], isError: true };
 }
 
+function findingText(f: Finding): string {
+  return `${f.severity} ${f.invariant}${f.subject ? ` ${f.subject}` : ""}: ${f.message}`;
+}
+
 function findingsText(findings: Finding[]): string {
-  return findings
-    .map(
-      (f) =>
-        `${f.severity} ${f.invariant}${f.subject ? ` ${f.subject}` : ""}: ${f.message}`,
-    )
-    .join("\n");
+  return findings.map(findingText).join("\n");
 }
 
 export function describeError(err: unknown): string {
@@ -184,7 +195,8 @@ export function describeError(err: unknown): string {
     err instanceof PullRequestError ||
     err instanceof GithubAppAuthError ||
     err instanceof GithubFetchError ||
-    err instanceof GitWriteError
+    err instanceof GitWriteError ||
+    err instanceof PreviewDispatchError
   ) {
     return `${err.message} (HTTP ${err.status}): ${err.body}`;
   }
@@ -254,7 +266,29 @@ const sessionField = z
   .optional()
   .describe("Who is writing: the session's own name, recorded in the journal.");
 
-function nodeSummary(n: Node, cls: string): Record<string, unknown> {
+/** Appended to a write tool's description (P2-N081 §4): what `warnings`
+ * and `warningsOmitted` carry. */
+const WARNINGS_NOTE =
+  "`warnings` answers, in full, the check's warnings about the node named " +
+  "here and its descendants; `warningsOmitted`, when there are some, " +
+  "counts the rest and names each by subject — read one in full with " +
+  "`plan_read`'s `problems`.";
+
+/** The node index (P2-N081 §1): what bare `plan_read` answers for
+ * each node, bounded to `ANSWER_BUDGETS.nodeIndex` regardless of plan
+ * size — no note, no outcome. */
+function nodeIndexEntry(n: Node, cls: string): Record<string, unknown> {
+  return {
+    id: n.id,
+    title: n.title,
+    stage: n.stage,
+    class: cls,
+  };
+}
+
+/** The ten fields `plan_read` answered for every node before P2-N081;
+ * now what `detail: true` answers. */
+function nodeDetail(n: Node, cls: string): Record<string, unknown> {
   return {
     id: n.id,
     title: n.title,
@@ -279,6 +313,11 @@ function timestamp(now: () => Date): string {
     .replace(/\.\d{3}Z$/, "Z");
 }
 
+/** The write answer (P2-N081 §4, `ANSWER_BUDGETS.writeAnswer`): `warnings`
+ * carries, in full, the check's warnings about the node the write named and
+ * its descendants; `warningsOmitted`, present only when there are some,
+ * counts the rest and names each by subject — the full text is always
+ * `plan_read`'s `problems`. */
 function writeResult(
   result: WriteResult,
   extra: Record<string, unknown>,
@@ -289,6 +328,14 @@ function writeResult(
     sha: result.sha,
     parentSha: result.parentSha,
     warnings: result.warnings.map((f) => `${f.subject ?? "-"}: ${f.message}`),
+    ...(result.warningsElsewhere.length > 0
+      ? {
+          warningsOmitted: {
+            count: result.warningsElsewhere.length,
+            subjects: result.warningsElsewhere.map((f) => f.subject ?? "-"),
+          },
+        }
+      : {}),
     ...extra,
   });
 }
@@ -329,6 +376,13 @@ export function registerStateTools(
     (() => {
       const { owner, repo } = requireProject();
       return getDefaultPullRequestDetails(owner, repo);
+    })();
+
+  const previewDispatch = (): PreviewDispatch =>
+    options.previewDispatch ??
+    (() => {
+      const { owner, repo } = requireProject();
+      return getDefaultPreviewDispatch(owner, repo);
     })();
 
   // Lazy, like `store()` and `pullRequests()` above, and for the same
@@ -405,18 +459,31 @@ export function registerStateTools(
       title: "Read the plan",
       description:
         "Reads orchestration/state.json of the coordinating repository at a ref " +
-        "(default: the default branch) and answers every node with its class, " +
-        "or one node in full with its tasks and decisions when `node` is given. " +
-        "Carries the commit SHA the file was read at.",
+        "(default: the default branch). Bare, `nodes` answers each node as the " +
+        "node index — `id`, `title`, `stage`, `class` only, under a budget that " +
+        "does not grow with plan size; pass `detail: true` to answer instead the " +
+        "ten fields this tool answered before P2-N081 (adds `outcome`, `parent`, " +
+        "`after`, `hold`, `start`, `done`). `node` answers that one node whole — " +
+        "its note, tasks, decisions, children and `neededBy` — under no budget. " +
+        "`problems` names every check finding's subject, severity and invariant, " +
+        "whole: a write tool's own `warnings` and `warningsOmitted` bound to one " +
+        "node read in full here. Carries the commit SHA the file was read at.",
       inputSchema: {
         ref: z
           .string()
           .optional()
           .describe("A branch, tag or SHA; default: the default branch."),
         node: nodeId.optional().describe("One node to answer in full."),
+        detail: z
+          .boolean()
+          .optional()
+          .describe(
+            "Bare only: answer every node's ten fields (today's default before " +
+              "P2-N081) instead of the four-field node index. Ignored with `node`.",
+          ),
       },
     },
-    async ({ ref, node }) =>
+    async ({ ref, node, detail }) =>
       run(async () => {
         const read = await store().read(ref);
         if (read.state === null) {
@@ -435,9 +502,7 @@ export function registerStateTools(
           fetchedAt: read.fetchedAt,
           project: state.project,
           counts,
-          problems: read.findings.map(
-            (f) => `${f.severity} ${f.invariant}: ${f.message}`,
-          ),
+          problems: read.findings.map(findingText),
         };
         if (node !== undefined) {
           const n = state.nodes.find((x) => x.id === node);
@@ -469,9 +534,73 @@ export function registerStateTools(
         }
         return ok({
           ...base,
-          nodes: state.nodes.map((n) => nodeSummary(n, classes.get(n.id)!)),
+          nodes: state.nodes.map((n) =>
+            detail
+              ? nodeDetail(n, classes.get(n.id)!)
+              : nodeIndexEntry(n, classes.get(n.id)!),
+          ),
           openDecisions: state.decisions.filter((d) => d.chosen === null),
           openTasks: state.tasks.filter((t) => t.status === "open"),
+        });
+      }),
+  );
+
+  server.registerTool(
+    "open_decisions",
+    {
+      title: "The open decisions",
+      description:
+        "Answers every open decision — or, with `node`, one node's own — without " +
+        "reading the whole state file: each with the node's title, the question, " +
+        "options and default, and the task and session that raised it.",
+      inputSchema: {
+        ref: z
+          .string()
+          .optional()
+          .describe("A branch, tag or SHA; default: the default branch."),
+        node: nodeId
+          .optional()
+          .describe("Answer only this node's own open decisions."),
+      },
+    },
+    async ({ ref, node }) =>
+      run(async () => {
+        const read = await store().read(ref);
+        if (read.state === null) {
+          return toolError(
+            `orchestration/state.json at ${read.sha} does not validate:\n${findingsText(read.findings)}`,
+          );
+        }
+        const state = read.state;
+        if (node !== undefined && !state.nodes.some((n) => n.id === node)) {
+          return toolError(
+            `no node ${node} in orchestration/state.json at ${read.sha}`,
+          );
+        }
+        const open = state.decisions.filter(
+          (d) => d.chosen === null && (node === undefined || d.node === node),
+        );
+        const journalText = await store().readJournalAt(read.sha);
+        const origins = originsOfDecisions(journalText, open);
+        const titleOf = new Map(state.nodes.map((n) => [n.id, n.title]));
+        return ok({
+          ref: read.ref,
+          sha: read.sha,
+          fetchedAt: read.fetchedAt,
+          decisions: open.map((d) => {
+            const origin = origins.get(d.id) ?? { task: null, session: null };
+            return {
+              id: d.id,
+              node: d.node,
+              nodeTitle: d.node === null ? null : (titleOf.get(d.node) ?? null),
+              question: d.question,
+              options: d.options,
+              default: d.default,
+              rationale: d.rationale,
+              task: origin.task,
+              session: origin.session,
+            };
+          }),
         });
       }),
   );
@@ -486,7 +615,8 @@ export function registerStateTools(
         "`done` gains today's date. Refused, with nothing committed, when the result " +
         "would violate an invariant. To move a linked document: name its new path in " +
         "`docsOnMerge` under your open execute task, then move the file in that " +
-        "task's pull request.",
+        "task's pull request. " +
+        WARNINGS_NOTE,
       inputSchema: {
         nodeId,
         reason: z
@@ -647,6 +777,128 @@ export function registerStateTools(
     }
   };
 
+  /** For a `verify` step's claim only (P2-N074, criterion 3: never
+   * `task_next`'s preview): when the verified node's repository has a
+   * preview configured in `PREVIEW_DEPLOYS` and carries a pull
+   * request, starts that pull request's preview run. A deployment
+   * with no preview configured for that repository answers exactly as
+   * it did before this node (criterion 6: `undefined`, so the caller
+   * adds no `preview` field at all). A failed dispatch, or a
+   * misconfigured `PREVIEW_DEPLOYS`, is named in the result instead of
+   * thrown: the claim has already committed, and never fails for this
+   * (criterion 7).
+   *
+   * `verification` is the same read `brief()` makes of the verified
+   * node's pull requests (P2-N087) — passed in rather than read again,
+   * so a pull request already known merged or closed (criterion 3) is
+   * never dispatched, and one this call could not read is dispatched
+   * anyway, its reason already named in the claim's own `pullRequests`
+   * field (criterion 3, "says it could not check"). */
+  const previewForVerify = async (
+    state: State,
+    node: Node,
+    verification: PullRequestDetailsAnswer | undefined,
+  ): Promise<Record<string, unknown> | undefined> => {
+    if (node.kind !== "check" || node.parent === null) return undefined;
+    const verified = state.nodes.find((n) => n.id === node.parent);
+    if (!verified) return undefined;
+    const refs = pullRequestsOf(state, verified.id);
+    if (refs.length === 0) return undefined;
+
+    const loaded = loadPreviewDeploys();
+    if (!loaded.ok) {
+      return {
+        preview: {
+          error: `preview not checked: ${loaded.missing.join("; ")}`,
+        },
+      };
+    }
+    const [owner, repo] = repositoryOf(verified, state).split("/") as [
+      string,
+      string,
+    ];
+    const deploy = findPreviewDeploy(loaded.deploys, owner, repo);
+    if (!deploy) return undefined;
+
+    const runs: Record<string, unknown>[] = [];
+    for (const ref of refs) {
+      const pr = parsePullRequestRef(ref);
+      const runsUrl = `https://github.com/${deploy.owner}/${deploy.repo}/actions/workflows/${deploy.workflowFile}`;
+      const manualDispatch =
+        `dispatch it by hand: the Actions tab's "Run workflow" on ${runsUrl}, ` +
+        `or \`gh workflow run ${deploy.workflowFile} -R ${deploy.owner}/${deploy.repo}` +
+        `${pr ? ` -f pull_request_number=${pr.number}` : ""}\`.`;
+      if (!pr) {
+        runs.push({
+          pullRequest: ref,
+          dispatched: false,
+          error: `${ref} is not owner/repo#number`,
+          manualDispatch,
+        });
+        continue;
+      }
+      // Criterion 2: a pull request of the verified node can be in a
+      // repository other than the one `PREVIEW_DEPLOYS` configured for
+      // it (P2-N099, fault B) — `deploy` names only one repository's
+      // workflow and endpoint, and this pull request's number means
+      // nothing there. Named as not previewed; nothing is dispatched.
+      if (pr.owner !== deploy.owner || pr.repo !== deploy.repo) {
+        runs.push({
+          pullRequest: ref,
+          dispatched: false,
+          previewed: false,
+          error:
+            `${ref} is not in the previewed repository ` +
+            `${deploy.owner}/${deploy.repo}; not previewed.`,
+        });
+        continue;
+      }
+      // Criterion 3: skip a pull request already known (from
+      // `verification`, read once above) to be merged or closed — a
+      // preview only ever deploys an open pull request, and dispatching
+      // one would only fail at the workflow's own gate. A pull request
+      // this could not read is dispatched anyway; its reason is in this
+      // claim's own `pullRequests.unreadable` (P2-N087).
+      const known = verification?.readable.find((d) => d.ref === ref);
+      if (known !== undefined && !known.open) {
+        runs.push({
+          pullRequest: ref,
+          dispatched: false,
+          error: `${ref} is not open (merged or closed); a preview deploys an open pull request.`,
+        });
+        continue;
+      }
+      try {
+        await previewDispatch().dispatch({
+          owner: deploy.owner,
+          repo: deploy.repo,
+          workflowFile: deploy.workflowFile,
+          pullRequestNumber: pr.number,
+        });
+        runs.push({
+          pullRequest: ref,
+          endpoint: deploy.endpoint,
+          workflow: `${deploy.owner}/${deploy.repo} ${deploy.workflowFile}`,
+          dispatched: true,
+          runsUrl,
+          note:
+            "workflow_dispatch answers no run identifier; the run takes a " +
+            "moment to appear in the list at runsUrl. The service does not poll for it.",
+        });
+      } catch (err) {
+        runs.push({
+          pullRequest: ref,
+          endpoint: deploy.endpoint,
+          workflow: `${deploy.owner}/${deploy.repo} ${deploy.workflowFile}`,
+          dispatched: false,
+          error: describeError(err),
+          manualDispatch,
+        });
+      }
+    }
+    return { preview: runs };
+  };
+
   /** What a session needs to start on a node: the node in full, its
    * step and role, its documents, its ancestors, the tasks that ran on
    * it, and the decisions it reads first. */
@@ -658,6 +910,7 @@ export function registerStateTools(
     role: string,
     sha: string,
     includePullRequests = false,
+    precomputedVerification?: PullRequestDetailsAnswer,
   ): Promise<Record<string, unknown>> {
     const classes = classifyAll(state);
     const byId = new Map(state.nodes.map((n) => [n.id, n]));
@@ -667,11 +920,9 @@ export function registerStateTools(
       step === "execute" && node.stage === "verifying"
         ? failedCheckNode(node, childrenOf(state))
         : undefined;
-    const verification = await verificationPullRequests(
-      state,
-      node,
-      includePullRequests,
-    );
+    const verification =
+      precomputedVerification ??
+      (await verificationPullRequests(state, node, includePullRequests));
     return {
       node: {
         ...node,
@@ -814,7 +1065,8 @@ export function registerStateTools(
         "Claims a node for a step, with the next task identifier, and commits: one " +
         "conditional commit, so two sessions cannot claim the same node. Refuses a " +
         "node that does not offer the step, naming why. An `execute` step moves the " +
-        "node to `executing`. Answers what task_next answers for the node.",
+        "node to `executing`. Answers what task_next answers for the node. " +
+        WARNINGS_NOTE,
       inputSchema: {
         nodeId,
         step: z.enum(STEPS),
@@ -855,6 +1107,10 @@ export function registerStateTools(
         const done = opened!;
         const state = after!;
         const node = state.nodes.find((n) => n.id === input.nodeId)!;
+        const verification =
+          input.step === "verify"
+            ? await verificationPullRequests(state, node, true)
+            : undefined;
         return afterWrite(
           result,
           {
@@ -868,7 +1124,11 @@ export function registerStateTools(
               done.task.role ?? "",
               result.sha,
               input.step === "verify",
+              verification,
             )),
+            ...(input.step === "verify"
+              ? ((await previewForVerify(state, node, verification)) ?? {})
+              : {}),
           },
           input.session,
         );
@@ -896,7 +1156,8 @@ export function registerStateTools(
         "pull request that cannot be merged refuses the close, and so does one " +
         "with commits made after its last execute task closed. Give `branch` " +
         "instead of `pr` and the service opens the pull request. Answers `stop` " +
-        "when the session should return to the owner.",
+        "when the session should return to the owner. " +
+        WARNINGS_NOTE,
       inputSchema: {
         taskId: z.string().regex(/^T\d{3,}$/),
         status: z.enum(
@@ -1083,7 +1344,8 @@ export function registerStateTools(
         "Records a task's measured cost: tokens by type and the model. Called by " +
         "the repository's hook when task_close returns, or by a headless runner " +
         "with its run's result; a session does not call it with estimates. A " +
-        "later record replaces an earlier one.",
+        "later record replaces an earlier one. " +
+        WARNINGS_NOTE,
       inputSchema: {
         taskId: z.string().regex(/^T\d{3,}$/),
         tokensIn: z.number().int().nonnegative(),
@@ -1112,7 +1374,8 @@ export function registerStateTools(
       description:
         "Adds a node with the next identifier in its plan line, as a child of a " +
         "parent or as a root of a named line, and commits. Planning and breaking " +
-        "down add nodes this way.",
+        "down add nodes this way. " +
+        WARNINGS_NOTE,
       inputSchema: {
         parentId: nodeId.nullable(),
         line: z
@@ -1175,7 +1438,11 @@ export function registerStateTools(
         "Refused while a descendant is done unless every one is named in " +
         "`confirmDone`: a done node contributed an outcome, so it is never " +
         "removed unseen. The answer always lists every node removed, done or " +
-        "not. For work that will resume, hold or park the node instead.",
+        "not. For work that will resume, hold or park the node instead. " +
+        "`warnings` answers, in full, the check's warnings about the removed " +
+        "node's parent and its remaining descendants; `warningsOmitted`, when " +
+        "there are some, counts the rest and names each by subject — read one " +
+        "in full with `plan_read`'s `problems`.",
       inputSchema: {
         nodeId,
         reason: z
@@ -1228,7 +1495,10 @@ export function registerStateTools(
       title: "Open a decision",
       description:
         "Records a question for the owner on a node, or on the project, with its " +
-        "options and default, and commits. The view shows it under its node.",
+        "options and default, and commits. The view shows it under its node. " +
+        WARNINGS_NOTE +
+        " On a project decision (`nodeId` null), every warning is counted: there " +
+        "is no node to answer in full.",
       inputSchema: {
         nodeId: nodeId
           .nullable()
@@ -1289,7 +1559,10 @@ export function registerStateTools(
     {
       title: "Close a decision",
       description:
-        "Records the owner's answer to an open decision and commits.",
+        "Records the owner's answer to an open decision and commits. " +
+        WARNINGS_NOTE +
+        " On a project decision (its own node null), every warning is " +
+        "counted: there is no node to answer in full.",
       inputSchema: {
         decisionId: z.string().regex(/^(?:D\d{3,}|RU-\d{3,})$/),
         chosen: z.string().min(1),

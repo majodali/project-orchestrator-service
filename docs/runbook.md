@@ -836,15 +836,16 @@ _name_, a GitHub App's public identifier, or an IAM role ARN (not a
 secret category — see the row's own note below), exactly as decision
 "O8" in the plan describes:
 
-| Repository variable name                     | Feeds `scripts/deploy.sh`'s                                                                                                                          | Value                                                                                                 |
-| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `AWS_REGION`                                 | `AWS_REGION`                                                                                                                                         | the region chosen under O1                                                                            |
-| `AUTH_TOKEN_SECRET_NAME`                     | `AUTH_TOKEN_SECRET_NAME`                                                                                                                             | `project-orchestrator-service/mcp-auth-token` (Step 1)                                                |
-| `SERVICE_GITHUB_APP_ID`                      | `GITHUB_APP_ID`                                                                                                                                      | the App's numeric ID (Step 2)                                                                         |
-| `SERVICE_GITHUB_APP_PRIVATE_KEY_SECRET_NAME` | `GITHUB_APP_PRIVATE_KEY_SECRET_NAME`                                                                                                                 | `project-orchestrator-service/github-app-private-key` (Step 2)                                        |
-| `MCP_PROJECTS`                               | `MCP_PROJECTS`                                                                                                                                       | the deployment's project list (node P2-N054; see "Adding a project" in Step 3)                        |
-| `VIEW_TOKEN_SECRET_NAME`                     | `VIEW_TOKEN_SECRET_NAME`                                                                                                                             | `project-orchestrator-service/view-token` (O-view-3; see "The web view" below)                        |
-| `AWS_DEPLOY_ROLE_ARN`                        | not fed to `scripts/deploy.sh` — read directly by `.github/workflows/deploy.yml` and `.github/workflows/oidc-preflight.yml`'s `role-to-assume` input | the deploy role's full ARN, `arn:aws:iam::<ACCOUNT_ID>:role/project-orchestrator-service-deploy` (O7) |
+| Repository variable name                     | Feeds `scripts/deploy.sh`'s                                                                                                                          | Value                                                                                                        |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `AWS_REGION`                                 | `AWS_REGION`                                                                                                                                         | the region chosen under O1                                                                                   |
+| `AUTH_TOKEN_SECRET_NAME`                     | `AUTH_TOKEN_SECRET_NAME`                                                                                                                             | `project-orchestrator-service/mcp-auth-token` (Step 1)                                                       |
+| `SERVICE_GITHUB_APP_ID`                      | `GITHUB_APP_ID`                                                                                                                                      | the App's numeric ID (Step 2)                                                                                |
+| `SERVICE_GITHUB_APP_PRIVATE_KEY_SECRET_NAME` | `GITHUB_APP_PRIVATE_KEY_SECRET_NAME`                                                                                                                 | `project-orchestrator-service/github-app-private-key` (Step 2)                                               |
+| `MCP_PROJECTS`                               | `MCP_PROJECTS`                                                                                                                                       | the deployment's project list (node P2-N054; see "Adding a project" in Step 3)                               |
+| `VIEW_TOKEN_SECRET_NAME`                     | `VIEW_TOKEN_SECRET_NAME`                                                                                                                             | `project-orchestrator-service/view-token` (O-view-3; see "The web view" below)                               |
+| `PREVIEW_DEPLOYS`                            | `PREVIEW_DEPLOYS`                                                                                                                                    | optional (node P2-N074; see "Preview deployments" below); unset means no repository has a preview configured |
+| `AWS_DEPLOY_ROLE_ARN`                        | not fed to `scripts/deploy.sh` — read directly by `.github/workflows/deploy.yml` and `.github/workflows/oidc-preflight.yml`'s `role-to-assume` input | the deploy role's full ARN, `arn:aws:iam::<ACCOUNT_ID>:role/project-orchestrator-service-deploy` (O7)        |
 
 > **Added 2026-09-02 (node P2-N016, task T034).** This section
 > originally listed five repository variables; `AWS_DEPLOY_ROLE_ARN`
@@ -882,11 +883,15 @@ env:
   GITHUB_APP_PRIVATE_KEY_SECRET_NAME: ${{ vars.SERVICE_GITHUB_APP_PRIVATE_KEY_SECRET_NAME }}
   MCP_PROJECTS: ${{ vars.MCP_PROJECTS }}
   VIEW_TOKEN_SECRET_NAME: ${{ vars.VIEW_TOKEN_SECRET_NAME }}
+  PREVIEW_DEPLOYS: ${{ vars.PREVIEW_DEPLOYS }}
 ```
 
-The last line was added by node P2-N021 (owner action O-view-3, "The
-web view" below). The smoke test's fourth check reads the same
-variable.
+The `VIEW_TOKEN_SECRET_NAME` line was added by node P2-N021 (owner
+action O-view-3, "The web view" below); the smoke test's fourth check
+reads the same variable. The `PREVIEW_DEPLOYS` line was added by node
+P2-N074 ("Preview deployments" below) — optional, so an unset
+repository variable still deploys (`vars.PREVIEW_DEPLOYS` answers "",
+`scripts/deploy.sh`'s own default for it).
 
 ### Where `GITHUB_` may and may not appear
 
@@ -896,7 +901,7 @@ easy to conflate:
 - **Configuration variables** (repository, organization, or
   environment variables set under Settings → Variables — the `vars`
   context) — "Naming conventions for configuration variables": _"Must
-  not start with the `GITHUB_` prefix."_ This is the rule the three
+  not start with the `GITHUB_` prefix."\_ This is the rule the three
   renamed variables above satisfy.
 - **Environment variables** (what a workflow step actually runs with,
   the `env` context) — "Naming conventions for environment variables":
@@ -1365,21 +1370,78 @@ credential, below).
 
 **The stable endpoint.** `project-orchestrator-service-preview`'s
 `Endpoint` stack output, printed by `.github/workflows/preview.yml`'s
-"Read stack outputs" step on every run. **Not yet measured** — no run
-has happened yet (this section is written before O-prev-1 to O-prev-5,
-per I8's ordering). Record it here after the first run. It changes
-every time the stack is deleted and recreated (see "How it is torn
-down" below), so a reader should treat a recorded value as stale once a
-teardown has run since.
+"Read stack outputs" step on every run. Last recorded
+`https://atdn9hupl2.execute-api.us-west-2.amazonaws.com` (run 12, job
+`141483297320`, 2026-11-29T20:29:12Z–20:30:24Z, recreating the stack
+from nothing after teardown run 5 cleared it — see "Criterion 12,
+proven in full" below). It changes every time the stack is deleted and
+recreated, so a reader should treat this value as stale once a
+teardown has run since; re-record it after the next one.
+
+**Confirming criterion 7 (the API Gateway endpoint itself).**
+`scripts/smoke-test.sh`, run against `PreprodEndpoint` (a Lambda
+Function URL), never touches API Gateway routing at all — the fault
+class node P2-N054 found (a route missing from `template.yaml` answers
+API Gateway's own 404, not the application's) would pass that check
+silently. `preview.yml`'s own "Confirm the preview's own API Gateway
+endpoint" step (`scripts/preview-endpoint-check.sh`), run after `live`
+is promoted, calls `Endpoint` itself: `GET /health` (200) and
+`POST /mcp/<owner>/<repo>` (`service_identity`, checked against the
+commit this run deployed). This step did not exist for runs 1 to 8, and
+the workflow definition that runs is always `main`'s (criterion 1), so
+no dispatch can run it before this pull request merges.
+
+**Criterion 7, proven directly ahead of the merge (2026-11-29).** Run 11
+(`workflow_dispatch`, 19:03Z) deployed this pull request's merge ref
+(`refs/pull/69/merge`, commit `65e20a6e3c624e5bf06759b8ef98deda1480cddf`
+— confirmed against `git ls-remote` at the time) to the existing stack.
+With `PREVIEW_MCP_AUTH_TOKEN` (O-prev-7), a session then called
+`Endpoint` itself, the same two checks `scripts/preview-endpoint-check.sh`
+runs: `GET /health` → 200, and `POST /mcp/majodali/orchestrator-preview`
+(`service_identity`) → `{"commit": "65e20a6e3c624e5bf06759b8ef98deda1480cddf",
+"project": "majodali/orchestrator-preview", ...}`, matching the deployed
+merge-ref commit exactly. Pull request #69 merged this behaviour onto
+`main` on 2026-11-29 at 20:51Z; the step's own first dispatch is below.
+
+**The endpoint-check step, run for real and fixed (2026-11-29).** Preview
+deploy run 13 (`workflow_dispatch`, 21:03Z) was this step's first run
+against `main`'s own workflow definition — dispatched against the
+still-open pull request #71 (node P2-N073's preview-gate fix). It failed
+at "Confirm the preview's own API Gateway endpoint" with
+`./scripts/preview-endpoint-check.sh: line 44: BASE_URL: unbound
+variable` — not the logic it checks, but a quote-matching fault in that
+line's `: "${ENDPOINT:?Set ENDPOINT to the stack's API Gateway base URL.}"`:
+the unescaped apostrophe in "the stack's" made bash's scan for a closing
+`'` swallow the real `BASE_URL` assignment as inert quoted text.
+Pull request #71's fix (commit `16e1018`, 21:11Z) rewords the message to
+drop the apostrophe and adds `test/previewEndpointCheck.test.ts`'s
+regression coverage. Preview deploy run 14 (`workflow_dispatch`, 21:13Z,
+the same pull request #71, now with the fix) passed all fourteen named
+steps, "Confirm the preview's own API Gateway endpoint" included:
+`GET /health` → 200 and `POST /mcp/majodali/orchestrator-preview`
+(`service_identity`) → the deployed commit, both read through the API
+Gateway endpoint itself rather than the Function URL.
+
+**Criteria 8 and 9, proven by run 8 (2026-11-29, pull request #69).**
+Run 8's first attempt created the stack from nothing (`live` started at
+`$LATEST`'s one-time exception in `scripts/deploy.sh`'s read-back,
+criterion 8's publish/smoke-test/promote sequence, in order); its
+second attempt (this one) deployed again onto that same existing
+stack — `scripts/deploy.sh` printed `live is currently at
+FunctionVersion=1`, read back rather than `$LATEST`, so the
+`$LATEST`-refusal branch never ran, and the deploy, smoke test and
+promotion all succeeded again (criterion 9).
 
 **How a preview is started.** Dispatch `.github/workflows/preview.yml`
 (Actions tab → **Preview deploy** → **Run workflow**, or
 `gh workflow run preview.yml -f pull_request_number=<N>`) with the pull
 request's number. The run refuses, naming the head repository, if the
 pull request is not from `majodali/project-orchestrator-service` itself
-— a fork is never deployed. The same workflow also runs once a day on a
-schedule, redeploying `main` rather than a pull request, so the stack
-never drifts far from `main` between pull-request previews.
+— a fork is never deployed — and refuses, naming its state, if the pull
+request is not open (`scripts/preview-gate-check.sh`,
+`test/previewGateCheck.test.ts`). The same workflow also runs once a day
+on a schedule, redeploying `main` rather than a pull request, so the
+stack never drifts far from `main` between pull-request previews.
 
 GitHub dispatches `workflow_dispatch` (and runs `schedule`) only from a
 workflow file as it stands on the repository's default branch — never
@@ -1390,6 +1452,43 @@ to 12 and 14 of node P2-N073. The owner merges the pull request that
 adds them by hand, as on P2-N055 (D154); that merge deploys production,
 but changes only workflow and documentation files. Any fix the first
 runs find goes into a second pull request, on a new branch.
+
+**A workflow change cannot be previewed.** `.github/workflows/preview.yml`
+and `.github/workflows/preview-teardown.yml` run only as they stand on
+`main` — never a pull request's own copy of them (the paragraph above).
+So a pull request that changes one of these files, or a script they run
+before checking anything else out, cannot prove its own change by
+dispatching a preview on itself: the dispatch still runs the _old_
+workflow. Pull request #71 moved the preview gate into
+`scripts/preview-gate-check.sh`, which `preview.yml` ran before any
+checkout step existed in the workflow; every dispatch after #71 merged
+(including the scheduled one, node P2-N099) failed immediately with
+`./scripts/preview-gate-check.sh: No such file or directory`, because
+there was nothing on disk yet for that script to be. Node P2-N099 adds
+the missing checkout. For a workflow or gate-script change, the first
+real test is never a dispatch against the pull request that makes it:
+it is the first dispatch against a later, unrelated open pull request,
+or the next scheduled run, once the change is on `main`.
+
+**A first creation that fails.** If the stack's first `CreateStack`
+fails partway — a policy that does not yet match the role's actual
+resource names is one way this happens — CloudFormation's rollback can
+itself fail to delete what it half-created (most often the function's
+own execution role), leaving the stack in `ROLLBACK_FAILED` or
+`ROLLBACK_COMPLETE`. A `CreateStack` does not retry onto a stack in
+either state. Dispatch `.github/workflows/preview-teardown.yml` to
+clear it before the next `preview.yml` run.
+
+Dispatching `preview.yml` against a pull request number is also only
+useful while that pull request stays open: GitHub deletes a pull
+request's `refs/pull/<n>/merge` ref once it is merged or closed. Run 3
+(2026-11-28, against an already-merged #68) hit this before the gate
+step checked for it, and failed at checkout with "couldn't find remote
+ref" before any AWS credential was touched. The gate step now reads the
+pull request's own state first and refuses a merged or otherwise
+non-open one, naming its state, before checkout
+(`scripts/preview-gate-check.sh`). Dispatch against a pull request that
+is still open.
 
 **What it serves.** Only the fixture project
 `majodali/orchestrator-preview` (D150) — never
@@ -1418,6 +1517,104 @@ the stable endpoint above once it has.
 `PREVIEW_DEPLOYS` — node P2-N074's setting, the comma-separated list of
 previews the service itself dispatches at `task_open` of a `verify`
 step. The two are not interchangeable.)
+
+**Dispatching a preview from the service (node P2-N074).** At
+`task_open` of a `verify` step, when the verified node's repository
+has a preview configured and that node carries a pull request, the
+service itself calls `workflow_dispatch` on that pull request's
+number — no person, and no `verify` step, needs to run "How a preview
+is started" above by hand for a repository this covers.
+`src/previewDeploys.ts` reads this from one environment variable,
+`PREVIEW_DEPLOYS` — a comma-separated list of
+`<owner>/<repo>|<workflow file>|<endpoint>`, one item per repository;
+a malformed or duplicate item is refused, naming what was required and
+what was found (RU-013), and never fails the claim itself: the
+`task_open` answer names the refusal, or a failed dispatch, with the
+manual dispatch above as the fallback, since the claim has already
+committed. No code in `src/` branches on a repository or project name
+for this (D067) — everything repository-shaped comes from
+`PREVIEW_DEPLOYS` itself. `workflow_dispatch` answers no run
+identifier, so the `task_open` answer names the workflow's own run
+list instead and says the run takes a moment to appear there; the
+service does not poll for it. Only `task_open` ever dispatches —
+reading the offered work with `task_next` cannot start a deployment.
+
+This deployment's own one item, once O-prev-6 below sets it:
+
+```
+majodali/project-orchestrator-service|.github/workflows/preview.yml|https://atdn9hupl2.execute-api.us-west-2.amazonaws.com
+```
+
+(the endpoint is "The stable endpoint" recorded above; re-set this
+variable's value after a teardown and recreate changes it, the same
+as that section says to re-record it).
+
+**The App permission the dispatch needs (D152).** The GitHub App this
+deployment's own `GITHUB_APP_ID` names — the one `plan_read` and the
+write tools already use, Step 2 above — needs `Actions: Read and
+write` on `majodali/project-orchestrator-service` in addition to the
+`Contents` and `Pull requests` permissions Step 2 already grants it.
+Add it from that App's settings page, **Permissions & events** →
+**Repository permissions** → **Actions**. No log line and no refusal
+message this node's code writes ever carries a token (criterion 8) —
+only the dispatch call itself, over HTTPS, ever sees the App's
+installation token.
+
+**O-prev-6 — the owner action this node cannot finish without
+(D152).** Grant the production App `Actions: Read and write` on
+`majodali/project-orchestrator-service` as above, and set the
+repository variable `PREVIEW_DEPLOYS` (O8's table above) to this
+deployment's one item, also given above. It comes after child B's
+first run, which is what printed the endpoint that item carries.
+
+**Criteria 10 and 11, both now proven.** Needed something no session
+held on its own — the owner's production AWS access, and O-prev-7 —
+and both are now recorded:
+
+- **Criterion 10 — production untouched.** The commit half
+  (`service_identity` at the production endpoint, read with the
+  owner's own `.mcp.json` token, never a preview credential): recorded
+  2026-11-29, around run 8, `75d44c7602074ebb8b4bc12d6617c2efd4d7e35d`
+  throughout, `live`. The `FunctionVersion` half needs
+  `aws lambda get-alias` against the **production** function
+  (`project-orchestrator-service-McpFunction-okheZMAUDwTH`, region
+  us-west-2) — the preview deploy role is deliberately scoped away
+  from every production resource (D149, D151), so this is never a
+  session's own credential. The owner read it by hand immediately
+  before and after run 9 (2026-11-29T07:23Z, pull request #69):
+  `FunctionVersion` **59** before, **59** after.
+- **Criterion 11, second half — a write exercises the fixture only.**
+  O-prev-7 (`PREVIEW_MCP_AUTH_TOKEN`) is now provisioned to the session
+  that resumes this node's execute step. With it, a session called
+  `Endpoint`'s `/mcp/majodali/orchestrator-preview` and exercised
+  `task_open` then `task_close` against `P1-N002` ("Fixture leaf for a
+  write", the fixture's own node for exactly this check), landing two
+  commits on `majodali/orchestrator-preview`'s `main`
+  (`bce48f968937b6bbc9f29dc0f8cdba6043f6eb7c`, then
+  `b8b0d727500edccf8ca57a73d9d7a240d3f89990`). Across that same window,
+  `majodali/project-orchestrator`'s `orchestration/state.json` stayed
+  at commit `82d6e632301215e723355a4a9077f740843b86cd` (2026-11-29
+  20:14:43Z) — unchanged before and after, read directly from that
+  repository's default branch, not through the preview.
+
+**Criterion 12, proven in full (2026-11-29).** The teardown-and-recreate
+half, the only part still open after the readings above:
+
+- Preview teardown run 5 (run id `46306483807`), dispatched by the
+  owner, passed: 20:26:07Z–20:26:52Z, clearing the stack.
+- Preview deploy run 12 (run id `46306610376`, job `141483297320`), a
+  fresh dispatch against open pull request #69, passed:
+  20:27:32Z–20:30:24Z, all thirteen steps, recreating the stack from
+  nothing. Its "Read stack outputs" step printed the new `Endpoint`,
+  recorded above, in place of the one the teardown retired.
+- Production, read without any preview credential about five minutes
+  after the teardown finished (no reading was taken between the
+  teardown and the recreate): `GET /health` → 200, `service_identity`
+  → commit `75d44c7602074ebb8b4bc12d6617c2efd4d7e35d` on `live` — the
+  same commit as before the teardown (recorded above, around run 8).
+- The daily half was already shown by run 10, the scheduled run of
+  2026-11-29T15:41Z, which redeployed `main` onto the existing stack
+  and passed.
 
 **O-prev-1 to O-prev-5** are the five owner actions this feature cannot
 finish without; each is also named, verbatim, in node P2-N073's own
@@ -1463,17 +1660,29 @@ note.
   | `PREVIEW_VIEW_TOKEN_SECRET_NAME`                     | `project-orchestrator-service-preview/view-token` (O-prev-3)             |
   | `PREVIEW_MCP_PROJECTS`                               | `majodali/orchestrator-preview` (D150) — nothing else                    |
 
+  `PREVIEW_STACK_NAME` is provisioned here but read by neither
+  `.github/workflows/preview.yml` nor `.github/workflows/preview-teardown.yml`
+  (D195): both set the stack's name,
+  `project-orchestrator-service-preview`, as a literal in their own
+  workflow `env:` block instead. Both stand, as D195 chose; nothing else
+  about it changes.
+
   `AWS_REGION` is not repeated here: `.github/workflows/preview.yml`
   reads the same repository variable production's workflows do (O8) —
   there is one AWS account and region for both stacks.
 
-**Not yet proven.** Criteria 7 to 12 and 14 of node P2-N073 — the
-preview actually answering, a second run onto the same stack
-succeeding, production staying untouched, the write-isolation check,
-and no secret value leaking into a log or this document — need a real
-run against O-prev-1 to O-prev-5, which this write-up precedes (I8).
-Record each as it is observed, the same way Steps 4, 6 and 8 above do,
-rather than asserting it here.
+**Criteria 7 to 12 and 14, all now proven by a real run.** Every
+criterion of node P2-N073 that needed one has it recorded above. The
+automated "Confirm the preview's own API Gateway endpoint" step
+(`scripts/preview-endpoint-check.sh`), added by pull request #69, could
+not be exercised by any dispatch before that pull request was on `main`
+(criterion 1, "the definition that runs is `main`'s": `workflow_dispatch`
+and `schedule` only ever run the workflow file as it stands there) —
+runs 13 and 14 above, the first two dispatches after the merge, are that
+proof, the second once pull request #71's fix was in. Criterion 14 (no
+secret value anywhere) is a standing check on every run's log and every
+document change, not a one-time proof; nothing recorded in this section
+is a secret value.
 
 ## Pull-request checks (branch protection, O10)
 
