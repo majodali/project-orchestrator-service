@@ -49,12 +49,8 @@ import {
   type OpenResult,
   type RemoveResult,
 } from "./model/loop.js";
-import {
-  closeDecision,
-  decisionsForTask,
-  standingDecisions,
-  updateNode,
-} from "./model/mutations.js";
+import { buildEnvelope } from "./model/claimEnvelope.js";
+import { closeDecision, updateNode } from "./model/mutations.js";
 import {
   NotFoundError,
   StateStore,
@@ -835,12 +831,10 @@ export function registerStateTools(
     const verification =
       precomputedVerification ??
       (await verificationPullRequests(state, node, includePullRequests));
-    return {
-      node: {
-        ...node,
-        class: classes.get(node.id),
-        classLabel: NODE_CLASS_LABELS[classes.get(node.id)!],
-      },
+    // The claim's envelope (P2-N081 §2-3): everything below but `node`
+    // is leaned, then reduced in a stated order only as far as the
+    // answer budget still requires (never the node's own record).
+    const fixedFields = {
       step,
       steps,
       role,
@@ -863,19 +857,16 @@ export function registerStateTools(
           ? `https://github.com/${state.project}/blob/${sha}/${node.docs.spec}`
           : null,
       },
-      tasks: state.tasks
-        .filter((t) => t.node === node.id)
-        .map((t) => ({
-          id: t.id,
-          step: t.step,
-          status: t.status,
-          closed: t.closed,
-          pr: t.pr,
-          summary: t.summary,
-        })),
-      decisions: decisionsForTask(state, node.id),
-      standing: standingDecisions(state),
       ...(verification ? { pullRequests: verification } : {}),
+    };
+    return {
+      node: {
+        ...node,
+        class: classes.get(node.id),
+        classLabel: NODE_CLASS_LABELS[classes.get(node.id)!],
+      },
+      ...fixedFields,
+      ...buildEnvelope(state, node.id, fixedFields),
     };
   }
 
@@ -887,8 +878,13 @@ export function registerStateTools(
         "Answers the first node in tree order that offers a step, for a role when " +
         "given (planner, implementer, reviewer): the node in full, its step, its " +
         "documents at the commit, its ancestors, the tasks that ran on it and the " +
-        "decisions to read first. Closes tasks open past the time limit as stale " +
-        "first, in one commit. The claim is `task_open`.",
+        "decisions to read first. Everything but the node's own record is the " +
+        "claim's envelope (P2-N081): the five highest task identifiers and a count " +
+        "of the rest, the ancestors' decisions leaned, and every standing decision " +
+        "by identifier, leaned — reduced further, never dropping a precedent, only " +
+        "as far as its 24 KB budget requires, with `shortened` then saying what was " +
+        "cut and how to read it in full. Closes tasks open past the time limit as " +
+        "stale first, in one commit. The claim is `task_open`.",
       inputSchema: {
         role: z.enum(["planner", "implementer", "reviewer"]).optional(),
         repository: z
@@ -977,7 +973,10 @@ export function registerStateTools(
         "Claims a node for a step, with the next task identifier, and commits: one " +
         "conditional commit, so two sessions cannot claim the same node. Refuses a " +
         "node that does not offer the step, naming why. An `execute` step moves the " +
-        "node to `executing`. Answers what task_next answers for the node.",
+        "node to `executing`. Answers what task_next answers for the node: the " +
+        "node's own record whole, and the claim's envelope (P2-N081) — the tasks, " +
+        "the ancestors' decisions and the standing decisions, leaned and, under its " +
+        "24 KB budget, reduced no further than that budget requires.",
       inputSchema: {
         nodeId,
         step: z.enum(STEPS),
