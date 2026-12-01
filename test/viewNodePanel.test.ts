@@ -245,7 +245,7 @@ describe("GET /view/<owner>/<repo>/api/node/<id>", () => {
     expect(html).toContain("Nothing needs you here.");
   });
 
-  it("lists tasks with their pull request links", async () => {
+  it("lists tasks with their model and pull request links", async () => {
     const { html } = await get(appOver(sampleRepo()), panelPath("P1-N002"));
     expect(all(html, "data-task")).toEqual([
       expect.stringContaining("T001"),
@@ -254,6 +254,7 @@ describe("GET /view/<owner>/<repo>/api/node/<id>", () => {
     expect(html).toContain(
       "https://github.com/majodali/project-orchestrator-service/pull/18",
     );
+    expect(all(html, "data-task")[0]).toContain("recorded-model");
   });
 
   it("names dependencies as links that select, not navigate", async () => {
@@ -277,11 +278,12 @@ describe("GET /view/<owner>/<repo>/api/node/<id>", () => {
     expect(wrongProject.status).toBe(404);
   });
 
-  it("is refused without the view cookie, like every other /view route", async () => {
+  it("is refused without the view cookie with a bare 401, not the 303 a document request gets", async () => {
     const app = appOver(sampleRepo());
     const res = await app.request(panelPath("P1-N002"));
-    expect(res.status).toBe(303);
-    expect(res.headers.get("Location")).toBe("/view/sign-in");
+    expect(res.status).toBe(401);
+    expect(res.headers.get("Location")).toBeNull();
+    expect(await res.text()).toBe("");
   });
 
   it("accepts only GET", async () => {

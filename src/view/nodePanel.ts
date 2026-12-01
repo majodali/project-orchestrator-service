@@ -177,6 +177,7 @@ function taskRow(t: Task): string {
     `<td><a href="${escapeHtml(taskPagePath(t.id))}">${escapeHtml(t.id)}</a></td>`,
     `<td>${escapeHtml(t.step)}</td>`,
     `<td>${escapeHtml(t.status)}</td>`,
+    `<td>${escapeHtml(t.model ?? "")}</td>`,
     `<td>${prCell}</td>`,
     `<td class="pre">${richText(t.summary ?? "")}</td>`,
     "</tr>",
@@ -192,7 +193,7 @@ function tasksSection(node: Node, state: State): string {
       ? '<p class="note" data-empty>No task has run on this node.</p>'
       : [
           '<div class="table-wrap"><table class="tasks">',
-          "<thead><tr><th>Task</th><th>Step</th><th>Status</th><th>Pull request</th><th>Summary</th></tr></thead>",
+          "<thead><tr><th>Task</th><th>Step</th><th>Status</th><th>Model</th><th>Pull request</th><th>Summary</th></tr></thead>",
           "<tbody>",
           ...own.map((t) => taskRow(t)),
           "</tbody></table></div>",

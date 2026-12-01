@@ -36,8 +36,11 @@
  * here are writes too.
  *
  * Every other `/view` route requires a valid view cookie and refuses a
- * request without one by a `303` to the sign-in page. Only the sign-in
- * and the two write routes accept `POST`; nothing accepts any other
+ * request without one by a `303` to the sign-in page, except a
+ * background call under the `/api/` path scheme (node P5-N017; D225),
+ * which is refused with a bare `401` instead: the script fetching it
+ * cannot act on a redirect to an HTML page. Only the sign-in and the
+ * two write routes accept `POST`; nothing accepts any other
  * method (V17). A `POST` the browser marks as cross-site
  * (`Sec-Fetch-Site`), or whose `Origin` names another host, is refused
  * (403); the pages' `Referrer-Policy: no-referrer` makes browsers send
@@ -170,6 +173,15 @@ function acceptsPost(path: string): boolean {
 
 export function isViewPath(path: string): boolean {
   return path === "/view" || path.startsWith("/view/");
+}
+
+/** A background call under the path scheme (`/view/<owner>/<repo>/api/…`,
+ * D225): an expired cookie answers it `401` with no body, never the
+ * `303` a document request gets, because the script fetching it
+ * cannot act on a redirect to an HTML sign-in page. */
+const API_PATH = /^\/view\/[^/]+\/[^/]+\/api\//;
+function isApiPath(path: string): boolean {
+  return API_PATH.test(path);
 }
 
 function nowSeconds(now: () => Date): number {
@@ -505,6 +517,9 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     const viewToken = config.ok ? config.viewToken : "";
     const value = getCookie(c, VIEW_COOKIE_NAME);
     if (!config.ok || !verifyViewCookie(viewToken, value, nowSeconds(now))) {
+      if (isApiPath(c.req.path)) {
+        return c.body(null, 401);
+      }
       return c.redirect(SIGN_IN_PATH, 303);
     }
     return next();
