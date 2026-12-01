@@ -39,6 +39,7 @@ describe("the Browser checks job finds its checks by a stated rule", () => {
     expect(findChecks(PREVIEW_DIR)).toEqual([
       "changedSinceCheck.ts",
       "dependencyHighlightCheck.ts",
+      "fullWidthCheck.ts",
       "nextAttentionCheck.ts",
       "ownerActionsCheck.ts",
       "selfUpdateCheck.ts",

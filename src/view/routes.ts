@@ -222,7 +222,7 @@ function simplePage(
 function signInPage(message: string | undefined): string {
   const body = [
     sourceLine(undefined, undefined),
-    "<main>",
+    '<main class="narrow">',
     "<h1>Sign in to the plan view</h1>",
     message ? `<p class="error">${escapeHtml(message)}</p>` : "",
     `<form method="post" action="${SIGN_IN_PATH}">`,
