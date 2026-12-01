@@ -10,7 +10,7 @@ import {
   scopeOf,
   stepsForStage,
 } from "../src/model/loop.js";
-import { StateStore } from "../src/model/store.js";
+import { journalPathFor, StateStore } from "../src/model/store.js";
 import { nodeSchema, type State } from "../src/model/schema.js";
 import {
   decision,
@@ -512,9 +512,7 @@ describe("task_next", () => {
     // The summary stays what the task set out to do; the journal says why.
     expect(t.summary).toBe("Build the part.");
     expect(
-      repo.files
-        .get(repo.heads.get("main")!)!
-        .get("orchestration/journal.jsonl"),
+      repo.files.get(repo.heads.get("main")!)!.get(journalPathFor(NOW)),
     ).toContain("task_next closed T001 as stale");
     // The node is free again, so it is the answer.
     expect(
@@ -614,7 +612,7 @@ describe("the claim and the close-out", () => {
     expect(repo.commits).toHaveLength(4);
     const journal = repo.files
       .get(repo.heads.get("main")!)!
-      .get("orchestration/journal.jsonl")!
+      .get(journalPathFor(NOW))!
       .trim()
       .split("\n")
       .map(

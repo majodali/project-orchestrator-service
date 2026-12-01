@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../src/httpApp.js";
-import { StateStore, WriteRefusedError } from "../src/model/store.js";
+import {
+  journalPathFor,
+  StateStore,
+  WriteRefusedError,
+} from "../src/model/store.js";
 import type { State } from "../src/model/schema.js";
 import { nodeActionSentence } from "../src/view/actions.js";
 import { sampleState, stateJson } from "./support/states.js";
@@ -82,7 +86,7 @@ function stateAtHead(repo: FakeRepository): State {
 
 function journalAtHead(repo: FakeRepository): Record<string, unknown>[] {
   const sha = repo.heads.get("main")!;
-  const text = repo.files.get(sha)!.get("orchestration/journal.jsonl") ?? "";
+  const text = repo.files.get(sha)!.get(journalPathFor(NOW)) ?? "";
   return text
     .split("\n")
     .filter((l) => l !== "")
@@ -211,7 +215,7 @@ describe("closing a decision", () => {
       "docs/backlog.md",
       "docs/plan-register.md",
       "docs/plan.md",
-      "orchestration/journal.jsonl",
+      journalPathFor(NOW),
       "orchestration/state.json",
     ]);
     const d = stateAtHead(repo).decisions.find((x) => x.id === "D001")!;

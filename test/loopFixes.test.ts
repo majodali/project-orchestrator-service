@@ -4,7 +4,7 @@ import { createApp } from "../src/httpApp.js";
 import { checkState, classifyAll } from "../src/model/check.js";
 import { candidates, offerOn } from "../src/model/loop.js";
 import { renderPlan } from "../src/model/render.js";
-import { StateStore } from "../src/model/store.js";
+import { journalPathFor, StateStore } from "../src/model/store.js";
 import { formatState, type State } from "../src/model/schema.js";
 import { summarizeCheckRuns } from "../src/planRegister/commitChecks.js";
 import {
@@ -264,9 +264,7 @@ describe("node_remove", () => {
       "P1-N003 removed: superseded by the rebuilt loop (no task: the owner's instruction)",
     );
     expect(
-      repo.files
-        .get(repo.heads.get("main")!)!
-        .get("orchestration/journal.jsonl"),
+      repo.files.get(repo.heads.get("main")!)!.get(journalPathFor(NOW)),
     ).toContain('node_remove P1-N003 \\"The part to plan\\"');
     const opened = await call(appOver(repo), "decision_open", {
       nodeId: null,
@@ -339,9 +337,7 @@ describe("node_remove", () => {
       "P2-N002",
     ]);
     expect(
-      repo.files
-        .get(repo.heads.get("main")!)!
-        .get("orchestration/journal.jsonl"),
+      repo.files.get(repo.heads.get("main")!)!.get(journalPathFor(NOW)),
     ).toContain(
       'removed P1-N001 \\"The line of work\\", P1-N002 \\"The part to build\\", P1-N003 \\"The part to plan\\"',
     );
@@ -976,9 +972,7 @@ describe("task_cost", () => {
     expect(t.model).toBe("recorded-model");
     expect(t.status).toBe("closed");
     expect(
-      repo.files
-        .get(repo.heads.get("main")!)!
-        .get("orchestration/journal.jsonl"),
+      repo.files.get(repo.heads.get("main")!)!.get(journalPathFor(NOW)),
     ).toContain(
       "task_cost T001: 1200 in, 300 out, 90000 cache read, 15000 cache write, recorded-model (transcript)",
     );
@@ -1090,7 +1084,7 @@ describe("a session's write needs a task", () => {
     expect(repo.commits.at(-1)!.message).toBe("P1-N002: node added (T001)");
     const events = repo.files
       .get(repo.heads.get("main")!)!
-      .get("orchestration/journal.jsonl")!
+      .get(journalPathFor(NOW))!
       .trim()
       .split("\n")
       .map((l) => JSON.parse(l) as { task: string | null; note: string });
@@ -1140,9 +1134,7 @@ describe("a session's write needs a task", () => {
       "P1-N003: held until the next milestone (no task: the owner's instruction)",
     );
     expect(
-      repo.files
-        .get(repo.heads.get("main")!)!
-        .get("orchestration/journal.jsonl"),
+      repo.files.get(repo.heads.get("main")!)!.get(journalPathFor(NOW)),
     ).toContain(
       '[no task; the owner\'s instruction: \\"Hold P1-N003 until the next milestone\\"]',
     );
