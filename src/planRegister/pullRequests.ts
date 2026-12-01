@@ -95,6 +95,10 @@ export interface EnsureMergedResult {
   merged: string[];
   /** Already merged before it. */
   already: string[];
+  /** Each merge's commit sha, one per entry of `merged`, in the same
+   * order (P2-N080, F5): the merge watch is opened on these, never on
+   * `already`, which this call did not merge. */
+  mergeCommits: Array<{ ref: string; sha: string }>;
 }
 
 /**
@@ -115,7 +119,11 @@ export async function ensureMerged(
     new Promise((resolve) => setTimeout(resolve, ms)),
   expected: ReadonlyMap<string, ExpectedHead> = new Map(),
 ): Promise<EnsureMergedResult> {
-  const result: EnsureMergedResult = { merged: [], already: [] };
+  const result: EnsureMergedResult = {
+    merged: [],
+    already: [],
+    mergeCommits: [],
+  };
   if (refs.length === 0) return result;
   const prs = client();
   for (const ref of [...new Set(refs)]) {
@@ -145,8 +153,9 @@ export async function ensureMerged(
         WHY_NOT[pr.mergeableState] ?? `GitHub reports ${pr.mergeableState}`,
       );
     }
-    await prs.merge(ref, pr.headSha);
+    const merge = await prs.merge(ref, pr.headSha);
     result.merged.push(ref);
+    result.mergeCommits.push({ ref, sha: merge.sha });
   }
   return result;
 }
