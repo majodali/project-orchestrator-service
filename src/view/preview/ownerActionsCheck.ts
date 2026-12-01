@@ -20,10 +20,14 @@
  *   3. a refused write (the store throws `WriteRefusedError`) shows
  *      the refusal in words, restores the button, and keeps the
  *      owner's typed note so they can try again (criterion 9);
- *   4. with scripts disabled, a node action form still works exactly
- *      as it does today: a real navigation, a real commit (criterion
- *      10, mirroring `selfUpdateCheck.ts`'s check 3 for a decision
- *      form).
+ *   4. with scripts disabled, a node action form still posts and
+ *      still commits (criterion 10, mirroring `selfUpdateCheck.ts`'s
+ *      check 3 for a decision form); since node P5-N021 (X4 of the
+ *      specification of P5-N003) the answer is the write's own JSON,
+ *      not a page to read — "what is dropped is the obligation to
+ *      work without the takeover" — so this no longer checks for a
+ *      committed page, only that the write itself still reaches the
+ *      store.
  *
  * Not checked here: the real 15-second `ACTION_TIMEOUT_MS` abort path
  * (`appScript.ts`) shares its wording and its recovery with the
@@ -244,6 +248,11 @@ interface Page {
   isVisible(selector: string): Promise<boolean>;
   isDisabled(selector: string): Promise<boolean>;
   inputValue(selector: string): Promise<string>;
+  url(): string;
+  waitForURL(
+    url: string | RegExp,
+    options?: { timeout?: number },
+  ): Promise<void>;
   /** A real function, run in the page over CDP: a *string* here would
    * be parsed by the page's own `eval`, which the strict CSP this
    * node adds (`script-src 'self'`, no `'unsafe-eval'`) refuses. */
@@ -468,8 +477,11 @@ async function main(): Promise<void> {
       server2.close();
     }
 
-    // 4. With scripts disabled, a node action form still works exactly
-    // as it did before this node (criterion 10).
+    // 4. With scripts disabled, a node action form still posts and
+    // commits (criterion 10); since node P5-N021 (X4) the answer is
+    // the write's own JSON, not a page carrying `[data-committed]`,
+    // so this checks the write itself (the branch's head commit moves),
+    // not a banner the browser has no script to show.
     {
       const context = await browser.newContext({
         viewport: { width: 1200, height: 800 },
@@ -485,13 +497,15 @@ async function main(): Promise<void> {
         res?.status() === 200,
         `status=${res?.status()}`,
       );
+      const before = repo.heads.get("main");
       await page.click(
         'form[data-node-action="approve-start"] button[type="submit"]',
       );
-      const committed = await page.textContent("[data-committed]");
+      await page.waitForURL(`${base}/view/node/P1-N002/action`);
       check(
-        "a node action form still commits with scripts disabled",
-        !!committed,
+        "a node action form still posts and commits with scripts disabled",
+        repo.heads.get("main") !== before,
+        `head moved: ${repo.heads.get("main") !== before}`,
       );
 
       await context.close();
