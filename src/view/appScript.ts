@@ -46,10 +46,21 @@
  * clears the panel. A poll's `replacePage` keeps the open panel
  * across the swap by re-fetching it once the new body is in.
  *
+ * `[data-next-attention]` (node P5-N019, X2): a click moves to the
+ * next node that needs the owner, in tree order (the server marks
+ * each with `data-attention` on its `li[data-node]`, ../treePage.ts).
+ * It opens every `<details>` ancestor of that node so its row is
+ * visible, scrolls it into view, and selects it the same way a title
+ * click does. From the node currently selected it moves to the next
+ * one after it in document order, wrapping to the first; with no
+ * selection, or none found, it starts from the first. A second click
+ * past the last one wraps around, so the control cycles.
+ *
  * Without this script a node's title is a plain `<a>` and navigates
  * to the node page; the panel itself is never fetched, so it and its
- * dependency links do not appear. Every action form is a plain HTML
- * form, posted and followed by the browser itself.
+ * dependency links do not appear, and `[data-next-attention]` does
+ * nothing (D223: the view requires the script). Every action form is
+ * a plain HTML form, posted and followed by the browser itself.
  */
 
 // Chosen together with `routes.ts`'s `VERSION_CACHE_MS` so a commit
@@ -187,12 +198,55 @@ export const VIEW_APP_SCRIPT = `(function () {
     markSelected(null);
   }
 
+  /** Every node needing the owner, in tree order (document order, the
+   * server renders depth-first). */
+  function attentionNodes() {
+    return Array.prototype.slice.call(
+      document.querySelectorAll("li[data-node][data-attention]"),
+    );
+  }
+
+  /** Opens every \`<details>\` an element sits inside, so its row shows
+   * without the owner folding anything by hand. */
+  function unfoldTo(el) {
+    var p = el.parentElement;
+    while (p) {
+      if (p.tagName === "DETAILS") p.open = true;
+      p = p.parentElement;
+    }
+  }
+
+  function goToNextAttention() {
+    var nodes = attentionNodes();
+    if (nodes.length === 0) return;
+    var panel = panelContainer();
+    var selected = panel ? panel.getAttribute("data-selected") : null;
+    var at = -1;
+    if (selected) {
+      for (var i = 0; i < nodes.length; i++) {
+        if (nodes[i].getAttribute("data-node") === selected) {
+          at = i;
+          break;
+        }
+      }
+    }
+    var target = nodes[(at + 1) % nodes.length];
+    unfoldTo(target);
+    selectNode(target.getAttribute("data-node"));
+    target.scrollIntoView({ block: "center" });
+  }
+
   document.addEventListener("click", function (ev) {
     var target = ev.target;
     if (!target || typeof target.closest !== "function") return;
     if (target.closest("[data-panel-close]")) {
       ev.preventDefault();
       closePanel();
+      return;
+    }
+    if (target.closest("[data-next-attention]")) {
+      ev.preventDefault();
+      goToNextAttention();
       return;
     }
     var selector = target.closest("[data-select]");

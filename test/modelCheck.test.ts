@@ -5,8 +5,10 @@ import {
   checkRepository,
   checkState,
   classifyAll,
+  recentlyFinished,
   type Finding,
 } from "../src/model/check.js";
+import { task } from "./support/states.js";
 import {
   renderBacklog,
   renderPlan,
@@ -371,6 +373,66 @@ describe("checkState", () => {
     expect(found).toContainEqual(
       expect.stringContaining("7 D003 is open and carries a decision date"),
     );
+  });
+});
+
+describe("recentlyFinished (D222's quasi-status)", () => {
+  const NOW = Date.parse("2026-11-10T12:00:00Z");
+
+  it("is true when the node's own task closed within 24 hours", () => {
+    const s = state();
+    s.tasks.push(
+      task({ id: "T001", node: "P1-N003", closed: "2026-11-10T06:00:00Z" }),
+    );
+    const n = s.nodes.find((x) => x.id === "P1-N003")!;
+    expect(recentlyFinished(n, s, NOW)).toBe(true);
+  });
+
+  it("is false when the task closed more than 24 hours ago", () => {
+    const s = state();
+    s.tasks.push(
+      task({ id: "T001", node: "P1-N003", closed: "2026-11-09T06:00:00Z" }),
+    );
+    const n = s.nodes.find((x) => x.id === "P1-N003")!;
+    expect(recentlyFinished(n, s, NOW)).toBe(false);
+  });
+
+  it("ignores a task closed in the future relative to `nowMs`", () => {
+    const s = state();
+    s.tasks.push(
+      task({ id: "T001", node: "P1-N003", closed: "2026-11-11T06:00:00Z" }),
+    );
+    const n = s.nodes.find((x) => x.id === "P1-N003")!;
+    expect(recentlyFinished(n, s, NOW)).toBe(false);
+  });
+
+  it("ignores another node's task", () => {
+    const s = state();
+    s.tasks.push(
+      task({ id: "T001", node: "P1-N001", closed: "2026-11-10T06:00:00Z" }),
+    );
+    const n = s.nodes.find((x) => x.id === "P1-N003")!;
+    expect(recentlyFinished(n, s, NOW)).toBe(false);
+  });
+
+  it("is true for a node that reached done today, with no task of its own recorded", () => {
+    const s = state();
+    const n = s.nodes.find((x) => x.id === "P1-N002")!; // done, no task
+    n.done = "2026-11-10"; // same UTC date as `NOW`
+    expect(recentlyFinished(n, s, NOW)).toBe(true);
+  });
+
+  it("is false for a node done on an earlier day", () => {
+    const s = state();
+    const n = s.nodes.find((x) => x.id === "P1-N002")!;
+    expect(n.done).toBe("2026-11-01"); // the fixture's own done date
+    expect(recentlyFinished(n, s, NOW)).toBe(false);
+  });
+
+  it("is false for a node with no task and no done date", () => {
+    const s = state();
+    const n = s.nodes.find((x) => x.id === "P1-N003")!;
+    expect(recentlyFinished(n, s, NOW)).toBe(false);
   });
 });
 

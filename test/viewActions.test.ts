@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/httpApp.js";
 import { StateStore, WriteRefusedError } from "../src/model/store.js";
 import type { State } from "../src/model/schema.js";
+import { nodeActionSentence } from "../src/view/actions.js";
 import { sampleState, stateJson } from "./support/states.js";
 import type { CommitChecks } from "../src/planRegister/commitChecks.js";
 import {
@@ -148,6 +149,45 @@ describe("the forms on the pages", () => {
     expect(html).toContain('href="/view/node/P1-N003#D001">answer</a>');
     expect(html).toContain('data-decision-form="D009"');
     expect(html).toContain('action="/view/decision/D009/close"');
+  });
+});
+
+describe("nodeActionSentence", () => {
+  it("names the step lifting a hold offers next, when something else still gates it", () => {
+    const state = sampleState();
+    const gated = state.nodes.find((n) => n.id === "P1-N003")!;
+    expect(nodeActionSentence("lift-hold", gated, state)).toBe(
+      "P1-N003 then decision D001 is open on it; the owner answers it in the view.",
+    );
+  });
+
+  it("names the step approving a start offers next", () => {
+    const state = sampleState();
+    const approve = state.nodes.find((n) => n.id === "P1-N008")!;
+    expect(nodeActionSentence("approve-start", approve, state)).toBe(
+      "P1-N008 then offers execute or break down to the implementer next, starting without you.",
+    );
+  });
+
+  it("says a node becomes done and names its pull request, or that it carries none", () => {
+    const state = sampleState();
+    const noPr = state.nodes.find((n) => n.id === "P1-N004")!;
+    state.tasks = state.tasks.filter((t) => t.node !== "P1-N004");
+    expect(nodeActionSentence("accept-review", noPr, state)).toBe(
+      "P1-N004 becomes done, and it carries no pull request to merge.",
+    );
+    const withPr = state.nodes.find((n) => n.id === "P1-N002")!;
+    expect(nodeActionSentence("accept-review", withPr, state)).toBe(
+      "P1-N002 becomes done, and pull request majodali/project-orchestrator-service#18 is merged.",
+    );
+  });
+
+  it("shows the sentence beside the button on the node page", async () => {
+    const app = appOver(repoWith());
+    const onNodePage = await get(app, "/view/node/P1-N003");
+    expect(onNodePage.html).toContain(
+      'data-action-sentence="lift-hold">P1-N003 then decision D001 is open on it',
+    );
   });
 });
 

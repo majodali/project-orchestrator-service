@@ -170,6 +170,37 @@ export function classifyAll(state: State): Map<string, NodeClass> {
   return new Map(state.nodes.map((n) => [n.id, classifyNode(n, byId, open)]));
 }
 
+/** How long a node carries the quasi-status after finishing (D222): not
+ * a stage, derived from a timestamp, gating nothing. */
+export const QUASI_STATUS_HOURS = 24;
+
+/** D222's quasi-status: a node whose own task closed, or which itself
+ * reached `done`, within `QUASI_STATUS_HOURS` of `nowMs`. A node's own
+ * tasks are the ones recorded with its id, which for most nodes means
+ * its plan, specify or execute tasks; `done` catches a parent finished
+ * by a check child's verify task, recorded under the check node, not
+ * the parent. The `done` date carries no time of day, so it counts as
+ * recent for the whole day it names. */
+export function recentlyFinished(
+  node: Node,
+  state: State,
+  nowMs: number,
+): boolean {
+  const limitMs = QUASI_STATUS_HOURS * 3600 * 1000;
+  const recentTaskClose = state.tasks.some((t) => {
+    if (t.node !== node.id || t.closed === null) return false;
+    const closedMs = Date.parse(t.closed);
+    return (
+      Number.isFinite(closedMs) &&
+      nowMs - closedMs >= 0 &&
+      nowMs - closedMs <= limitMs
+    );
+  });
+  if (recentTaskClose) return true;
+  if (node.done === null) return false;
+  return node.done === new Date(nowMs).toISOString().slice(0, 10);
+}
+
 function zodFindings(error: ZodError): Finding[] {
   return error.issues.map((issue) => ({
     severity: "violation" as const,

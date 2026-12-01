@@ -94,7 +94,7 @@ describe("the tree page", () => {
     expect(html).toContain('<script src="/view/app.js" defer></script>');
   });
 
-  it("opens with the counts and the project decisions, then the tree as the primary view", async () => {
+  it("opens with the counts and the project decisions, then the tree as the primary view, no lists ahead of it (P5-N019, X2)", async () => {
     const { html } = await get(appOver(sampleRepo()), "/view");
     expect(html).toContain('data-count-owner="2"');
     expect(html).toContain('data-count-decisions="2"');
@@ -105,11 +105,53 @@ describe("the tree page", () => {
     expect(all(html, "data-open-decision")[0]).toContain(
       "D002 A project decision with no node? Default: yes",
     );
-    expect(html.indexOf("data-summary")).toBeLessThan(
-      html.indexOf("data-landing"),
+    // The three lists ("Needs you", "Ready", "Running") are gone: the
+    // summary's counts and the project decisions lead straight into
+    // the tree, with the "next" control between them.
+    expect(html).not.toContain("data-landing");
+    expect(html).not.toContain("data-needs-you");
+    expect(html).not.toContain("data-ready");
+    expect(html).not.toContain("data-running");
+    // The CSS in `<head>` also names `[data-attention-control]`, so the
+    // search starts after `data-summary`, the body's first marker.
+    const summaryAt = html.indexOf("data-summary");
+    const controlAt = html.indexOf("data-attention-control", summaryAt);
+    expect(summaryAt).toBeLessThan(controlAt);
+    expect(controlAt).toBeLessThan(html.indexOf("data-tree", controlAt));
+  });
+
+  it("offers the control that moves to the next node that needs the owner, counted and enabled when something does", async () => {
+    const { html } = await get(appOver(sampleRepo()), "/view");
+    // Two gated and one open decision on a node below: three nodes
+    // whose own status needs the owner (P1-N003 and P1-N008 are
+    // gated; P1-N003 also carries the open decision, so it counts
+    // once).
+    expect(html).toContain(
+      '<button type="button" data-next-attention>Next node that needs you (2)</button>',
     );
-    expect(html.indexOf("data-landing")).toBeLessThan(
-      html.indexOf("data-tree"),
+  });
+
+  it("disables the control when nothing needs the owner", async () => {
+    const state: State = {
+      schema: 0,
+      project: "majodali/project-orchestrator",
+      nodes: [
+        node({
+          id: "P1-N001",
+          title: "A quiet root",
+          stage: "done",
+          done: "2026-01-01",
+        }),
+      ],
+      tasks: [],
+      decisions: [],
+    };
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), "/view");
+    expect(html).toContain(
+      '<button type="button" data-next-attention disabled>Nothing needs you</button>',
     );
   });
 
@@ -174,6 +216,34 @@ describe("the tree page", () => {
       tree.indexOf('data-node="P1-N003"'),
     );
     expect(doneRow).not.toContain("attention");
+    // Only a node whose own status needs the owner carries the
+    // control's own hook (the "next" button, ../src/view/appScript.ts).
+    expect(gatedRow).toContain("data-attention");
+    expect(doneRow).not.toContain("data-attention");
+  });
+
+  it("carries a count of the ready and the recently finished below each ancestor, and a mark on the node itself (D222, P5-N019, X2)", async () => {
+    const { html } = await get(appOver(sampleRepo()), "/view");
+    const tree = html.slice(html.indexOf("data-tree"));
+    // P1-N006 is the only ready node below the root; T001 and T003
+    // closed on P1-N002 at exactly `NOW` (./support/states.ts's
+    // `task`), so it is quasi-finished.
+    expect(tree).toMatch(
+      /<li data-node="P1-N001"><details open><summary class="">[^]*?data-below-ready="1"/,
+    );
+    expect(tree).toContain('data-below-quasi="1"');
+    const doneRow = tree.slice(
+      tree.indexOf('data-node="P1-N002"'),
+      tree.indexOf('data-node="P1-N003"'),
+    );
+    expect(doneRow).toContain(
+      '<span class="flag f-quasi" data-quasi>recently finished</span>',
+    );
+    const readyRow = tree.slice(
+      tree.indexOf('data-node="P1-N006"'),
+      tree.indexOf('data-node="P1-N007"'),
+    );
+    expect(readyRow).not.toContain("data-quasi");
   });
 
   it("unfolds the paths to what waits on the owner by default, and the other modes on request", async () => {
