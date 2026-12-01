@@ -16,6 +16,7 @@ import {
   classifyAll,
   type Finding,
 } from "./model/check.js";
+import { originsOfDecisions } from "./model/decisionOrigins.js";
 import {
   COST_SOURCES,
   STAGES,
@@ -540,6 +541,66 @@ export function registerStateTools(
           ),
           openDecisions: state.decisions.filter((d) => d.chosen === null),
           openTasks: state.tasks.filter((t) => t.status === "open"),
+        });
+      }),
+  );
+
+  server.registerTool(
+    "open_decisions",
+    {
+      title: "The open decisions",
+      description:
+        "Answers every open decision — or, with `node`, one node's own — without " +
+        "reading the whole state file: each with the node's title, the question, " +
+        "options and default, and the task and session that raised it.",
+      inputSchema: {
+        ref: z
+          .string()
+          .optional()
+          .describe("A branch, tag or SHA; default: the default branch."),
+        node: nodeId
+          .optional()
+          .describe("Answer only this node's own open decisions."),
+      },
+    },
+    async ({ ref, node }) =>
+      run(async () => {
+        const read = await store().read(ref);
+        if (read.state === null) {
+          return toolError(
+            `orchestration/state.json at ${read.sha} does not validate:\n${findingsText(read.findings)}`,
+          );
+        }
+        const state = read.state;
+        if (node !== undefined && !state.nodes.some((n) => n.id === node)) {
+          return toolError(
+            `no node ${node} in orchestration/state.json at ${read.sha}`,
+          );
+        }
+        const open = state.decisions.filter(
+          (d) => d.chosen === null && (node === undefined || d.node === node),
+        );
+        const journalText = await store().readJournalAt(read.sha);
+        const origins = originsOfDecisions(journalText, open);
+        const titleOf = new Map(state.nodes.map((n) => [n.id, n.title]));
+        return ok({
+          ref: read.ref,
+          sha: read.sha,
+          fetchedAt: read.fetchedAt,
+          decisions: open.map((d) => {
+            const origin = origins.get(d.id) ?? { task: null, session: null };
+            return {
+              id: d.id,
+              node: d.node,
+              nodeTitle: d.node === null ? null : (titleOf.get(d.node) ?? null),
+              question: d.question,
+              options: d.options,
+              default: d.default,
+              rationale: d.rationale,
+              task: origin.task,
+              session: origin.session,
+            };
+          }),
         });
       }),
   );
