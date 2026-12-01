@@ -19,6 +19,9 @@ export interface NodeUpdateInput {
   /** A hold to set, or null to lift it. */
   hold?: Hold | null;
   start?: Node["start"];
+  /** Which step a `specified` node offers next, `execute` or `break
+   * down` (P2-N071). Not part of the node's scope. */
+  nextStep?: Node["nextStep"];
   outcome?: string;
   title?: string;
   /** The repository the node's work is claimed from, `owner/name`, or
@@ -126,6 +129,10 @@ export function updateNode(
   if (input.start !== undefined && input.start !== n.start) {
     changes.push(`start ${input.start}`);
     n.start = input.start;
+  }
+  if (input.nextStep !== undefined && input.nextStep !== n.nextStep) {
+    changes.push(`nextStep ${input.nextStep}`);
+    n.nextStep = input.nextStep;
   }
   if (input.outcome !== undefined) {
     changes.push("outcome");

@@ -501,6 +501,12 @@ export function registerStateTools(
           .optional()
           .describe("A hold to set, or null to lift it."),
         start: z.enum(["auto", "approve"]).optional(),
+        nextStep: z
+          .enum(["execute", "break down"])
+          .optional()
+          .describe(
+            "Which step a `specified` node offers next, `execute` or `break down`. Not part of the node's scope.",
+          ),
         outcome: z.string().min(1).optional(),
         title: z.string().min(1).optional(),
         repository: z
@@ -933,6 +939,12 @@ export function registerStateTools(
           })
           .optional()
           .describe("The documents a plan or specify step delivers."),
+        next: z
+          .enum(["execute", "break down"])
+          .optional()
+          .describe(
+            "What a `plan` or `specify` step closing `closed` says the node offers next. A `specify` step closing `closed` must give it.",
+          ),
         branch: z
           .string()
           .min(1)
