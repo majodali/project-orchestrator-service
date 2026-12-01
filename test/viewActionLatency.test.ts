@@ -135,7 +135,7 @@ function get(app: ReturnType<typeof createApp>, path: string) {
 }
 
 describe("the round trips the owner's click causes, by part", () => {
-  it("a write whose fire check finds nothing to fire: 9 round trips", async () => {
+  it("a write whose fire check finds nothing to fire: 13 round trips", async () => {
     // D001 is on P1-N003, a held node; closing it does not newly offer
     // a step, so the fire check (settings enabled) reads the state,
     // the settings and the journal, but decideFires finds no attempt.
@@ -167,12 +167,21 @@ describe("the round trips the owner's click causes, by part", () => {
     // write(): resolve + read(state) + read(journal) + commit = 4.
     // checkFire(): store.read() [resolve+read(state)] + readSettingsAt
     // [read] + readJournalAt [read, bounded at two periods: the
-    // previous calendar month and the current one, P2-N133] = 4, then
-    // decideFires finds no attempt since nothing is newly offered.
-    expect(counts(repo)).toEqual({ resolve: 2, read: 6, commit: 1, total: 9 });
+    // previous calendar month and the current one, P2-N133] = 5, the
+    // settings are enabled and decideFires needs the journal to find
+    // no attempt. The merge watch check runs right after it (P2-N080,
+    // F7): store.read() [resolve+read(state)] + readJournalAt [read,
+    // the same two periods] = 4, finding no open watch and making no
+    // GitHub call.
+    expect(counts(repo)).toEqual({
+      resolve: 3,
+      read: 9,
+      commit: 1,
+      total: 13,
+    });
   });
 
-  it("a node action that lifts a hold and fires exactly one task: 17 round trips", async () => {
+  it("a node action that lifts a hold and fires exactly one task: 21 round trips", async () => {
     const repo = repoAt(heldPlannedState(), FIRE_SETTINGS);
     const store = new StateStore({
       reader: repo,
@@ -213,12 +222,15 @@ describe("the round trips the owner's click causes, by part", () => {
     // write (4) + the fire check's state/settings/journal reads (1
     // resolve + 4 read: state, settings, and the journal's two
     // periods, P2-N133) + the fired and fire-session journal lines,
-    // each its own commit (1 resolve + 1 read + 1 commit, twice).
+    // each its own commit (1 resolve + 1 read + 1 commit, twice) + the
+    // merge watch check right after it (P2-N080, F7): store.read()
+    // [resolve+read(state)] + readJournalAt [read, the same two
+    // periods] = 4, finding no open watch.
     expect(counts(repo)).toEqual({
-      resolve: 5,
-      read: 9,
+      resolve: 6,
+      read: 12,
       commit: 3,
-      total: 17,
+      total: 21,
     });
     // The Secrets Manager read and the fire endpoint's own call are
     // not GitHub round trips, so they are not in the count above; they

@@ -1,7 +1,15 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  copyFileSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import { findChecks } from "../src/view/preview/runBrowserChecks.js";
 
@@ -13,6 +21,10 @@ import { findChecks } from "../src/view/preview/runBrowserChecks.js";
  * the workflow's wiring statically; it never launches a real browser
  * or GitHub Actions run itself — the pull request's own real runs are
  * the proof of criterion 3 (docs/backlog.md names them).
+ *
+ * Node P5-N039: the rule's expected result is read from the folder
+ * here, never written as a list of names, so a new check needs no
+ * edit to this file either (docs/runbook.md, "Pull-request checks").
  */
 
 const REPO_ROOT = path.resolve(fileURLToPath(import.meta.url), "..", "..");
@@ -21,6 +33,8 @@ const WORKFLOW = readFileSync(
   "utf-8",
 );
 const PREVIEW_DIR = path.join(REPO_ROOT, "src", "view", "preview");
+const RUN_BROWSER_CHECKS = path.join(PREVIEW_DIR, "runBrowserChecks.ts");
+const TSX = path.join(REPO_ROOT, "node_modules", ".bin", "tsx");
 
 function jobBlock(name: string): string {
   const jobs = WORKFLOW.slice(WORKFLOW.indexOf("\njobs:\n"));
@@ -30,37 +44,26 @@ function jobBlock(name: string): string {
   return block;
 }
 
+let emptyDir: string | undefined;
+afterEach(() => {
+  if (emptyDir) rmSync(emptyDir, { recursive: true, force: true });
+  emptyDir = undefined;
+});
+
 describe("the Browser checks job finds its checks by a stated rule", () => {
-  it("picks up every *Check.ts file directly under src/view/preview/", () => {
-    // changedSinceCheck.ts and nextAttentionCheck.ts predate P5-N031
-    // and were missing from this list before this node (P5-N020)
-    // found the drift while adding treeSkeletonCheck.ts; the rule
-    // itself (findChecks) already covered them, unaffected.
-    expect(findChecks(PREVIEW_DIR)).toEqual([
-      "changedSinceCheck.ts",
-      "dependencyHighlightCheck.ts",
-      "fullWidthCheck.ts",
-      "nextAttentionCheck.ts",
-      "ownerActionsCheck.ts",
-      "selfUpdateCheck.ts",
-      "treeSkeletonCheck.ts",
-    ]);
+  it("picks up exactly the *Check.ts files the folder holds, naming none of them here", () => {
+    const expected = readdirSync(PREVIEW_DIR)
+      .filter((name) => name.endsWith("Check.ts"))
+      .sort();
+    expect(expected.length).toBeGreaterThan(0);
+    expect(findChecks(PREVIEW_DIR)).toEqual(expected);
   });
 
   it("ignores files in the directory that are not a check", () => {
     const nonChecks = readdirSync(PREVIEW_DIR).filter(
       (name) => !name.endsWith("Check.ts"),
     );
-    // fixtureSet.ts, preview.ts, shots.ts and runBrowserChecks.ts
-    // itself: helpers, never run as a check.
-    expect(nonChecks).toEqual(
-      expect.arrayContaining([
-        "fixtureSet.ts",
-        "preview.ts",
-        "shots.ts",
-        "runBrowserChecks.ts",
-      ]),
-    );
+    expect(nonChecks.length).toBeGreaterThan(0);
     for (const name of nonChecks)
       expect(findChecks(PREVIEW_DIR)).not.toContain(name);
   });
@@ -68,6 +71,23 @@ describe("the Browser checks job finds its checks by a stated rule", () => {
   it("would pick up a new check added under the same rule, with no code change", () => {
     const checks = findChecks(PREVIEW_DIR);
     expect(checks.every((name) => name.endsWith("Check.ts"))).toBe(true);
+  });
+
+  it("fails rather than pass when the folder holds no check at all", () => {
+    // A copy of the real script in an otherwise empty directory: its
+    // own rule (findChecks) finds nothing there but itself, which does
+    // not match *Check.ts, so this exercises the same failure path an
+    // emptied src/view/preview/ would hit, with no change to the
+    // script under test.
+    emptyDir = mkdtempSync(path.join(tmpdir(), "browser-checks-empty-"));
+    const scriptCopy = path.join(emptyDir, "runBrowserChecks.ts");
+    copyFileSync(RUN_BROWSER_CHECKS, scriptCopy);
+
+    expect(findChecks(emptyDir)).toEqual([]);
+
+    const result = spawnSync(TSX, [scriptCopy], { encoding: "utf-8" });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/no browser check/);
   });
 });
 

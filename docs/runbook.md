@@ -1725,7 +1725,10 @@ whose name ends in `Check.ts` (today `ownerActionsCheck.ts`,
 every one of them, each against the view served from its own
 in-memory fixture, through `npm run view:browser-checks`
 (`src/view/preview/runBrowserChecks.ts`); a new check named this way
-runs with no change to the workflow or to that script. As with
+runs with no change to the workflow or to that script, and needs no
+edit to `test/browserChecksWorkflow.test.ts` either, which reads the
+same folder for its expected list instead of naming checks by hand
+(node P5-N039). As with
 `Format`, the owner adds this job to the required list above only
 once every open pull request carries it — `Format`'s own addition on
 2026-12-01 held two open pull requests whose commits predated the job,

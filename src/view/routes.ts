@@ -108,7 +108,12 @@ import {
 import { expectedHeads, pullRequestsOf } from "../model/loop.js";
 import { requirePendingDocs } from "../pendingDocs.js";
 import { defaultFireRuntime } from "../fire/default.js";
-import { runFireCheck, type FireRuntime } from "../fire/run.js";
+import {
+  appendMergeWatchLines,
+  runFireCheck,
+  runMergeWatchCheck,
+  type FireRuntime,
+} from "../fire/run.js";
 import { OTHER_ANSWER } from "./actions.js";
 import { PageReadError, ShaPathCache, readPageFiles } from "./commitRead.js";
 import type { PageFiles } from "./commitRead.js";
@@ -414,6 +419,17 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     } catch (err) {
       console.error(
         "fire check failed:",
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+    // The merge watch (P2-N080): its own export, run at this same
+    // place, guarded on its own and never behind the fire settings'
+    // `enabled` (F7).
+    try {
+      await runMergeWatchCheck(store(), runtime, { session: VIEW_SESSION });
+    } catch (err) {
+      console.error(
+        "merge watch check failed:",
         err instanceof Error ? err.message : String(err),
       );
     }
@@ -1079,18 +1095,19 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       // clean against the invariants, and only once even if the
       // branch moves and the write retries (P4-N073).
       let merged: string[] = [];
+      let mergeCommits: Array<{ ref: string; sha: string }> = [];
       const step =
         input.stage === "done"
           ? async (state: State): Promise<void> => {
               await requirePendingDocs(store(), pullRequests, state, id);
-              merged = (
-                await ensureMerged(
-                  pullRequests,
-                  pullRequestsOf(state, id),
-                  undefined,
-                  expectedHeads(state, id),
-                )
-              ).merged;
+              const ensured = await ensureMerged(
+                pullRequests,
+                pullRequestsOf(state, id),
+                undefined,
+                expectedHeads(state, id),
+              );
+              merged = ensured.merged;
+              mergeCommits = ensured.mergeCommits;
             }
           : undefined;
       let result: WriteResult;
@@ -1110,6 +1127,16 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
           throw new WriteRefusedError(err.findings, merged);
         }
         throw err;
+      }
+      if (mergeCommits.length > 0) {
+        await appendMergeWatchLines(
+          store(),
+          mergeCommits,
+          id,
+          null,
+          VIEW_SESSION,
+          now(),
+        );
       }
       await checkFire();
       return writeAnswer(c, reader(), result, written!, id, null);

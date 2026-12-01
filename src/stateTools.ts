@@ -89,7 +89,12 @@ import { findPreviewDeploy, loadPreviewDeploys } from "./previewDeploys.js";
 import { GithubFetchError } from "./planRegister/registerFetcher.js";
 import { requirePendingDocs } from "./pendingDocs.js";
 import { defaultFireRuntime } from "./fire/default.js";
-import { runFireCheck, type FireRuntime } from "./fire/run.js";
+import {
+  appendMergeWatchLines,
+  runFireCheck,
+  runMergeWatchCheck,
+  type FireRuntime,
+} from "./fire/run.js";
 
 /** What every enlisted session is told when it connects: the loop's
  * protocol, since nothing else reaches a session that was simply
@@ -397,12 +402,28 @@ export function registerStateTools(
    * error — the write already committed correctly; firing is a side
    * effect of it, not part of it. */
   const checkFire = async (session?: string): Promise<void> => {
+    let runtime: FireRuntime | undefined;
     try {
-      const runtime = fireRuntime();
-      if (!runtime) return;
+      runtime = fireRuntime();
+    } catch (err) {
+      console.error("fire check failed:", describeError(err));
+      return;
+    }
+    if (!runtime) return;
+    try {
       await runFireCheck(store(), runtime, { session: session ?? null });
     } catch (err) {
       console.error("fire check failed:", describeError(err));
+    }
+    // The merge watch (P2-N080): its own export, run at this same
+    // place, guarded on its own and never behind the fire settings'
+    // `enabled` (F7).
+    try {
+      await runMergeWatchCheck(store(), runtime, {
+        session: session ?? null,
+      });
+    } catch (err) {
+      console.error("merge watch check failed:", describeError(err));
     }
   };
 
@@ -677,6 +698,7 @@ export function registerStateTools(
       run(async () => {
         let changes: string[] = [];
         let merged: string[] = [];
+        let mergeCommits: Array<{ ref: string; sha: string }> = [];
         const paths = [input.docs?.plan, input.docs?.spec].filter(
           (p): p is string => typeof p === "string",
         );
@@ -705,14 +727,14 @@ export function registerStateTools(
                   state,
                   input.nodeId,
                 );
-                merged = (
-                  await ensureMerged(
-                    pullRequests,
-                    pullRequestsOf(state, input.nodeId),
-                    undefined,
-                    expectedHeads(state, input.nodeId),
-                  )
-                ).merged;
+                const ensured = await ensureMerged(
+                  pullRequests,
+                  pullRequestsOf(state, input.nodeId),
+                  undefined,
+                  expectedHeads(state, input.nodeId),
+                );
+                merged = ensured.merged;
+                mergeCommits = ensured.mergeCommits;
               }
             : undefined;
         let result: WriteResult;
@@ -732,6 +754,16 @@ export function registerStateTools(
             throw new WriteRefusedError(err.findings, merged);
           }
           throw err;
+        }
+        if (mergeCommits.length > 0) {
+          await appendMergeWatchLines(
+            store(),
+            mergeCommits,
+            input.nodeId,
+            input.task ?? null,
+            input.session ?? null,
+            now(),
+          );
         }
         return afterWrite(
           result,
@@ -1276,6 +1308,8 @@ export function registerStateTools(
         // and the write retries (P4-N073).
         let pr: string | undefined = input.pr;
         let merged: string[] = [];
+        let mergeCommits: Array<{ ref: string; sha: string }> = [];
+        let mergedNodeId: string | undefined;
         let headAtClose: string | undefined;
         const step = async (state: State): Promise<void> => {
           const task = state.tasks.find((t) => t.id === input.taskId);
@@ -1301,14 +1335,15 @@ export function registerStateTools(
           if (verified !== null) {
             await requirePendingDocs(store(), pullRequests, state, verified);
           }
-          merged = (
-            await ensureMerged(
-              pullRequests,
-              toMerge,
-              undefined,
-              verified === null ? new Map() : expectedHeads(state, verified),
-            )
-          ).merged;
+          const ensured = await ensureMerged(
+            pullRequests,
+            toMerge,
+            undefined,
+            verified === null ? new Map() : expectedHeads(state, verified),
+          );
+          merged = ensured.merged;
+          mergeCommits = ensured.mergeCommits;
+          mergedNodeId = verified ?? headNode.id;
           // An execute step's pull request waits for its verification.
           // Its head at this close is recorded as the task's commit:
           // the merge later refuses a pull request that has moved on,
@@ -1348,6 +1383,16 @@ export function registerStateTools(
           throw err;
         }
         const done = closed!;
+        if (mergeCommits.length > 0) {
+          await appendMergeWatchLines(
+            store(),
+            mergeCommits,
+            mergedNodeId!,
+            input.taskId,
+            input.session ?? null,
+            now(),
+          );
+        }
         return afterWrite(
           result,
           {

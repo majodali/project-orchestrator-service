@@ -554,7 +554,11 @@ describe("done needs the pull request merged", () => {
         waits.push(ms);
       },
     );
-    expect(result).toEqual({ merged: [PR], already: [] });
+    expect(result).toEqual({
+      merged: [PR],
+      already: [],
+      mergeCommits: [{ ref: PR, sha: "m".repeat(40) }],
+    });
     expect(waits).toEqual([1000, 1000]);
     const closed = new FakePullRequests();
     closed.set(PR, { open: false });
@@ -571,7 +575,7 @@ describe("done needs the pull request merged", () => {
       ensureMerged(() => {
         throw new Error("not configured");
       }, []),
-    ).resolves.toEqual({ merged: [], already: [] });
+    ).resolves.toEqual({ merged: [], already: [], mergeCommits: [] });
   });
 });
 
@@ -703,8 +707,9 @@ describe("close validated before its pull request is merged (P4-N073)", () => {
       pr: "majodali/project-orchestrator#901",
       merged: ["majodali/project-orchestrator#901"],
     });
-    // The someone-else commit, then the real one.
-    expect(repo.commits).toHaveLength(commitsBefore + 2);
+    // The someone-else commit, then the real one, then the merge
+    // watch's own journal line (P2-N080).
+    expect(repo.commits).toHaveLength(commitsBefore + 3);
   });
 
   it("names the merged pull request in the refusal when a later attempt's trial finds a violation after the step ran", async () => {
