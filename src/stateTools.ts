@@ -266,7 +266,21 @@ const sessionField = z
   .optional()
   .describe("Who is writing: the session's own name, recorded in the journal.");
 
-function nodeSummary(n: Node, cls: string): Record<string, unknown> {
+/** The node index (P2-N081 §1): what bare `plan_read` answers for
+ * each node, bounded to `ANSWER_BUDGETS.nodeIndex` regardless of plan
+ * size — no note, no outcome. */
+function nodeIndexEntry(n: Node, cls: string): Record<string, unknown> {
+  return {
+    id: n.id,
+    title: n.title,
+    stage: n.stage,
+    class: cls,
+  };
+}
+
+/** The ten fields `plan_read` answered for every node before P2-N081;
+ * now what `detail: true` answers. */
+function nodeDetail(n: Node, cls: string): Record<string, unknown> {
   return {
     id: n.id,
     title: n.title,
@@ -424,8 +438,12 @@ export function registerStateTools(
       title: "Read the plan",
       description:
         "Reads orchestration/state.json of the coordinating repository at a ref " +
-        "(default: the default branch) and answers every node with its class, " +
-        "or one node in full with its tasks and decisions when `node` is given. " +
+        "(default: the default branch). Bare, `nodes` answers each node as the " +
+        "node index — `id`, `title`, `stage`, `class` only, under a budget that " +
+        "does not grow with plan size; pass `detail: true` to answer instead the " +
+        "ten fields this tool answered before P2-N081 (adds `outcome`, `parent`, " +
+        "`after`, `hold`, `start`, `done`). `node` answers that one node whole — " +
+        "its note, tasks, decisions, children and `neededBy` — under no budget. " +
         "Carries the commit SHA the file was read at.",
       inputSchema: {
         ref: z
@@ -433,9 +451,16 @@ export function registerStateTools(
           .optional()
           .describe("A branch, tag or SHA; default: the default branch."),
         node: nodeId.optional().describe("One node to answer in full."),
+        detail: z
+          .boolean()
+          .optional()
+          .describe(
+            "Bare only: answer every node's ten fields (today's default before " +
+              "P2-N081) instead of the four-field node index. Ignored with `node`.",
+          ),
       },
     },
-    async ({ ref, node }) =>
+    async ({ ref, node, detail }) =>
       run(async () => {
         const read = await store().read(ref);
         if (read.state === null) {
@@ -488,7 +513,11 @@ export function registerStateTools(
         }
         return ok({
           ...base,
-          nodes: state.nodes.map((n) => nodeSummary(n, classes.get(n.id)!)),
+          nodes: state.nodes.map((n) =>
+            detail
+              ? nodeDetail(n, classes.get(n.id)!)
+              : nodeIndexEntry(n, classes.get(n.id)!),
+          ),
           openDecisions: state.decisions.filter((d) => d.chosen === null),
           openTasks: state.tasks.filter((t) => t.status === "open"),
         });
