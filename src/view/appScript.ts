@@ -10,13 +10,18 @@
  * - Polls `GET /view/version` every `POLL_MS` while the tab is
  *   visible, and once more when the tab becomes visible again.
  * - When the answered SHA differs from the page's own `data-sha`, it
- *   re-fetches the current page (same path and query) and replaces
- *   `<body>`'s content with the fetched page's, keeping the scroll
- *   position and which `<details>` the owner had open or closed.
+ *   fetches the skeleton (`data-tree-base`, node P5-N020, X3) rather
+ *   than the whole page and patches each existing row's badge, title
+ *   and stage from it in place. When a node was added or removed
+ *   since the rows were rendered — the one case a patch cannot do —
+ *   it falls back to re-fetching the current page (same path and
+ *   query) and replacing `<body>`'s content with the fetched page's,
+ *   keeping the scroll position and which `<details>` the owner had
+ *   open or closed.
  * - Unless a text field on the page holds text the owner typed and
  *   has not sent: then it shows "The plan changed" with an "Update"
  *   button instead, and the owner's typed text is kept until they
- *   click it.
+ *   click it; "Update" always re-fetches the whole page.
  *
  * A page read at a named ref (`data-live="false"`) never polls: it
  * shows that commit (section 3, "A page read at a named ref does not
@@ -76,6 +81,17 @@
  * (`dep-required-by`, direct; `dep-required-by-indirect`,
  * transitive) by the shortest path from it either way. Closing the
  * panel clears the marks.
+ *
+ * The folds and the unfold mode survive a reload (node P5-N020, X3;
+ * D224): on load, with no `?open=` of its own, a fold state kept in
+ * `localStorage` for this deployment overlays the server's defaults
+ * (which `<details>` open, which `[data-open-mode]` reads as active),
+ * and every toggle of a node's own `<details>` saves the new state.
+ * Visiting a link that does carry `?open=` — the shareable link,
+ * D224 — instead remembers what that produced as the new preference.
+ * Nothing survives where `localStorage` is unavailable (private
+ * browsing, blocked storage): the page simply shows the server's
+ * defaults every time, never an error.
  *
  * Without this script a node's title is a plain `<a>` and navigates
  * to the node page; the panel itself is never fetched, so it and its
@@ -146,6 +162,106 @@ export const VIEW_APP_SCRIPT = `(function () {
         all[i].open = state[id];
       }
     }
+  }
+
+  /** The folds and the unfold mode survive a reload (D224; node
+   * P5-N020, X3): one \`localStorage\` key for this deployment, the
+   * same pattern as \`LAST_SEEN_SHA_KEY\` below. Which nodes are
+   * folded is the per-id state \`detailsState\` already reads; the
+   * mode is read from whichever \`[data-open-mode]\` element the
+   * server rendered as the active one. */
+  var FOLD_STATE_KEY = "view-fold-state";
+  var OPEN_MODES = ["owner", "active", "all", "roots"];
+
+  function loadFoldState() {
+    try {
+      var raw = window.localStorage.getItem(FOLD_STATE_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function saveFoldState(mode, folds) {
+    try {
+      window.localStorage.setItem(
+        FOLD_STATE_KEY,
+        JSON.stringify({ mode: mode, folds: folds }),
+      );
+    } catch (e) {
+      // No storage: folds simply do not survive a reload.
+    }
+  }
+
+  function currentMode() {
+    var active = document.querySelector("strong[data-open-mode]");
+    return active ? active.getAttribute("data-open-mode") : null;
+  }
+
+  function rememberFoldState() {
+    if (!document.querySelector("[data-tree]")) return;
+    var mode = currentMode();
+    if (!mode) return;
+    saveFoldState(mode, detailsState());
+  }
+
+  /** Swaps which \`[data-open-mode]\` element is the active one
+   * (a \`<strong>\`, no link) without a navigation, so a mode
+   * remembered from \`localStorage\` reads back as active after a
+   * plain reload that carried no \`?open=\` of its own. */
+  function setActiveMode(mode) {
+    if ((OPEN_MODES.indexOf(mode) === -1)) return;
+    var all = document.querySelectorAll("[data-open-mode]");
+    for (var i = 0; i < all.length; i++) {
+      var el = all[i];
+      var m = el.getAttribute("data-open-mode");
+      var isActive = el.tagName === "STRONG";
+      if (m === mode && !isActive) {
+        var strong = document.createElement("strong");
+        strong.setAttribute("data-open-mode", m);
+        strong.textContent = el.textContent;
+        el.parentNode.replaceChild(strong, el);
+      } else if (m !== mode && isActive) {
+        var a = document.createElement("a");
+        a.setAttribute("data-open-mode", m);
+        var params = new URLSearchParams(location.search);
+        params.delete("open");
+        if (m !== "owner") params.set("open", m);
+        var query = params.toString();
+        a.setAttribute("href", query ? "/view?" + query : "/view");
+        a.textContent = el.textContent;
+        el.parentNode.replaceChild(a, el);
+      }
+    }
+  }
+
+  /** Every node's own \`<details>\` remembers its fold state on toggle
+   * (node P5-N020, X3). Re-run after any replacement of the tree's
+   * markup, since a fresh \`<details>\` carries no listener of its
+   * own. */
+  function attachFoldListeners() {
+    var all = document.querySelectorAll("li[data-node] > details");
+    for (var i = 0; i < all.length; i++) {
+      all[i].addEventListener("toggle", rememberFoldState);
+    }
+  }
+
+  /** On load: a \`?open=\` in the URL is the shareable link (D224) and
+   * wins outright, remembered as the new preference; otherwise, with
+   * nothing of the owner's own typed yet, a remembered fold state
+   * overlays the server's defaults so a plain reload keeps what the
+   * owner had open. Nothing to restore on a first visit. */
+  function restoreFoldState() {
+    if (!document.querySelector("[data-tree]")) return;
+    var url = new URL(location.href);
+    if (url.searchParams.has("open")) {
+      rememberFoldState();
+      return;
+    }
+    var stored = loadFoldState();
+    if (!stored) return;
+    restoreDetailsState(stored.folds || {});
+    setActiveMode(stored.mode);
   }
 
   function showChangedBanner() {
@@ -454,11 +570,111 @@ export const VIEW_APP_SCRIPT = `(function () {
     selectNode(selector.getAttribute("data-select"));
   });
 
-  function replacePage(force) {
-    if (!force && hasTypedText()) {
-      showChangedBanner();
-      return;
+/** The tree's own \`[data-tree-base]\` (node P5-N020, X3): the
+   * skeleton's full path, with no id to append, unlike the node
+   * panel and changed-since bases. Null on a page carrying no tree. */
+  function treeBase() {
+    var el = document.querySelector("[data-tree]");
+    return el ? el.getAttribute("data-tree-base") : null;
+  }
+
+  var BADGE_TEXT = {
+    gated: "waiting on the owner",
+    blocked: "blocked",
+    "in-flight": "in flight",
+    "in-progress": "in progress",
+    waiting: "waiting on a dependency",
+    actionable: "ready",
+    paused: "paused above",
+    done: "done",
+    parked: "parked",
+  };
+  var CLASS_LABEL = {
+    gated: "waiting on the owner",
+    blocked: "blocked",
+    "in-flight": "in flight",
+    "in-progress": "in progress, its children carry the work",
+    waiting: "waiting on a dependency",
+    actionable: "ready, starts automatically",
+    paused: "paused by a hold or a park above",
+    done: "done",
+    parked: "parked",
+  };
+
+  /** Patches one row's always-present fields (badge, title, stage)
+   * from its skeleton entry. What the skeleton leaves out — the
+   * outcome, the hold's reason, open decisions, the below-counts
+   * flags — is "the tree without its prose" (the specification's
+   * "Terms introduced") and is left as it was until a real reload. */
+  function patchRow(row, n) {
+    var title = row.querySelector(".row-title");
+    if (title) title.textContent = n.title;
+    var badge = row.querySelector("[data-class]");
+    if (badge) {
+      badge.setAttribute("data-class", n.status);
+      badge.setAttribute("class", "badge c-" + n.status);
+      badge.setAttribute("title", CLASS_LABEL[n.status] || n.status);
+      badge.textContent = BADGE_TEXT[n.status] || n.status;
     }
+    var stage = row.querySelector(".stage");
+    if (stage) {
+      stage.textContent = n.stage === "done" ? "done" : "[" + n.stage + "]";
+    }
+  }
+
+  /** Fetches the skeleton and patches the rendered rows against it in
+   * place, in lieu of fetching the whole page (node P5-N020, X3).
+   * Answers whether it could: false when there is no tree base, the
+   * fetch failed, or a node was added or removed since the rows were
+   * rendered — the one case this patch does not attempt, left to the
+   * whole-page fetch it falls back to. */
+  function patchFromSkeleton() {
+    var base = treeBase();
+    if (!base) return Promise.resolve(false);
+    return fetch(base, { credentials: "same-origin" })
+      .then(function (res) {
+        return res.ok ? res.json() : null;
+      })
+      .then(function (data) {
+        if (!data || !data.nodes) return false;
+        var rows = {};
+        var existing = document.querySelectorAll("li[data-node]");
+        for (var i = 0; i < existing.length; i++) {
+          rows[existing[i].getAttribute("data-node")] = existing[i];
+        }
+        var seen = {};
+        for (var j = 0; j < data.nodes.length; j++) {
+          var id = data.nodes[j].id;
+          seen[id] = true;
+          if (!rows[id]) return false; // a node added: fall back
+        }
+        for (var rowId in rows) {
+          if (
+            Object.prototype.hasOwnProperty.call(rows, rowId) &&
+            !seen[rowId]
+          ) {
+            return false; // a node removed: fall back
+          }
+        }
+        for (var k = 0; k < data.nodes.length; k++) {
+          patchRow(rows[data.nodes[k].id], data.nodes[k]);
+        }
+        var shaEl = document.querySelector("[data-sha]");
+        if (shaEl && data.sha) shaEl.textContent = data.sha;
+        var fetchedEl = document.querySelector("[data-fetched]");
+        if (fetchedEl && data.fetchedAt) fetchedEl.textContent = data.fetchedAt;
+        rememberFoldState();
+        return true;
+      })
+      .catch(function () {
+        return false;
+      });
+  }
+
+  /** The whole-page fetch (section 3's original behaviour): every
+   * poll-triggered "Update" click (\`force\`), and the fallback from
+   * \`patchFromSkeleton\` when the node set itself changed. */
+  function replaceWholePage() {
     var scrollX = window.scrollX;
     var scrollY = window.scrollY;
     var folds = detailsState();
@@ -476,6 +692,7 @@ export const VIEW_APP_SCRIPT = `(function () {
         document.title = doc.title;
         document.body.innerHTML = doc.body.innerHTML;
         restoreDetailsState(folds);
+        attachFoldListeners();
         window.scrollTo(scrollX, scrollY);
         if (selected) selectNode(selected);
         checkChangedSince();
@@ -483,6 +700,20 @@ export const VIEW_APP_SCRIPT = `(function () {
       .catch(function () {
         // Left as it was; the next poll tries again.
       });
+  }
+
+  function replacePage(force) {
+    if (!force && hasTypedText()) {
+      showChangedBanner();
+      return;
+    }
+    if (force) {
+      replaceWholePage();
+      return;
+    }
+    patchFromSkeleton().then(function (applied) {
+      if (!applied) replaceWholePage();
+    });
   }
 
   function poll() {
@@ -512,6 +743,8 @@ export const VIEW_APP_SCRIPT = `(function () {
   }
 
   checkChangedSince();
+  restoreFoldState();
+  attachFoldListeners();
 
   // The owner's actions (criteria 7-10): one click of a decision's or
   // a node's action form takes over the submit, shows at once that it
