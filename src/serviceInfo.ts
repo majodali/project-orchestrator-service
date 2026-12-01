@@ -14,6 +14,8 @@
 // bundled file at runtime.
 import packageJson from "../package.json" with { type: "json" };
 
+
+
 export interface ServiceIdentity {
   /** The service's own name, from package.json. */
   service: string;
