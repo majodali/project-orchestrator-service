@@ -34,6 +34,12 @@ export function changedSinceBasePath(owner: string, repo: string): string {
   return `/view/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/api/changed-since/`;
 }
 
+/** The tree served as data (node P5-N020, X3): the full path, since
+ * this call takes no id, unlike the two bases above. */
+export function treeSkeletonPath(owner: string, repo: string): string {
+  return `/view/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/api/tree`;
+}
+
 /** The badge's short text; the full label is its title. */
 const BADGE_TEXT: Readonly<Record<NodeClass, string>> = {
   gated: "waiting on the owner",

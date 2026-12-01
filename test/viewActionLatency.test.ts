@@ -17,12 +17,18 @@ import {
 
 /**
  * The round trips the owner's one click causes, by part (P5-N002,
- * criteria 11 and 12): the write, the fire check, and the redirected
- * page's read. `FakeRepository` makes no real call, so this counts
- * round trips rather than timing them; the pull request turns a count
- * into a seconds figure with `docs/runbook.md` Step 8's recorded warm
- * per-call latency (~0.35-0.60s), the only number of that kind this
- * project has actually measured against its deployed endpoint — real
+ * criteria 11 and 12): the write and the fire check. Since node
+ * P5-N021 (X4 of the specification of P5-N003) the write's own answer
+ * carries the changed node's panel and page and the tree's counts, so
+ * a click's round trips end there: no second read of a whole page
+ * follows, where one used to (the last test below measures that read
+ * on its own, still a real call shape for a direct visit, just no
+ * longer chained after a write). `FakeRepository` makes no real call,
+ * so this counts round trips rather than timing them; the pull
+ * request turns a count into a seconds figure with
+ * `docs/runbook.md` Step 8's recorded warm per-call latency
+ * (~0.35-0.60s), the only number of that kind this project has
+ * actually measured against its deployed endpoint — real
  * click-to-page timing needs the same owner-run, deployed capture
  * Step 8 already asks for `plan_read`'s figures, which this test
  * cannot substitute for.
@@ -157,7 +163,7 @@ describe("the round trips the owner's click causes, by part", () => {
     const res = await post(app, "/view/decision/D001/close", {
       chosen: "git",
     });
-    expect(res.status).toBe(303);
+    expect(res.status).toBe(200);
     // write(): resolve + read(state) + read(journal) + commit = 4.
     // checkFire(): store.read() [resolve+read(state)] + readSettingsAt
     // [read] + readJournalAt [read, bounded at two periods: the
@@ -200,7 +206,7 @@ describe("the round trips the owner's click causes, by part", () => {
       action: "lift-hold",
       note: "plan reviewed",
     });
-    expect(res.status).toBe(303);
+    expect(res.status).toBe(200);
     expect(fireCalls).toBe(1);
     // The node-action route's own guard read (1 resolve + 1 read, run
     // for every action to check whether a verification failed) + the
@@ -221,7 +227,7 @@ describe("the round trips the owner's click causes, by part", () => {
     expect(getTokenCalls).toBe(1);
   });
 
-  it("the redirected page's read, on its own: 2 round trips (3 in production, with a real checks call)", async () => {
+  it("a direct visit to the node page, no longer chained after a write: 2 round trips (3 in production, with a real checks call)", async () => {
     const repo = repoAt(sampleState());
     const app = createApp({ view: { reader: repo, now: () => NOW } });
     const before = counts(repo);

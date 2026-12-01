@@ -514,7 +514,7 @@ describe("done needs the pull request merged", () => {
     );
     prs.set(PR, { mergeableState: "clean" });
     const accepted = await post();
-    expect(accepted.status).toBe(303);
+    expect(accepted.status).toBe(200);
     expect(prs.merges).toEqual([PR]);
     expect(stateAtHead(repo).nodes.find((n) => n.id === "P1-N002")!.stage).toBe(
       "done",
@@ -1153,7 +1153,7 @@ describe("a session's write needs a task", () => {
       },
       body: "action=lift-hold",
     });
-    expect(lifted.status).toBe(303);
+    expect(lifted.status).toBe(200);
     const opened = await raw(app, "task_open", {
       nodeId: "P1-N002",
       step: "execute",

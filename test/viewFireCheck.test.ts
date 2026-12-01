@@ -139,7 +139,7 @@ describe("the fire check after the view's own writes", () => {
       note: "plan reviewed",
     });
 
-    expect(res.status).toBe(303);
+    expect(res.status).toBe(200);
     expect(calls).toHaveLength(1);
     expect(calls[0]!.trigId).toBe("trig_planner");
     const fired = journalAtHead(repo).filter((l) => l.event === "fired");
@@ -184,7 +184,7 @@ describe("the fire check after the view's own writes", () => {
       chosen: "git",
     });
 
-    expect(res.status).toBe(303);
+    expect(res.status).toBe(200);
     // No step is newly offered (the node is still held), so nothing
     // fires, but the check ran without upsetting the write.
     expect(fireCalls).toBe(0);
@@ -220,7 +220,7 @@ describe("the fire check after the view's own writes", () => {
       note: "plan reviewed",
     });
 
-    expect(res.status).toBe(303);
+    expect(res.status).toBe(200);
     // The hold-lift itself committed, and the fired line committed
     // before the token read failed (criterion 2): a lost fire, not a
     // reason to fail or undo the write.
@@ -250,7 +250,7 @@ describe("the fire check after the view's own writes", () => {
       note: "plan reviewed",
     });
 
-    expect(res.status).toBe(303);
+    expect(res.status).toBe(200);
     expect(repo.commits).toHaveLength(1);
     const fired = journalAtHead(repo).filter((l) => l.event === "fired");
     expect(fired).toHaveLength(0);
