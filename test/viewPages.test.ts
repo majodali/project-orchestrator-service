@@ -5,6 +5,7 @@ import {
   COMMIT_D4CBB7E,
   repositoryd4cbb7e,
 } from "./support/fixturesd4cbb7e.js";
+import { journalPathFor, previousMonth } from "../src/model/store.js";
 import type { State } from "../src/model/schema.js";
 import {
   decision,
@@ -30,8 +31,9 @@ import {
  * The web view over the state file (the rebuild plan, milestone 2):
  * the tree page, the node page and the task page, each reading
  * `orchestration/state.json` at one commit; the tree and node pages
- * also read `orchestration/journal.jsonl` at the same commit, for the
- * open `merge-watch-failed` reports beside the commit-check line
+ * also read the current and previous month's journal file at the
+ * same commit, for the open `merge-watch-failed` reports beside the
+ * commit-check line
  * (P2-N080, C2).
  */
 
@@ -80,7 +82,7 @@ function failedWatchRepo(opts: { answered?: boolean } = {}): FakeRepository {
   repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
   repo.setFile(
     SHA_A,
-    "orchestration/journal.jsonl",
+    journalPathFor(NOW),
     [
       JSON.stringify({
         event: "merge-watch",
@@ -152,11 +154,13 @@ describe("the tree page", () => {
     expect(res.status).toBe(200);
     expectViewHeaders(res);
     // The journal read is for the open merge-watch-failed reports
-    // (P2-N080, C2, criterion 4); this fixture sets no journal file,
-    // so it reads as absent and the page shows none.
+    // (P2-N080, C2, criterion 4), bounded to the current and
+    // previous month (P2-N133); this fixture sets neither file, so
+    // both read as absent and the page shows none.
     expect(repo.readCalls).toEqual([
       { sha: SHA_A, path: "orchestration/state.json" },
-      { sha: SHA_A, path: "orchestration/journal.jsonl" },
+      { sha: SHA_A, path: journalPathFor(previousMonth(NOW)) },
+      { sha: SHA_A, path: journalPathFor(NOW) },
     ]);
     expect(attributeText(html, "data-sha")).toBe(SHA_A);
     expect(textOf(attributeText(html, "data-source") ?? "")).toContain(

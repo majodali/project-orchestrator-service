@@ -36,7 +36,8 @@
  *
  * Since the rebuild's milestone 2 every page reads `orchestration/
  * state.json` at the page's commit (./stateRead.ts); the tree and node
- * pages also read `orchestration/journal.jsonl` at the same commit,
+ * pages also read the current and previous month's journal file at
+ * the same commit,
  * for the open `merge-watch-failed` reports they show beside the
  * commit-check line (P2-N080, C2; ./mergeWatchFailures.ts).
  * A write goes through the same store as the MCP tools
@@ -79,11 +80,12 @@ import {
   type NodeAction,
 } from "../model/mutations.js";
 import {
-  JOURNAL_PATH,
   NotFoundError,
   StateStore,
   StateUnreadableError,
   WriteRefusedError,
+  journalPathFor,
+  previousMonth,
   type WriteResult,
 } from "../model/store.js";
 import type { State } from "../model/schema.js";
@@ -469,32 +471,38 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   }
 
   /** The open `merge-watch-failed` reports at this page's SHA
-   * (P2-N080, C2): read from the journal, joined against the
-   * decisions `state` already carries — no GitHub call of its own
-   * (criterion 4). Answers none when the journal is absent (nothing
-   * has failed yet) or cannot be read, so the page still renders
-   * without the line, as `checksOf` above does for the header
-   * (criterion 5). */
+   * (P2-N080, C2): read from the journal, bounded to the current and
+   * previous calendar month as `StateStore.readJournalAt` reads it
+   * (P2-N133), joined against the decisions `state` already carries
+   * — no GitHub call of its own (criterion 4). Answers none when
+   * neither month's file exists yet (nothing has failed yet) or
+   * either cannot be read, so the page still renders without the
+   * line, as `checksOf` above does for the header (criterion 5). */
   async function failedWatchesOf(
     source: CommitReader,
     page: PageFiles,
     state: State | null,
   ): Promise<FailedWatch[]> {
     if (state === null) return [];
-    let journalText: string | undefined;
+    let journalText: string;
     try {
-      journalText = await readOptionalAtPageSha(
+      const previous = await readOptionalAtPageSha(
         source,
         cache,
         page,
-        JOURNAL_PATH,
+        journalPathFor(previousMonth(now())),
       );
+      const current = await readOptionalAtPageSha(
+        source,
+        cache,
+        page,
+        journalPathFor(now()),
+      );
+      journalText = (previous ?? "") + (current ?? "");
     } catch {
       return [];
     }
-    return journalText === undefined
-      ? []
-      : openFailedWatches(journalText, state.decisions);
+    return openFailedWatches(journalText, state.decisions);
   }
 
   // Headers first, so every `/view` response carries them, refusals
