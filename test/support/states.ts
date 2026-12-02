@@ -56,6 +56,8 @@ export function decision(
     ownerWords: null,
     standing: false,
     source: null,
+    replaces: null,
+    replacedBy: null,
     ...partial,
   };
 }

@@ -221,7 +221,11 @@ export interface DecisionCloseResult {
 /** Applies a `decision_close`: the answer, today's date, the
  * rationale and standing flag when given, and who answered
  * (`answeredBy`) with the owner's own words when the close rests on
- * them (`ownerWords`, from `ownerInstruction`). */
+ * them (`ownerWords`, from `ownerInstruction`). When this decision
+ * carries `replaces` (set at `decision_open`, P2-N129), the decision
+ * it names is marked `replacedBy` this one's identifier now, since
+ * only a closed decision has an answer to supersede; neither
+ * decision's own fields beyond that are touched. */
 export function closeDecision(
   state: State,
   input: DecisionCloseInput,
@@ -237,6 +241,10 @@ export function closeDecision(
   if (input.standing !== undefined) d.standing = input.standing;
   d.answeredBy = input.answeredBy;
   d.ownerWords = input.ownerInstruction ?? null;
+  if (d.replaces) {
+    const old = state.decisions.find((x) => x.id === d.replaces);
+    if (old) old.replacedBy = d.id;
+  }
   return {
     decision: d,
     event: {
@@ -280,11 +288,14 @@ export interface StandingDecision {
 }
 
 /** Every standing decision, compact: a precedent decides the same
- * question again without asking, on whichever node it arose. The
- * rationale stays in the state file. */
+ * question again without asking, on whichever node it arose. A
+ * standing decision that has itself been replaced (P2-N129) is no
+ * longer handed to a task this way; its replacement is, once it is
+ * closed, if it too is standing. The rationale stays in the state
+ * file. */
 export function standingDecisions(state: State): StandingDecision[] {
   return state.decisions
-    .filter((d) => d.standing && d.chosen !== null)
+    .filter((d) => d.standing && d.chosen !== null && !d.replacedBy)
     .map((d) => ({
       id: d.id,
       question: d.question,

@@ -166,6 +166,55 @@ describe("buildEnvelope (P2-N081 §2-3, C2)", () => {
     expect(envelope.shortened).toBeUndefined();
   });
 
+  it("names what replaced a decision on the chain, and drops a replaced decision from standing in favour of its replacement (P2-N129)", () => {
+    const state = baseState({
+      decisions: [
+        decision({
+          id: "D300",
+          node: ROOT,
+          question: "An ancestor decision, later replaced?",
+          chosen: "the old answer",
+          decided: "2026-10-01",
+          replacedBy: "D301",
+        }),
+        decision({
+          id: "D301",
+          node: ROOT,
+          question: "An ancestor decision, later replaced?",
+          chosen: "the new answer",
+          decided: "2026-11-01",
+          replaces: "D300",
+        }),
+        decision({
+          id: "RU-910",
+          node: ROOT,
+          question: "A precedent, later replaced?",
+          chosen: "the old precedent",
+          decided: "2026-10-01",
+          standing: true,
+          replacedBy: "RU-911",
+        }),
+        decision({
+          id: "RU-911",
+          node: ROOT,
+          question: "A precedent, later replaced?",
+          chosen: "the new precedent",
+          decided: "2026-11-01",
+          standing: true,
+          replaces: "RU-910",
+        }),
+      ],
+    });
+    const envelope = buildEnvelope(state, CLAIMED, {}, Infinity);
+    const d300 = envelope.decisions.find((d) => d.id === "D300")!;
+    expect(d300.replacedBy).toBe("D301");
+    const d301 = envelope.decisions.find((d) => d.id === "D301")!;
+    expect(d301.replacedBy).toBeUndefined();
+    // The replaced precedent is no longer handed over as standing;
+    // its replacement is.
+    expect(envelope.standing.map((s) => s.id)).toEqual(["RU-911"]);
+  });
+
   describe("the graded reduction (criterion 9)", () => {
     function heavyState(
       taskCount: number,

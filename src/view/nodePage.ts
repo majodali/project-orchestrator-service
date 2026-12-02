@@ -121,7 +121,13 @@ function decisionRow(d: Decision): string {
   const ownerWords = d.ownerWords
     ? `<br><span class="note" data-owner-words>the owner: ${richSpan(d.ownerWords)}</span>`
     : "";
-  return `<li id="${escapeHtml(d.id)}" data-decision="${escapeHtml(d.id)}"><span class="id">${escapeHtml(d.id)}</span> ${richSpan(d.question)}<br>${status}${d.rationale ? `<br>${richSpan(d.rationale, "note")}` : ""}${answeredBy}${ownerWords}${source}${decisionForm(d)}</li>`;
+  const replacedBy = d.replacedBy
+    ? `<br><span class="note" data-replaced-by>replaced by <a href="#${escapeHtml(d.replacedBy)}">${escapeHtml(d.replacedBy)}</a>, which governs</span>`
+    : "";
+  const replaces = d.replaces
+    ? `<br><span class="note" data-replaces>replaces <a href="#${escapeHtml(d.replaces)}">${escapeHtml(d.replaces)}</a></span>`
+    : "";
+  return `<li id="${escapeHtml(d.id)}" data-decision="${escapeHtml(d.id)}"><span class="id">${escapeHtml(d.id)}</span> ${richSpan(d.question)}<br>${status}${d.rationale ? `<br>${richSpan(d.rationale, "note")}` : ""}${answeredBy}${ownerWords}${replaces}${replacedBy}${source}${decisionForm(d)}</li>`;
 }
 
 function decisionsSection(node: Node, state: State): string {
