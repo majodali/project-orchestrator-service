@@ -106,6 +106,120 @@ function isoNoMillis(date: Date): string {
   return date.toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
+/** Bounds a detail string the same way `src/fire/client.ts`'s
+ * `safeText` bounds a response body (P2-N154, criterion 1): never the
+ * full body, never a token. */
+const DETAIL_BOUND = 500;
+
+function boundedDetail(text: string): string {
+  return text.length > DETAIL_BOUND ? text.slice(0, DETAIL_BOUND) : text;
+}
+
+/** What a fire's call failure says, beyond the 429 `FireHttpError`
+ * already handles with its own line: the status when the failure was
+ * an HTTP one, and a bounded reason — the response body when there was
+ * one, else the error's own message. */
+function describeCallFailure(err: unknown): {
+  status: number | null;
+  detail: string;
+} {
+  if (err instanceof FireHttpError) {
+    return {
+      status: err.status,
+      detail: boundedDetail(err.body !== "" ? err.body : err.message),
+    };
+  }
+  const message = err instanceof Error ? err.message : String(err);
+  return { status: null, detail: boundedDetail(message) };
+}
+
+/** Writes the one line that tells a call failure or a sessionless
+ * answer apart from an ordinary bare attempt (P2-N154, criterion 1):
+ * tied to the `fired` line already written by `ts`, `node`, `step` and
+ * `task`, the same way `fired-session` is. */
+async function writeFireNoSessionLine(
+  store: StateStore,
+  attempt: FireAttempt,
+  firedTs: string,
+  outcome: {
+    reason: "call-failed" | "no-session-id";
+    status: number | null;
+    detail: string;
+  },
+): Promise<void> {
+  await store.appendJournalLine(
+    `fire-no-session ${attempt.node.id} ${attempt.step}`,
+    () =>
+      JSON.stringify({
+        ts: firedTs,
+        event: "fire-no-session",
+        node: attempt.node.id,
+        step: attempt.step,
+        task: attempt.ref.trig,
+        reason: outcome.reason,
+        status: outcome.status,
+        detail: outcome.detail,
+      }),
+  );
+}
+
+/** Appends the fire's `fired-session` line, retried once against any
+ * failure (P2-N154, criterion 2) — not only the `GitConflictError`
+ * `appendJournalLine` itself already retries internally, but a second,
+ * independent attempt on top of that. If both attempts fail, the
+ * endpoint's answer — the session id and URL it gave — is logged
+ * rather than lost: the service holds no state of its own to recover
+ * it from otherwise. A later `task_next` from that session then finds
+ * no `fired-session` line to match against `matchFiredFor`
+ * (ledger.ts) and falls back to tree order, same as any unmatched
+ * candidate (docs/process/how-we-work.md, The task loop). */
+async function appendFiredSessionWithRetry(
+  store: StateStore,
+  attempt: FireAttempt,
+  firedTs: string,
+  response: { claudeCodeSessionId: string; claudeCodeSessionUrl: string },
+): Promise<void> {
+  const buildLine = () =>
+    JSON.stringify({
+      ts: firedTs,
+      event: "fired-session",
+      node: attempt.node.id,
+      step: attempt.step,
+      task: attempt.ref.trig,
+      sessionId: response.claudeCodeSessionId,
+      sessionUrl: response.claudeCodeSessionUrl,
+    });
+  for (let attemptNo = 0; attemptNo < 2; attemptNo += 1) {
+    try {
+      await store.appendJournalLine(
+        `fire-session ${attempt.node.id} ${attempt.step}`,
+        buildLine,
+      );
+      return;
+    } catch (err) {
+      if (attemptNo === 1) {
+        console.error(
+          `fire: fired-session append failed twice for ${attempt.node.id} ` +
+            `${attempt.step} (session ${response.claudeCodeSessionId}, ` +
+            `${response.claudeCodeSessionUrl}): ` +
+            `${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+  }
+}
+
+/** Whether a fire's response answered a usable session identifier
+ * (P2-N154, criterion 1): the typed `FireResponse` promises a string,
+ * but nothing upstream of this module validates the endpoint's own
+ * JSON, so a missing or empty field is read here rather than trusted. */
+function hasSessionId(response: { claudeCodeSessionId: string }): boolean {
+  return (
+    typeof response.claudeCodeSessionId === "string" &&
+    response.claudeCodeSessionId !== ""
+  );
+}
+
 function hasOpenReport(state: State, nodeId: string): boolean {
   const prefix = REPORT_QUESTION_PREFIX["too-many-attempts"];
   return state.decisions.some(
@@ -216,30 +330,10 @@ export async function runFireCheck(
           session: trigger.session,
         }),
     );
+    let response: Awaited<ReturnType<typeof runtime.fire>> | undefined;
     try {
       const token = await runtime.getToken(attempt.ref.secret);
-      const response = await runtime.fire(
-        attempt.ref.trig,
-        token,
-        fireText(attempt),
-      );
-      // Tied to the `fired` line just written by matching `ts`,
-      // `node`, `step` and `task`: the session a fire started
-      // (provenance gap D127 / P2-N047's record; owner, 2026-11-24,
-      // note (b)). Today that identifier was discarded.
-      await store.appendJournalLine(
-        `fire-session ${attempt.node.id} ${attempt.step}`,
-        () =>
-          JSON.stringify({
-            ts: firedTs,
-            event: "fired-session",
-            node: attempt.node.id,
-            step: attempt.step,
-            task: attempt.ref.trig,
-            sessionId: response.claudeCodeSessionId,
-            sessionUrl: response.claudeCodeSessionUrl,
-          }),
-      );
+      response = await runtime.fire(attempt.ref.trig, token, fireText(attempt));
     } catch (err) {
       if (err instanceof FireHttpError && err.status === 429) {
         const retryAfterSeconds = err.retryAfterSeconds ?? 3600;
@@ -257,12 +351,37 @@ export async function runFireCheck(
             retryAfter,
           }),
         );
+      } else {
+        // Any other failure (network, 4xx/5xx besides 429): the fired
+        // line already written stands, and the next write's fire
+        // check may try this node and step again, subject to the same
+        // checkAfterMinutes and twice-since-last-close rules. Which
+        // kind of failure this was is recorded here, where `fire-429`
+        // does not already say so (P2-N154, criterion 1).
+        const { status, detail } = describeCallFailure(err);
+        await writeFireNoSessionLine(store, attempt, firedTs, {
+          reason: "call-failed",
+          status,
+          detail,
+        });
       }
-      // Any other failure (network, 4xx/5xx besides 429): the fired
-      // line already written stands, and the next write's fire check
-      // may try this node and step again, subject to the same
-      // checkAfterMinutes and twice-since-last-close rules.
+      continue;
     }
+
+    if (!hasSessionId(response)) {
+      await writeFireNoSessionLine(store, attempt, firedTs, {
+        reason: "no-session-id",
+        status: null,
+        detail: "the endpoint answered with no session identifier",
+      });
+      continue;
+    }
+
+    // Tied to the `fired` line just written by matching `ts`, `node`,
+    // `step` and `task`: the session a fire started (provenance gap
+    // D127 / P2-N047's record; owner, 2026-11-24, note (b)). Today
+    // that identifier was discarded.
+    await appendFiredSessionWithRetry(store, attempt, firedTs, response);
   }
 }
 
