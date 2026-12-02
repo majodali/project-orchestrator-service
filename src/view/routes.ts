@@ -34,8 +34,12 @@
  *        so several tabs cost one read of GitHub (the specification
  *        of P2-N028, section 3; the interval, P5-N002, criterion 1)
  *
- * Since the rebuild's milestone 2 every page reads one file,
- * `orchestration/state.json`, at the page's commit (./stateRead.ts).
+ * Since the rebuild's milestone 2 every page reads `orchestration/
+ * state.json` at the page's commit (./stateRead.ts); the tree and node
+ * pages also read the current and previous month's journal file at
+ * the same commit,
+ * for the open `merge-watch-failed` reports they show beside the
+ * commit-check line (P2-N080, C2; ./mergeWatchFailures.ts).
  * A write goes through the same store as the MCP tools
  * (src/model/store.ts): checked, rendered, one commit on the default
  * branch, one journal event; nothing is held outside git. After a
@@ -80,6 +84,8 @@ import {
   StateStore,
   StateUnreadableError,
   WriteRefusedError,
+  journalPathFor,
+  previousMonth,
   type WriteResult,
 } from "../model/store.js";
 import type { State } from "../model/schema.js";
@@ -105,7 +111,11 @@ import {
   ensureMerged,
   type PullRequests,
 } from "../planRegister/pullRequests.js";
-import { expectedHeads, pullRequestsOf } from "../model/loop.js";
+import {
+  expectedHeads,
+  pullRequestsOf,
+  supersededPullRequestsOf,
+} from "../model/loop.js";
 import { requirePendingDocs } from "../pendingDocs.js";
 import { defaultFireRuntime } from "../fire/default.js";
 import {
@@ -115,9 +125,19 @@ import {
   type FireRuntime,
 } from "../fire/run.js";
 import { OTHER_ANSWER } from "./actions.js";
-import { PageReadError, ShaPathCache, readPageFiles } from "./commitRead.js";
+import {
+  PageReadError,
+  ShaPathCache,
+  readOptionalAtPageSha,
+  readPageFiles,
+} from "./commitRead.js";
 import type { PageFiles } from "./commitRead.js";
 import type { ErrorPageCommit, PageCommit } from "./html.js";
+import {
+  failedWatchesForNode,
+  openFailedWatches,
+  type FailedWatch,
+} from "./mergeWatchFailures.js";
 import {
   VIEW_APP_SCRIPT_PATH,
   VIEW_SECURITY_HEADERS,
@@ -454,6 +474,41 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     }
   }
 
+  /** The open `merge-watch-failed` reports at this page's SHA
+   * (P2-N080, C2): read from the journal, bounded to the current and
+   * previous calendar month as `StateStore.readJournalAt` reads it
+   * (P2-N133), joined against the decisions `state` already carries
+   * — no GitHub call of its own (criterion 4). Answers none when
+   * neither month's file exists yet (nothing has failed yet) or
+   * either cannot be read, so the page still renders without the
+   * line, as `checksOf` above does for the header (criterion 5). */
+  async function failedWatchesOf(
+    source: CommitReader,
+    page: PageFiles,
+    state: State | null,
+  ): Promise<FailedWatch[]> {
+    if (state === null) return [];
+    let journalText: string;
+    try {
+      const previous = await readOptionalAtPageSha(
+        source,
+        cache,
+        page,
+        journalPathFor(previousMonth(now())),
+      );
+      const current = await readOptionalAtPageSha(
+        source,
+        cache,
+        page,
+        journalPathFor(now()),
+      );
+      journalText = (previous ?? "") + (current ?? "");
+    } catch {
+      return [];
+    }
+    return openFailedWatches(journalText, state.decisions);
+  }
+
   // Headers first, so every `/view` response carries them, refusals
   // and errors included (V11).
   const securityHeaders: MiddlewareHandler = async (c, next) => {
@@ -669,9 +724,20 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     if (!read.ok) return read.response;
     const state = stateAtPage(read.page.files.get(STATE_PATH)!);
     const mode = openMode(c.req.query("open") || undefined);
+    const failedWatches = await failedWatchesOf(
+      read.source,
+      read.page,
+      state.state,
+    );
     return htmlResponse(
       c,
-      renderTreePage(state, read.commit, mode, committedQuery(c)),
+      renderTreePage(
+        state,
+        read.commit,
+        mode,
+        committedQuery(c),
+        failedWatches,
+      ),
       200,
     );
   });
@@ -694,9 +760,19 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
           : `No node ${id} in ${STATE_PATH} at ${read.page.sha}.`,
       );
     }
+    const failedWatches = failedWatchesForNode(
+      await failedWatchesOf(read.source, read.page, state),
+      id,
+    );
     return htmlResponse(
       c,
-      renderNodePage(state, node, read.commit, committedQuery(c)),
+      renderNodePage(
+        state,
+        node,
+        read.commit,
+        committedQuery(c),
+        failedWatches,
+      ),
       200,
     );
   });
@@ -1105,6 +1181,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
                 pullRequestsOf(state, id),
                 undefined,
                 expectedHeads(state, id),
+                supersededPullRequestsOf(state, id),
               );
               merged = ensured.merged;
               mergeCommits = ensured.mergeCommits;

@@ -5,6 +5,8 @@ import type {
   DecisionCloseLine,
   Fire429Line,
   FiredLine,
+  FiredSessionLine,
+  TaskOpenLine,
 } from "../src/fire/ledger.js";
 import {
   DISABLED_FIRE_SETTINGS,
@@ -501,6 +503,147 @@ describe("decideFires", () => {
       expect(plan.attempts).toEqual([]);
       expect(plan.reports).toHaveLength(1);
       expect(plan.reports[0]?.reason).toBe("too-many-attempts");
+    });
+  });
+
+  describe("the bare-attempt count reconciled against the sessions (P2-N122)", () => {
+    const FIRED: FiredLine[] = [
+      {
+        ts: "2026-11-24T09:00:00Z",
+        node: "P1-N001",
+        step: "execute",
+        task: REF.trig,
+        session: null,
+      },
+      {
+        ts: "2026-11-24T10:00:00Z",
+        node: "P1-N001",
+        step: "execute",
+        task: REF.trig,
+        session: null,
+      },
+    ];
+
+    function firedSessionFor(fired: FiredLine): FiredSessionLine {
+      return {
+        ts: fired.ts,
+        node: fired.node,
+        step: fired.step,
+        task: fired.task,
+        sessionId: "cse_015Vm2MtBkbHdt6MRTLXRD9J",
+        sessionUrl: "https://claude.ai/code/session_015Vm2MtBkbHdt6MRTLXRD9J",
+      };
+    }
+
+    it("does not count a fire whose session went on to claim a task, anywhere, against the two-fire report (criterion 9)", () => {
+      const firedSession = [firedSessionFor(FIRED[0]!)];
+      const taskOpens: TaskOpenLine[] = [
+        {
+          ts: "2026-11-24T09:05:00Z",
+          task: "T500",
+          node: "P1-N099", // another node entirely: still counts (design 3)
+          session: "session_015Vm2MtBkbHdt6MRTLXRD9J",
+        },
+      ];
+      const plan = decideFires(
+        specifiedState(),
+        settingsWith(),
+        FIRED,
+        [],
+        NOW,
+        [],
+        null,
+        firedSession,
+        taskOpens,
+      );
+      // One of the two fires is answered, so only one is bare: no
+      // report, and the delay (F4) reads the latest fire regardless —
+      // two hours old, past checkAfterMinutes, so it fires again.
+      expect(plan.attempts).toHaveLength(1);
+      expect(plan.reports).toEqual([]);
+    });
+
+    it("still counts a fire with no fired-session line, and one whose session claimed nothing", () => {
+      const firedSession: FiredSessionLine[] = []; // neither fire got one
+      const plan = decideFires(
+        specifiedState(),
+        settingsWith(),
+        FIRED,
+        [],
+        NOW,
+        [],
+        null,
+        firedSession,
+        [],
+      );
+      expect(plan.attempts).toEqual([]);
+      expect(plan.reports).toHaveLength(1);
+      expect(plan.reports[0]?.reason).toBe("too-many-attempts");
+      expect(plan.reports[0]?.detail).toBe(
+        "P1-N001 execute has been fired twice since its last close with no task opened by the sessions those fires started",
+      );
+    });
+
+    it("reports when both fires' sessions claimed nothing, having had a fired-session line each", () => {
+      const firedSession = FIRED.map(firedSessionFor);
+      const plan = decideFires(
+        specifiedState(),
+        settingsWith(),
+        FIRED,
+        [],
+        NOW,
+        [],
+        null,
+        firedSession,
+        [], // no task_open anywhere
+      );
+      expect(plan.attempts).toEqual([]);
+      expect(plan.reports).toHaveLength(1);
+      expect(plan.reports[0]?.reason).toBe("too-many-attempts");
+    });
+
+    it("neither reports nor re-fires within checkAfterMinutes when one fire of the pair is answered and the other is bare (F4)", () => {
+      const fired: FiredLine[] = [
+        {
+          ts: "2026-11-24T11:30:00Z", // 30 minutes before NOW; checkAfterMinutes is 45
+          node: "P1-N001",
+          step: "execute",
+          task: REF.trig,
+          session: null,
+        },
+        {
+          ts: "2026-11-24T09:00:00Z", // long answered, well outside the delay
+          node: "P1-N001",
+          step: "execute",
+          task: REF.trig,
+          session: null,
+        },
+      ];
+      const firedSession = [firedSessionFor(fired[1]!)];
+      const taskOpens: TaskOpenLine[] = [
+        {
+          ts: "2026-11-24T09:05:00Z",
+          task: "T500",
+          node: "P1-N001",
+          session: "session_015Vm2MtBkbHdt6MRTLXRD9J",
+        },
+      ];
+      const plan = decideFires(
+        specifiedState(),
+        settingsWith(),
+        fired,
+        [],
+        NOW,
+        [],
+        null,
+        firedSession,
+        taskOpens,
+      );
+      // Not reported (only one bare fire), and not re-fired either:
+      // the latest fire of the pair is 30 minutes old, under the
+      // 45-minute delay, answered or not.
+      expect(plan.attempts).toEqual([]);
+      expect(plan.reports).toEqual([]);
     });
   });
 

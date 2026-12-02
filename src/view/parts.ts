@@ -5,7 +5,8 @@
  */
 
 import { NODE_CLASS_LABELS, type NodeClass } from "../model/check.js";
-import { escapeHtml, viewLink } from "./html.js";
+import { escapeHtml, viewLink, type PageCommit } from "./html.js";
+import type { FailedWatch } from "./mergeWatchFailures.js";
 
 export function nodePagePath(id: string): string {
   return `/view/node/${encodeURIComponent(id)}`;
@@ -75,4 +76,38 @@ const CLAUDE_SESSION_ID = /session_[A-Za-z0-9]+/;
 export function claudeSessionUrl(session: string): string | null {
   const m = CLAUDE_SESSION_ID.exec(session);
   return m ? `https://claude.ai/code/${m[0]}` : null;
+}
+
+/** One open `merge-watch-failed` report: the repository, the short
+ * commit, each failing check named and linked, and the node that
+ * merge completed (P2-N080, C2, criterion 1). */
+function failedWatchLine(w: FailedWatch, commit: PageCommit): string {
+  const failing =
+    w.failing.length === 0
+      ? "no failing check named"
+      : w.failing
+          .map((f) =>
+            f.detailsUrl
+              ? `<a href="${escapeHtml(f.detailsUrl)}">${escapeHtml(f.name)}</a>`
+              : escapeHtml(f.name),
+          )
+          .join(", ");
+  return `<li data-merge-watch-failed="${escapeHtml(w.decision)}"><code>${escapeHtml(w.repository)}</code>@<code>${escapeHtml(w.sha.slice(0, 7))}</code>: <span class="checks-failing">${failing}</span>, node <a href="${escapeHtml(nodeHref(w.node, commit.requestedRef))}">${escapeHtml(w.node)}</a></li>`;
+}
+
+/** Every open `merge-watch-failed` report beside the commit-check line
+ * (P2-N080, C2, criteria 1 and 2): nothing when there is none. */
+export function failedWatchesSection(
+  watches: readonly FailedWatch[],
+  commit: PageCommit,
+): string {
+  if (watches.length === 0) return "";
+  return [
+    '<section class="merge-watch-failed" data-merge-watch-failures>',
+    "<h2>Failed post-merge checks</h2>",
+    '<ul class="plain">',
+    ...watches.map((w) => failedWatchLine(w, commit)),
+    "</ul>",
+    "</section>",
+  ].join("\n");
 }

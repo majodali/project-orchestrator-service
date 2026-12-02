@@ -5,6 +5,7 @@ import {
   COMMIT_D4CBB7E,
   repositoryd4cbb7e,
 } from "./support/fixturesd4cbb7e.js";
+import { journalPathFor, previousMonth } from "../src/model/store.js";
 import type { State } from "../src/model/schema.js";
 import {
   decision,
@@ -29,7 +30,11 @@ import {
 /**
  * The web view over the state file (the rebuild plan, milestone 2):
  * the tree page, the node page and the task page, each reading
- * `orchestration/state.json` at one commit and nothing else.
+ * `orchestration/state.json` at one commit; the tree and node pages
+ * also read the current and previous month's journal file at the
+ * same commit, for the open `merge-watch-failed` reports beside the
+ * commit-check line
+ * (P2-N080, C2).
  */
 
 const ORIGINAL_ENV = { ...process.env };
@@ -42,6 +47,70 @@ function sampleRepo(): FakeRepository {
   const repo = new FakeRepository();
   repo.heads.set("main", SHA_A);
   repo.setFile(SHA_A, "orchestration/state.json", stateJson(sampleState()));
+  return repo;
+}
+
+const WATCH_SHA = "1".repeat(40);
+const WATCH_REPO = "majodali/project-orchestrator-service";
+
+/** A repository whose merge watch (P2-N080, C1) found P1-N002's merge
+ * failing, and opened D100 to report it: a fixture for the landing
+ * and node pages' open `merge-watch-failed` section (C2). `answered`
+ * closes D100 as the owner would, which the pages must then drop. */
+function failedWatchRepo(opts: { answered?: boolean } = {}): FakeRepository {
+  const state = sampleState();
+  state.decisions.push(
+    decision({
+      id: "D100",
+      node: "P1-N002",
+      question:
+        `Post-merge check failed: repository ${WATCH_REPO}, commit ${WATCH_SHA}, ` +
+        `pull request ${WATCH_REPO}#9 merged, node P1-N002 completed. ` +
+        `Failing: CI (https://github.com/${WATCH_REPO}/actions/runs/9). ` +
+        "That commit is still the default branch's head.",
+      default: "rerun the failed run",
+      ...(opts.answered
+        ? {
+            chosen: "accept that the commit is not live",
+            decided: "2026-10-30",
+          }
+        : {}),
+    }),
+  );
+  const repo = new FakeRepository();
+  repo.heads.set("main", SHA_A);
+  repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+  repo.setFile(
+    SHA_A,
+    journalPathFor(NOW),
+    [
+      JSON.stringify({
+        event: "merge-watch",
+        ts: "2026-10-29T10:00:00Z",
+        repository: WATCH_REPO,
+        sha: WATCH_SHA,
+        pr: `${WATCH_REPO}#9`,
+        node: "P1-N002",
+        task: null,
+        session: null,
+      }),
+      JSON.stringify({
+        event: "merge-watch-failed",
+        ts: "2026-10-29T10:05:00Z",
+        repository: WATCH_REPO,
+        sha: WATCH_SHA,
+        decision: "D100",
+        failing: [
+          {
+            name: "CI",
+            detailsUrl: `https://github.com/${WATCH_REPO}/actions/runs/9`,
+          },
+        ],
+      }),
+    ]
+      .map((l) => `${l}\n`)
+      .join(""),
+  );
   return repo;
 }
 
@@ -79,13 +148,19 @@ afterEach(() => {
 });
 
 describe("the tree page", () => {
-  it("reads only the state file, at the SHA the ref resolved to", async () => {
+  it("reads the state file and the journal, at the SHA the ref resolved to", async () => {
     const repo = sampleRepo();
     const { res, html } = await get(appOver(repo), "/view");
     expect(res.status).toBe(200);
     expectViewHeaders(res);
+    // The journal read is for the open merge-watch-failed reports
+    // (P2-N080, C2, criterion 4), bounded to the current and
+    // previous month (P2-N133); this fixture sets neither file, so
+    // both read as absent and the page shows none.
     expect(repo.readCalls).toEqual([
       { sha: SHA_A, path: "orchestration/state.json" },
+      { sha: SHA_A, path: journalPathFor(previousMonth(NOW)) },
+      { sha: SHA_A, path: journalPathFor(NOW) },
     ]);
     expect(attributeText(html, "data-sha")).toBe(SHA_A);
     expect(textOf(attributeText(html, "data-source") ?? "")).toContain(
@@ -419,6 +494,34 @@ describe("the tree page", () => {
       "orchestration/state.json",
     );
   });
+
+  it("names an open merge-watch-failed report beside the commit-check line (P2-N080, C2)", async () => {
+    const { html } = await get(appOver(failedWatchRepo()), "/view");
+    const lines = all(html, "data-merge-watch-failed");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain(WATCH_REPO);
+    expect(lines[0]).toContain(WATCH_SHA.slice(0, 7));
+    expect(lines[0]).toContain("CI");
+    expect(lines[0]).toContain("P1-N002");
+    // "Beside" the header: right after it, ahead of the tree.
+    const headerEnd = html.indexOf("</header>");
+    const sectionAt = html.indexOf("data-merge-watch-failures");
+    expect(sectionAt).toBeGreaterThan(headerEnd);
+    expect(sectionAt).toBeLessThan(html.indexOf("<main>"));
+  });
+
+  it("shows no merge-watch-failed section when there is no open report", async () => {
+    const { html } = await get(appOver(sampleRepo()), "/view");
+    expect(html).not.toContain("data-merge-watch-failures");
+  });
+
+  it("drops a merge-watch-failed report once the owner has answered its decision", async () => {
+    const { html } = await get(
+      appOver(failedWatchRepo({ answered: true })),
+      "/view",
+    );
+    expect(html).not.toContain("data-merge-watch-failures");
+  });
 });
 
 describe("the node page", () => {
@@ -683,6 +786,30 @@ describe("the node page", () => {
 
     expect(html).toContain(`href="#D910"`);
     expect(html).toContain(`id="D911"`);
+  });
+
+  it("names an open merge-watch-failed report on the node it completed, beside the commit-check line (P2-N080, C2)", async () => {
+    const repo = failedWatchRepo();
+    const { html } = await get(appOver(repo), "/view/node/P1-N002");
+    const lines = all(html, "data-merge-watch-failed");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("CI");
+    const headerEnd = html.indexOf("</header>");
+    const sectionAt = html.indexOf("data-merge-watch-failures");
+    expect(sectionAt).toBeGreaterThan(headerEnd);
+    expect(sectionAt).toBeLessThan(html.indexOf("<main data-node-main"));
+  });
+
+  it("shows nothing on a node the failed watch does not name, or once the owner has answered it", async () => {
+    const repo = failedWatchRepo();
+    const { html: other } = await get(appOver(repo), "/view/node/P1-N003");
+    expect(other).not.toContain("data-merge-watch-failures");
+
+    const { html: answered } = await get(
+      appOver(failedWatchRepo({ answered: true })),
+      "/view/node/P1-N002",
+    );
+    expect(answered).not.toContain("data-merge-watch-failures");
   });
 });
 

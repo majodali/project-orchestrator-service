@@ -32,11 +32,13 @@ import {
 import {
   claudeSessionUrl,
   classBadge,
+  failedWatchesSection,
   nodeHref,
   nodePagePath,
   pullRequestUrl,
   taskPagePath,
 } from "./parts.js";
+import type { FailedWatch } from "./mergeWatchFailures.js";
 
 function field(name: string, heading: string, body: string): string {
   return `<dt>${escapeHtml(heading)}</dt><dd data-field="${name}">${body}</dd>`;
@@ -318,9 +320,11 @@ export function renderNodePage(
   node: Node,
   commit: PageCommit,
   committed?: string,
+  failedWatches: readonly FailedWatch[] = [],
 ): string {
   const body = [
     pageHeader(commit, nodePagePath(node.id)),
+    failedWatchesSection(failedWatches, commit),
     sourceLine(commit, commit.sha),
     `<main data-node-main="${escapeHtml(node.id)}">`,
     renderNodeMain(state, node, commit, committed),

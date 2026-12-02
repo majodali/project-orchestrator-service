@@ -1,9 +1,19 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import {
+  answeredFires,
   lastLineDecisionClose,
+  matchFiredFor,
   parseDecisionCloses,
   parseJournal,
+  parseTaskOpens,
+  sessionBody,
+  type FiredSessionLine,
+  type TaskOpenLine,
 } from "../src/fire/ledger.js";
 
 /** The fire ledger's two line shapes in `orchestration/journal.jsonl`
@@ -73,6 +83,47 @@ describe("parseJournal", () => {
     );
     expect(fired[0]?.session).toBeNull();
   });
+
+  it("reads a merge-watch-failed close's failing checks when present (P2-N080, C2)", () => {
+    const line = JSON.stringify({
+      ts: "2026-11-27T11:22:31Z",
+      event: "merge-watch-failed",
+      repository: "majodali/project-orchestrator-service",
+      sha: "1".repeat(40),
+      decision: "D200",
+      failing: [
+        { name: "CI", detailsUrl: "https://github.com/x/y/actions/runs/1" },
+        { name: "lint", detailsUrl: null },
+      ],
+    });
+    const { mergeWatchCloses } = parseJournal(line);
+    expect(mergeWatchCloses).toEqual([
+      {
+        ts: "2026-11-27T11:22:31Z",
+        event: "merge-watch-failed",
+        repository: "majodali/project-orchestrator-service",
+        sha: "1".repeat(40),
+        decision: "D200",
+        failing: [
+          { name: "CI", detailsUrl: "https://github.com/x/y/actions/runs/1" },
+          { name: "lint", detailsUrl: null },
+        ],
+      },
+    ]);
+  });
+
+  it("omits failing from a close line where it is present but malformed", () => {
+    const line = JSON.stringify({
+      ts: "2026-11-27T11:22:31Z",
+      event: "merge-watch-failed",
+      repository: "majodali/project-orchestrator-service",
+      sha: "1".repeat(40),
+      decision: "D200",
+      failing: ["CI"],
+    });
+    const { mergeWatchCloses } = parseJournal(line);
+    expect(mergeWatchCloses[0]).not.toHaveProperty("failing");
+  });
 });
 
 /** The `decision_close` lines the fire check's recovery rule reads
@@ -134,5 +185,265 @@ describe("lastLineDecisionClose", () => {
       '{"ts":"2026-11-27T11:22:40Z","event":"fired","node":"P2-N033","step":"execute","task":"trig_impl"}',
     ].join("\n");
     expect(lastLineDecisionClose(text)).toBeNull();
+  });
+});
+
+/** The node a fired session is offered (P2-N122): the fired session's
+ * own claim, read back from the store's `state-written` lines (F1),
+ * and the session identifier matching that ties a `fired-session`
+ * line to it (criteria 1 to 4). */
+describe("parseTaskOpens", () => {
+  it("reads every task_open line's ts, task, node and session, and skips a decision_close and non-JSON line", () => {
+    const text = [
+      '{"ts":"2026-12-01T18:56:55Z","event":"state-written","task":"T436","node":"P2-N122","session":"session_015Vm2MtcJx2K6vDV2PZBqyn","note":"task_open T436 on P2-N122, execute"}',
+      '{"ts":"2026-12-01T18:57:00Z","event":"state-written","task":null,"node":"P2-N122","note":"decision_close D173: acknowledge"}',
+      "not json at all",
+      "",
+    ].join("\n");
+    expect(parseTaskOpens(text)).toEqual([
+      {
+        ts: "2026-12-01T18:56:55Z",
+        task: "T436",
+        node: "P2-N122",
+        session: "session_015Vm2MtcJx2K6vDV2PZBqyn",
+      },
+    ]);
+  });
+
+  it("reads a claim's session as null when it carries none", () => {
+    const text =
+      '{"ts":"2026-12-01T18:56:55Z","event":"state-written","task":"T436","node":"P2-N122","note":"task_open T436 on P2-N122, execute"}';
+    expect(parseTaskOpens(text)).toEqual([
+      {
+        ts: "2026-12-01T18:56:55Z",
+        task: "T436",
+        node: "P2-N122",
+        session: null,
+      },
+    ]);
+  });
+});
+
+describe("sessionBody", () => {
+  it("answers the text after the last underscore when it is 16 or more letters and digits", () => {
+    expect(sessionBody("cse_015Vm2MtBkbHdt6MRTLXRD9J")).toBe(
+      "015Vm2MtBkbHdt6MRTLXRD9J",
+    );
+    expect(sessionBody("session_015Vm2MtcJx2K6vDV2PZBqyn")).toBe(
+      "015Vm2MtcJx2K6vDV2PZBqyn",
+    );
+    expect(sessionBody("claude-code-session_015Vm2MtcJx2K6vDV2PZBqyn")).toBe(
+      "015Vm2MtcJx2K6vDV2PZBqyn",
+    );
+    expect(sessionBody("015Vm2MtcJx2K6vDV2PZBqyn")).toBe(
+      "015Vm2MtcJx2K6vDV2PZBqyn",
+    );
+  });
+
+  it("answers null for a label such as scheduled-implementer-P2-N104", () => {
+    expect(sessionBody("scheduled-implementer-P2-N104")).toBeNull();
+  });
+});
+
+describe("matchFiredFor", () => {
+  const FIRED_SESSION: FiredSessionLine[] = [
+    {
+      ts: "2026-12-01T18:56:09Z",
+      node: "P2-N122",
+      step: "execute",
+      task: "trig_impl",
+      sessionId: "cse_015Vm2MtBkbHdt6MRTLXRD9J",
+      sessionUrl: "https://claude.ai/code/session_015Vm2MtBkbHdt6MRTLXRD9J",
+    },
+  ];
+  const NOW = new Date("2026-12-01T20:00:00Z"); // under 6 hours later
+
+  it("matches the latest fired-session line by session body, within the window", () => {
+    expect(
+      matchFiredFor(FIRED_SESSION, "session_015Vm2MtBkbHdt6MRTLXRD9J", NOW),
+    ).toEqual(FIRED_SESSION[0]);
+  });
+
+  it("answers null when the session is absent, unmatched, or the window has passed", () => {
+    expect(matchFiredFor(FIRED_SESSION, undefined, NOW)).toBeNull();
+    expect(
+      matchFiredFor(FIRED_SESSION, "session_someOtherSessionBody0", NOW),
+    ).toBeNull();
+    expect(
+      matchFiredFor(FIRED_SESSION, "scheduled-implementer-P2-N104", NOW),
+    ).toBeNull();
+    expect(
+      matchFiredFor(
+        FIRED_SESSION,
+        "session_015Vm2MtBkbHdt6MRTLXRD9J",
+        new Date("2026-12-02T01:00:00Z"), // just over 6 hours later
+      ),
+    ).toBeNull();
+  });
+
+  it("answers the latest of two matching lines", () => {
+    const earlier: FiredSessionLine = {
+      ...FIRED_SESSION[0]!,
+      ts: "2026-12-01T18:00:00Z",
+    };
+    const later: FiredSessionLine = {
+      ...FIRED_SESSION[0]!,
+      ts: "2026-12-01T19:00:00Z",
+    };
+    expect(
+      matchFiredFor([earlier, later], "session_015Vm2MtBkbHdt6MRTLXRD9J", NOW),
+    ).toEqual(later);
+  });
+});
+
+describe("answeredFires", () => {
+  const FIRE: FiredSessionLine = {
+    ts: "2026-12-01T18:56:09Z",
+    node: "P2-N122",
+    step: "execute",
+    task: "trig_impl",
+    sessionId: "cse_015Vm2MtBkbHdt6MRTLXRD9J",
+    sessionUrl: "https://claude.ai/code/session_015Vm2MtBkbHdt6MRTLXRD9J",
+  };
+  const KEY = `${FIRE.ts}|${FIRE.node}|${FIRE.step}|${FIRE.task}`;
+
+  it("answers a fire whose session opened a task on any node", () => {
+    const taskOpens: TaskOpenLine[] = [
+      {
+        ts: "2026-12-01T18:56:55Z",
+        task: "T436",
+        node: "P2-N083", // another node: still counts (design 3)
+        session: "session_015Vm2MtBkbHdt6MRTLXRD9J",
+      },
+    ];
+    expect(answeredFires([FIRE], taskOpens)).toEqual(new Set([KEY]));
+  });
+
+  it("does not answer a fire whose session opened no task", () => {
+    const taskOpens: TaskOpenLine[] = [
+      {
+        ts: "2026-12-01T18:56:55Z",
+        task: "T436",
+        node: "P2-N083",
+        session: "session_someOtherSessionBody0",
+      },
+    ];
+    expect(answeredFires([FIRE], taskOpens)).toEqual(new Set());
+  });
+
+  it("does not answer a fire with no fired-session line at all", () => {
+    expect(answeredFires([], [])).toEqual(new Set());
+  });
+});
+
+/**
+ * Criterion 10 (P2-N122): measured over a frozen snapshot of
+ * majodali/project-orchestrator's real `orchestration/journal.jsonl`,
+ * at the commit named by the fixture file (T443's rework: the prior
+ * measurement, in pull request #92's body, recorded only the
+ * `answeredFires` aggregate — every session-body match regardless of
+ * node — not the fires the rule actually changes the count of. F2
+ * (docs/specs/p2-n113-fired-session-node.md) already found that a
+ * match on the SAME node the fire names changes nothing: that node
+ * either has an open task already (no candidate, no report reached)
+ * or its close moves the `since` boundary past the fire, so it was
+ * never counted either way. Only a match on a DIFFERENT node is the
+ * rule's real effect, M7's category this test reproduces directly
+ * against the fires named, rather than the spec's own count, since
+ * the journal has grown since the spec was written and keeps growing
+ * (RU-019: recorded whichever way it falls).
+ */
+describe("criterion 10: the rule's real effect over the real journal", () => {
+  const FIXTURE_SHA = "e3484bdcd42c1d7a6b2004fb7cd6b5616461aa0c";
+  const journalText = readFileSync(
+    path.join(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "fixtures",
+      `journal.${FIXTURE_SHA.slice(0, 7)}.jsonl`,
+    ),
+    "utf8",
+  );
+
+  /** The five standing too-many-attempts reports the specification
+   * names (M8): node and step, read from majodali/project-orchestrator's
+   * orchestration/state.json decisions D235, D260, D288, D289, D295. */
+  const STANDING_REPORTS: ReadonlyArray<{ node: string; step: string }> = [
+    { node: "P2-N080", step: "specify" }, // D235
+    { node: "P2-N071", step: "specify" }, // D260
+    { node: "P2-N080", step: "execute" }, // D288
+    { node: "P5-N003", step: "execute" }, // D289
+    { node: "P2-N025", step: "execute" }, // D295
+  ];
+
+  it("names exactly the fired-session lines whose session claimed only a different node, and shows none is one of the five standing reports", () => {
+    const { firedSession } = parseJournal(journalText);
+    const taskOpens = parseTaskOpens(journalText);
+
+    let sameNode = 0;
+    let differentNodeOnly = 0;
+    let none = 0;
+    const effectLines: Array<{
+      node: string;
+      step: string;
+      claimedOn: string[];
+    }> = [];
+    for (const fs of firedSession) {
+      const body = sessionBody(fs.sessionId);
+      const claims =
+        body === null
+          ? []
+          : taskOpens.filter(
+              (t) =>
+                t.session !== null &&
+                sessionBody(t.session) === body &&
+                t.ts >= fs.ts,
+            );
+      if (claims.length === 0) {
+        none++;
+      } else if (claims.some((c) => c.node === fs.node)) {
+        sameNode++;
+      } else {
+        differentNodeOnly++;
+        effectLines.push({
+          node: fs.node,
+          step: fs.step,
+          claimedOn: claims.map((c) => `${c.node} (${c.task})`),
+        });
+      }
+    }
+
+    // Method and number, recorded (RU-019): of 185 fired-session
+    // lines at this commit, 141 match a task_open on the node fired
+    // for (no behaviour change, F2), 8 match only a different node
+    // (the rule's real effect — up from M7's 2, the journal having
+    // grown since), and 36 match none.
+    expect({
+      sameNode,
+      differentNodeOnly,
+      none,
+      total: firedSession.length,
+    }).toEqual({ sameNode: 141, differentNodeOnly: 8, none: 36, total: 185 });
+    expect(effectLines).toEqual([
+      { node: "P2-N082", step: "execute", claimedOn: ["P2-N083 (T272)"] },
+      { node: "P5-N001", step: "plan", claimedOn: ["P5-N003 (T318)"] },
+      { node: "P5-N008", step: "execute", claimedOn: ["P5-N017 (T399)"] },
+      { node: "P2-N122", step: "execute", claimedOn: ["P5-N023 (T421)"] },
+      { node: "P2-N122", step: "execute", claimedOn: ["P5-N010 (T429)"] },
+      { node: "P5-N030", step: "execute", claimedOn: ["P5-N020 (T442)"] },
+      { node: "P2-N122", step: "execute", claimedOn: ["P5-N030 (T445)"] },
+      { node: "P2-N129", step: "execute", claimedOn: ["P2-N122 (T450)"] },
+    ]);
+
+    // Conclusion (RU-019): none of the eight shares a node and step
+    // with any of the five standing reports, so the rule would have
+    // prevented none of them — the fires behind each report are
+    // untouched by this change.
+    for (const report of STANDING_REPORTS) {
+      expect(
+        effectLines.some(
+          (l) => l.node === report.node && l.step === report.step,
+        ),
+      ).toBe(false);
+    }
   });
 });
