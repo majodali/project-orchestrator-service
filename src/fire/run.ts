@@ -283,7 +283,8 @@ export async function runFireCheck(
   if (!settings.enabled) return;
 
   const journalText = await store.readJournalAt(read.sha);
-  const { fired, fire429, firedSession } = parseJournal(journalText);
+  const { fired, fire429, firedSession, fireNoSession } =
+    parseJournal(journalText);
   const decisionCloses = parseDecisionCloses(journalText);
   const lastDecisionClose = lastLineDecisionClose(journalText);
   const taskOpens = parseTaskOpens(journalText);
@@ -298,6 +299,7 @@ export async function runFireCheck(
     lastDecisionClose,
     firedSession,
     taskOpens,
+    fireNoSession,
   );
 
   for (const report of plan.reports) {

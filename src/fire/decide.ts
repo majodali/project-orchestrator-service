@@ -29,6 +29,7 @@ import {
   lastCloseTimestamp,
   type DecisionCloseLine,
   type Fire429Line,
+  type FireNoSessionLine,
   type FiredLine,
   type FiredSessionLine,
   type TaskOpenLine,
@@ -183,6 +184,7 @@ export function decideFires(
   lastDecisionClose: DecisionCloseLine | null = null,
   firedSession: readonly FiredSessionLine[] = [],
   taskOpens: readonly TaskOpenLine[] = [],
+  fireNoSession: readonly FireNoSessionLine[] = [],
 ): FirePlan {
   if (!settings.enabled) return NO_PLAN;
 
@@ -240,7 +242,33 @@ export function decideFires(
     const pairBare = pairFired.filter(
       (f) => !answered.has(`${f.ts}|${f.node}|${f.step}|${f.task}`),
     );
-    if (pairBare.length >= 2) {
+    // A bare fire whose own call already told us no session would ever
+    // claim it (`fire-no-session`, P2-N154) needs no waiting time: there
+    // is nothing left to wait for (criterion 3). Every other bare fire
+    // counts toward the report only once `checkAfterMinutes` have passed
+    // since it (criterion 1) — until then its session still has its
+    // waiting time to open a task, so the pair neither reports nor fires
+    // again.
+    const hasNoSessionLine = (f: FiredLine): boolean =>
+      fireNoSession.some(
+        (ns) =>
+          ns.ts === f.ts &&
+          ns.node === f.node &&
+          ns.step === f.step &&
+          ns.task === f.task,
+      );
+    const minutesSince = (ts: string): number =>
+      (now.getTime() - new Date(ts).getTime()) / 60_000;
+    const stillWaiting = pairBare.some(
+      (f) =>
+        !hasNoSessionLine(f) && minutesSince(f.ts) < settings.checkAfterMinutes,
+    );
+    if (stillWaiting) continue;
+    const countableBare = pairBare.filter(
+      (f) =>
+        hasNoSessionLine(f) || minutesSince(f.ts) >= settings.checkAfterMinutes,
+    );
+    if (countableBare.length >= 2) {
       reports.push({
         node: candidate.node,
         reason: "too-many-attempts",
@@ -253,8 +281,7 @@ export function decideFires(
         (latest, f) => (f.ts > latest ? f.ts : latest),
         pairFired[0]!.ts,
       );
-      const minutesSinceLastFire =
-        (now.getTime() - new Date(latestTs).getTime()) / 60_000;
+      const minutesSinceLastFire = minutesSince(latestTs);
       if (minutesSinceLastFire < settings.checkAfterMinutes) continue;
     }
 

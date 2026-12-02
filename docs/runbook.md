@@ -1238,28 +1238,38 @@ for the next write-triggered fire.
   commit it has just written (P2-N046, design 2).
 - **Too many bare attempts** — a node fired twice with no task opened
   is reported to the owner once, as a decision that gates the node
-  (design 3). Closing it, either "acknowledge" or "fire it by hand
-  with Run now", restarts the node's count at the moment that answer
-  committed: the very next write's fire check fires the node once more
-  if it is still on offer, and opens no new report — except on "fire
-  it by hand with Run now"'s own write, which does not fire the node,
-  since the owner said they would. Two further bare fires after the
-  restart open one new report, the same way the first one did
-  (P2-N082).
+  (design 3). A fire counts toward that report only once
+  `checkAfterMinutes` have passed since it with no task opened by its
+  session; until then the pair neither reports nor fires again
+  (P2-N161, criterion 1) — the report never refuses the very session
+  its own latest fire just started. The one exception is a fire whose
+  own call already recorded a `fire-no-session` line (below): there is
+  no session that will ever claim it, so it counts toward the report
+  at once rather than waiting out `checkAfterMinutes` (P2-N161,
+  criterion 3). Closing the report, either "acknowledge" or "fire it
+  by hand with Run now", restarts the node's count at the moment that
+  answer committed: the very next write's fire check fires the node
+  once more if it is still on offer, and opens no new report — except
+  on "fire it by hand with Run now"'s own write, which does not fire
+  the node, since the owner said they would. Two further bare fires,
+  each counted the same way, open one new report after the restart,
+  the same way the first one did (P2-N082).
 - **A `fire-no-session` line** — a `fired` line with no matching
   `fired-session` line next to it (P2-N154): either the call itself
   failed with something other than a 429 (`reason: "call-failed"`,
   with the HTTP `status` when there was one and a bounded `detail`),
   or it answered 2xx with no session identifier at all
   (`reason: "no-session-id"`). No owner action is needed — the node
-  stays on offer and the next write's fire check tries it again, the
-  same as any other bare attempt (design 3 still counts it as one). The line
-  only tells this gap apart from one the record could not otherwise
-  explain (P2-N113's M1): read its `detail` for why the call failed,
-  or its `reason` to see the call succeeded and the answer was simply
-  empty. A `fired-session` append that itself fails is retried once;
-  if the retry also fails, the session id and URL the endpoint did
-  answer are logged (CloudWatch, this stack's `McpFunction`), not
+  stays on offer and the next write's fire check tries it again, and
+  it counts toward the too-many-attempts report at once rather than
+  waiting out `checkAfterMinutes` the way any other bare attempt does
+  (P2-N161, criterion 3), since there is no session left to wait for.
+  The line only tells this gap apart from one the record could not
+  otherwise explain (P2-N113's M1): read its `detail` for why the call
+  failed, or its `reason` to see the call succeeded and the answer was
+  simply empty. A `fired-session` append that itself fails is retried
+  once; if the retry also fails, the session id and URL the endpoint
+  did answer are logged (CloudWatch, this stack's `McpFunction`), not
   written anywhere recoverable by a tool call — read the log to
   recover it by hand. Either way, a session the service fired that
   finds no `fired-session` line to match falls back to tree order at
