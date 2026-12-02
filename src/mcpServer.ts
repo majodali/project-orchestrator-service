@@ -79,6 +79,7 @@ export const TOOL_NAMES = [
   "watch_set",
   "watch_list",
   "watch_cancel",
+  "watch_check_quiet",
 ] as const;
 
 export function createMcpServer(

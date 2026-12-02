@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   diffForWatches,
   pullRequestWatchesToFire,
+  quietWatchesToFire,
   watchesToFire,
 } from "../src/watch/decide.js";
 import type { LiveWatch } from "../src/watch/ledger.js";
@@ -299,5 +300,51 @@ describe("pullRequestWatchesToFire", () => {
     expect(
       pullRequestWatchesToFire(live, "P5-N999", "pull request merged"),
     ).toEqual([]);
+  });
+});
+
+describe("quietWatchesToFire", () => {
+  const NOW = new Date("2026-12-02T12:00:00Z");
+
+  it("fires once the node's last write is at least the stated minutes old (true)", () => {
+    const live = [
+      watch({
+        node: "P5-N001",
+        condition: { type: "quiet", minutes: 60 },
+      }),
+    ];
+    const lastWriteByNode = new Map([["P5-N001", "2026-12-02T10:00:00Z"]]);
+    expect(quietWatchesToFire(live, lastWriteByNode, NOW)).toEqual([
+      { watch: live[0], cause: "quiet for 60 minutes" },
+    ]);
+  });
+
+  it("does not fire before the stated minutes have passed (false)", () => {
+    const live = [
+      watch({
+        node: "P5-N001",
+        condition: { type: "quiet", minutes: 60 },
+      }),
+    ];
+    const lastWriteByNode = new Map([["P5-N001", "2026-12-02T11:30:00Z"]]);
+    expect(quietWatchesToFire(live, lastWriteByNode, NOW)).toEqual([]);
+  });
+
+  it("falls back to the watch's own setAt when the node has no state-written line", () => {
+    const live = [
+      watch({
+        node: "P5-N001",
+        condition: { type: "quiet", minutes: 60 },
+        setAt: "2026-12-02T10:00:00Z",
+      }),
+    ];
+    expect(quietWatchesToFire(live, new Map(), NOW)).toEqual([
+      { watch: live[0], cause: "quiet for 60 minutes" },
+    ]);
+  });
+
+  it("never matches a non-quiet watch", () => {
+    const live = [watch({ condition: { type: "pull-request" } })];
+    expect(quietWatchesToFire(live, new Map(), NOW)).toEqual([]);
   });
 });

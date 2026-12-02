@@ -203,3 +203,34 @@ export function pullRequestWatchesToFire(
     .filter((w) => w.node === nodeId && w.condition.type === "pull-request")
     .map((watch) => ({ watch, cause }));
 }
+
+/** The live `quiet` watches whose node has gone unwritten for at
+ * least their own stated minutes (specification, "The five
+ * conditions": "evaluated... on the triager's hourly run only, the
+ * owner's clock", P5-N044). `lastWriteByNode` is `src/fire/ledger.ts`'s
+ * `lastStateWriteTimestamps`, read over the whole journal, not just
+ * one write's diff — `quiet` is never matched in the write path
+ * (`watchesToFire`, above). A node with no `state-written` line at
+ * all falls back to the watch's own `setAt`, so a watch set on a node
+ * that is somehow never written again still eventually fires rather
+ * than waiting forever on a timestamp that does not exist. */
+export function quietWatchesToFire(
+  live: readonly LiveWatch[],
+  lastWriteByNode: ReadonlyMap<string, string>,
+  now: Date,
+): WatchFireMatch[] {
+  const out: WatchFireMatch[] = [];
+  for (const watch of live) {
+    if (watch.condition.type !== "quiet") continue;
+    const lastWrite = lastWriteByNode.get(watch.node) ?? watch.setAt;
+    const elapsedMinutes =
+      (now.getTime() - new Date(lastWrite).getTime()) / 60_000;
+    if (elapsedMinutes >= watch.condition.minutes) {
+      out.push({
+        watch,
+        cause: `quiet for ${watch.condition.minutes} minutes`,
+      });
+    }
+  }
+  return out;
+}

@@ -1265,6 +1265,126 @@ for the next write-triggered fire.
   finds no `fired-session` line to match falls back to tree order at
   `task_next`, same as any unmatched candidate.
 
+## Setting up the triager (O1, O2, node P5-N044)
+
+P5-N044 has the service fire a second scheduled task — the triager,
+on `claude-haiku-5-5` (D335) — after a write whose state shows one of
+five general events (a decision opened for the owner, a second failed
+verification in a row on one node, a failed or unread post-merge
+check, a fire report, or work stalled with nothing on offer and no
+task open), suppressed to at most one fire in
+`triager.minIntervalMinutes`. Its own hourly Schedule trigger is the
+backstop for a suppressed event and the only evaluator of the `quiet`
+watch condition (D335) — the service has no clock of its own, so
+nothing here adds a timer or a poll (P2-N048, criterion 1); the
+triager session's own fire reaches `watch_check_quiet` instead.
+`orchestration/orchestrator.json` (the coordinating repository) carries
+a `triager` section naming the task's `trig_` identifier and secret
+name, its suppression interval, its own daily cap, which events it
+fires on, and `mayClose` — never the token itself. Both the watch tier
+and the triager ship behind flags that default off (D336); this
+section is the triager's half, mirroring "Adding a scheduled task"
+above.
+
+### O1 — create the triager's scheduled task
+
+In the Claude Code app, create one scheduled task:
+
+1. **Repositories:** `majodali/project-orchestrator-service` (this
+   repository is where the triager calls `open_decisions`,
+   `watch_check_quiet` and `decision_close`; it reads and writes no
+   other repository's state).
+2. **Model:** `claude-haiku-5-5` (D335).
+3. **Saved prompt:** editing it is the owner's alone (D238); in
+   substance it calls `open_decisions`, and for each one closes it
+   only if its kind is on `triager.mayClose`, leaves it with one line
+   saying why, or sets a watch for the attached assistant's mailbox;
+   notifies the owner once per batch, naming what waits and what it
+   did; and never passes `ownerInstruction` or answers the owner's own
+   question (`decision_close` refuses an `ownerInstruction` alongside
+   a `mayClose` close in any case — see "Extending `mayClose`" below).
+   The prompt's text reaches the fired session labelled untrusted;
+   correctness never depends on it (D121).
+4. **Two triggers** on this one task: an API trigger (fired by the
+   service on a general event) and an hourly Schedule trigger — the
+   `quiet` condition's only evaluator and the suppressed-event
+   backstop. Record the task's `trig_` identifier.
+
+### O2 — mint the token, store it, and turn the tier on
+
+1. Generate the API trigger's bearer token once and store it in
+   Secrets Manager under `agent/project-orchestrator/triager` — inside
+   the `agent/project-orchestrator*` prefix the execution role can
+   already read (`template.yaml`'s `ReadFireTokens` statement, shared
+   with the fire tier's own tokens; no template change is needed):
+
+   ```sh
+   aws secretsmanager create-secret \
+     --region "$AWS_REGION" \
+     --name agent/project-orchestrator/triager \
+     --secret-string "$TOKEN"
+   ```
+
+2. In the coordinating repository's `orchestration/orchestrator.json`,
+   add the `triager` section beside `fire` and `watch`:
+
+   ```json
+   {
+     "triager": {
+       "enabled": true,
+       "minIntervalMinutes": 60,
+       "perDayCap": 48,
+       "model": "claude-haiku-5-5",
+       "trig": "<the trig_ identifier from O1>",
+       "secret": "agent/project-orchestrator/triager",
+       "events": [
+         "decision-opened",
+         "second-failed-verification",
+         "post-merge-check-failed",
+         "fire-report",
+         "stalled"
+       ],
+       "mayClose": []
+     }
+   }
+   ```
+
+   `events` and `mayClose` may be omitted for their own defaults
+   (every event; nothing on `mayClose`). Set `enabled: true` only once
+   the task and its token are in place — `src/triager/settings.ts`
+   parses an absent or malformed section as disabled, never as a
+   crash. The watch tier (`watch.enabled`) is a separate flag; both can
+   be turned on independently, but `watch_check_quiet` finds nothing to
+   fire while no watch is ever set.
+
+### Extending `mayClose`
+
+`mayClose` starts empty, widened only by the owner (plan, "The
+owner's actions", O3). Today's one definable kind,
+`fire-report-answered` (D334: "acknowledging a fire report whose
+session did open a task"), authorizes closing a too-many-attempts
+report with `acknowledge` once a fresh check of the journal shows one
+of its own bare fires has since been matched to a task a session
+opened. `decision_close` verifies this itself at close time — never
+trusting a claim from whoever calls it — and refuses the close outright
+if `ownerInstruction` is given alongside one that would otherwise
+qualify (CLAUDE.md, "Delegated tasks"): a `mayClose` close carries no
+owner's words, ever.
+
+### When the triager does not fire
+
+Reuses the fire tier's own failure modes one for one, read from
+`orchestration/orchestrator.json`'s `triager` section and the
+journal's `triager-fired` / `triager-429` / `triager-no-session` lines
+instead of `fired` / `fire-429` / `fire-no-session`: a 429 with
+`Retry-After` stops firing until it passes; a rotated token answers
+401 until the new value lands under the same secret name; turning
+`triager.enabled` off (or clearing `trig`/`secret`) stops it at the
+coordinating repository's next write, no redeploy needed. Unlike the
+fire tier, a suppressed general event opens no decision and is never a
+bare attempt — the condition it names is simply still true next time,
+so there is nothing here for the owner to acknowledge.
+
 ## Running cost
 
 **Unmeasured.** No AWS Cost Explorer figure for this stack has been

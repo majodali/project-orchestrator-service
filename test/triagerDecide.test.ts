@@ -1,0 +1,368 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  decideTriagerFire,
+  detectTriagerEvents,
+  FIRE_REPORT_ANSWERED_KIND,
+  mayCloseAuthorizedAnswer,
+  tooManyAttemptsNowAnswered,
+} from "../src/triager/decide.js";
+import {
+  ACKNOWLEDGE_ANSWER,
+  REPORT_QUESTION_PREFIX,
+} from "../src/fire/decide.js";
+import { FAILED_PREFIX } from "../src/fire/run.js";
+import type { TriagerFiredLine } from "../src/triager/ledger.js";
+import { DISABLED_TRIAGER_SETTINGS } from "../src/triager/settings.js";
+import type { State } from "../src/model/schema.js";
+import { decision, node, task } from "./support/states.js";
+
+const NOW = new Date("2026-12-02T12:00:00Z");
+
+function baseState(partial: Partial<State> = {}): State {
+  return {
+    schema: 0,
+    project: "majodali/project-orchestrator",
+    nodes: [
+      node({
+        id: "P1-N001",
+        title: "A node with work remaining",
+        stage: "specified",
+      }),
+    ],
+    tasks: [],
+    decisions: [],
+    ...partial,
+  };
+}
+
+const ENABLED = {
+  ...DISABLED_TRIAGER_SETTINGS,
+  enabled: true,
+  task: { trig: "trig_triager", secret: "agent/triager" },
+};
+
+describe("detectTriagerEvents", () => {
+  it("names a decision opened for the owner", () => {
+    const state = baseState({
+      decisions: [decision({ id: "D001", question: "Which way?" })],
+    });
+    expect(detectTriagerEvents(state, ENABLED)).toContain("decision-opened");
+  });
+
+  it("names a second failed verification in a row on one node", () => {
+    const state = baseState({
+      tasks: [
+        task({
+          id: "T001",
+          node: "P1-N001",
+          step: "verify",
+          status: "blocked",
+          opened: "2026-12-01T00:00:00Z",
+          closed: "2026-12-01T01:00:00Z",
+        }),
+        task({
+          id: "T002",
+          node: "P1-N001",
+          step: "verify",
+          status: "blocked",
+          opened: "2026-12-01T02:00:00Z",
+          closed: "2026-12-01T03:00:00Z",
+        }),
+      ],
+    });
+    expect(detectTriagerEvents(state, ENABLED)).toContain(
+      "second-failed-verification",
+    );
+  });
+
+  it("does not name a second failed verification once one has since closed", () => {
+    const state = baseState({
+      tasks: [
+        task({
+          id: "T001",
+          node: "P1-N001",
+          step: "verify",
+          status: "blocked",
+          opened: "2026-12-01T00:00:00Z",
+          closed: "2026-12-01T01:00:00Z",
+        }),
+        task({
+          id: "T002",
+          node: "P1-N001",
+          step: "verify",
+          status: "blocked",
+          opened: "2026-12-01T02:00:00Z",
+          closed: "2026-12-01T03:00:00Z",
+        }),
+        task({
+          id: "T003",
+          node: "P1-N001",
+          step: "verify",
+          status: "closed",
+          opened: "2026-12-01T04:00:00Z",
+          closed: "2026-12-01T05:00:00Z",
+        }),
+      ],
+    });
+    expect(detectTriagerEvents(state, ENABLED)).not.toContain(
+      "second-failed-verification",
+    );
+  });
+
+  it("names a failed check after a merge the service made", () => {
+    const state = baseState({
+      decisions: [
+        decision({
+          id: "D001",
+          node: "P1-N001",
+          question: `${FAILED_PREFIX}: repository x, commit y, pull request z merged, node P1-N001 completed. Failing: ci.`,
+        }),
+      ],
+    });
+    const events = detectTriagerEvents(state, ENABLED);
+    expect(events).toContain("post-merge-check-failed");
+    expect(events).toContain("decision-opened");
+  });
+
+  it("names a fire report", () => {
+    const state = baseState({
+      decisions: [
+        decision({
+          id: "D001",
+          node: "P1-N001",
+          question: `${REPORT_QUESTION_PREFIX["too-many-attempts"]}: P1-N001 execute has been fired twice since its last close with no task opened.`,
+        }),
+      ],
+    });
+    expect(detectTriagerEvents(state, ENABLED)).toContain("fire-report");
+  });
+
+  it("names work stalled when nothing is on offer and no task is open", () => {
+    const state = baseState({
+      nodes: [
+        node({
+          id: "P1-N001",
+          title: "Waits forever",
+          stage: "identified",
+          after: ["P1-N999"],
+          outcome: null,
+        }),
+      ],
+    });
+    expect(detectTriagerEvents(state, ENABLED)).toContain("stalled");
+  });
+
+  it("names nothing stalled when every node is done", () => {
+    const state = baseState({
+      nodes: [node({ id: "P1-N001", title: "Done", stage: "done" })],
+    });
+    expect(detectTriagerEvents(state, ENABLED)).not.toContain("stalled");
+  });
+
+  it("only names events in settings.events", () => {
+    const state = baseState({
+      decisions: [decision({ id: "D001", question: "Which way?" })],
+    });
+    const narrowed = { ...ENABLED, events: ["stalled" as const] };
+    expect(detectTriagerEvents(state, narrowed)).toEqual([]);
+  });
+});
+
+describe("decideTriagerFire", () => {
+  function withEvent(): State {
+    return baseState({
+      decisions: [decision({ id: "D001", question: "Which way?" })],
+    });
+  }
+
+  it("does not fire when disabled", () => {
+    const plan = decideTriagerFire(
+      withEvent(),
+      DISABLED_TRIAGER_SETTINGS,
+      [],
+      [],
+      NOW,
+    );
+    expect(plan).toEqual({ fire: false, reason: "disabled" });
+  });
+
+  it("does not fire with no scheduled task configured", () => {
+    const plan = decideTriagerFire(
+      withEvent(),
+      { ...ENABLED, task: null },
+      [],
+      [],
+      NOW,
+    );
+    expect(plan).toEqual({ fire: false, reason: "no-task-configured" });
+  });
+
+  it("does not fire with no event true", () => {
+    const plan = decideTriagerFire(baseState(), ENABLED, [], [], NOW);
+    expect(plan).toEqual({ fire: false, reason: "no-event" });
+  });
+
+  it("fires, naming the batch of events true, when nothing suppresses it", () => {
+    const plan = decideTriagerFire(withEvent(), ENABLED, [], [], NOW);
+    expect(plan).toEqual({ fire: true, events: ["decision-opened"] });
+  });
+
+  it("suppresses a second fire inside minIntervalMinutes", () => {
+    const fired: TriagerFiredLine[] = [
+      {
+        ts: "2026-12-02T11:30:00Z",
+        events: ["decision-opened"],
+        task: "trig_triager",
+        session: null,
+      },
+    ];
+    const plan = decideTriagerFire(
+      withEvent(),
+      { ...ENABLED, minIntervalMinutes: 60 },
+      fired,
+      [],
+      NOW,
+    );
+    expect(plan).toEqual({ fire: false, reason: "suppressed" });
+  });
+
+  it("picks the suppressed event back up once the interval has passed", () => {
+    const fired: TriagerFiredLine[] = [
+      {
+        ts: "2026-12-02T10:30:00Z",
+        events: ["decision-opened"],
+        task: "trig_triager",
+        session: null,
+      },
+    ];
+    const plan = decideTriagerFire(
+      withEvent(),
+      { ...ENABLED, minIntervalMinutes: 60 },
+      fired,
+      [],
+      NOW,
+    );
+    expect(plan).toEqual({ fire: true, events: ["decision-opened"] });
+  });
+
+  it("does not fire past a 429's retry-after deadline", () => {
+    const plan = decideTriagerFire(
+      withEvent(),
+      ENABLED,
+      [],
+      [
+        {
+          ts: "2026-12-02T11:00:00Z",
+          task: "trig_triager",
+          retryAfter: "2026-12-02T13:00:00Z",
+        },
+      ],
+      NOW,
+    );
+    expect(plan).toEqual({ fire: false, reason: "retry-after" });
+  });
+
+  it("does not fire past the daily cap", () => {
+    const fired: TriagerFiredLine[] = Array.from({ length: 2 }, (_, i) => ({
+      ts: `2026-12-02T0${i}:00:00Z`,
+      events: ["decision-opened" as const],
+      task: "trig_triager",
+      session: null,
+    }));
+    const plan = decideTriagerFire(
+      withEvent(),
+      { ...ENABLED, perDayCap: 2, minIntervalMinutes: 1 },
+      fired,
+      [],
+      NOW,
+    );
+    expect(plan).toEqual({ fire: false, reason: "day-cap" });
+  });
+});
+
+describe("tooManyAttemptsNowAnswered / mayCloseAuthorizedAnswer", () => {
+  const prefix = REPORT_QUESTION_PREFIX["too-many-attempts"];
+  const question = `${prefix}: P1-N001 execute has been fired twice since its last close with no task opened by the sessions those fires started.`;
+
+  it("is false when the question is not a too-many-attempts report", () => {
+    expect(tooManyAttemptsNowAnswered("Which way?", [], [], [])).toBe(false);
+  });
+
+  it("is false when none of the node/step's fires have since been answered", () => {
+    const fired = [
+      {
+        ts: "2026-12-01T00:00:00Z",
+        node: "P1-N001",
+        step: "execute",
+        task: "trig_impl",
+        session: null,
+      },
+      {
+        ts: "2026-12-01T01:00:00Z",
+        node: "P1-N001",
+        step: "execute",
+        task: "trig_impl",
+        session: null,
+      },
+    ];
+    expect(tooManyAttemptsNowAnswered(question, fired, [], [])).toBe(false);
+  });
+
+  it("is true once one of the fires is matched to a session that opened a task", () => {
+    const fired = [
+      {
+        ts: "2026-12-01T00:00:00Z",
+        node: "P1-N001",
+        step: "execute",
+        task: "trig_impl",
+        session: null,
+      },
+      {
+        ts: "2026-12-01T01:00:00Z",
+        node: "P1-N001",
+        step: "execute",
+        task: "trig_impl",
+        session: null,
+      },
+    ];
+    const firedSession = [
+      {
+        ts: "2026-12-01T01:00:00Z",
+        node: "P1-N001",
+        step: "execute",
+        task: "trig_impl",
+        sessionId: "session_abcdefghijklmnop",
+        sessionUrl: "https://claude.ai/code/session_abcdefghijklmnop",
+      },
+    ];
+    const taskOpens = [
+      {
+        ts: "2026-12-01T01:05:00Z",
+        task: "T900",
+        node: "P1-N001",
+        session: "session_abcdefghijklmnop",
+      },
+    ];
+    expect(
+      tooManyAttemptsNowAnswered(question, fired, firedSession, taskOpens),
+    ).toBe(true);
+    expect(
+      mayCloseAuthorizedAnswer(question, [FIRE_REPORT_ANSWERED_KIND], {
+        fired,
+        firedSession,
+        taskOpens,
+      }),
+    ).toBe(ACKNOWLEDGE_ANSWER);
+  });
+
+  it("answers null when the kind is not on mayClose, even if it would verify", () => {
+    expect(
+      mayCloseAuthorizedAnswer(question, [], {
+        fired: [],
+        firedSession: [],
+        taskOpens: [],
+      }),
+    ).toBeNull();
+  });
+});

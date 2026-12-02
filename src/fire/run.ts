@@ -404,9 +404,11 @@ export const ACCEPT_ANSWER = "accept that the commit is not live";
  * decision: a failed check, or one still unread at the verdict bound
  * or the read cap. Shared with the second guard below, which
  * recognises such a decision by its question, not only by the event
- * that would otherwise reopen it. */
-const FAILED_PREFIX = "Post-merge check failed";
-const UNREAD_PREFIX = "Post-merge check unread";
+ * that would otherwise reopen it. Exported for the triager's own
+ * "a failed check after a merge" event (P5-N044, `src/triager/decide.ts`),
+ * which recognises a merge-watch report the same way. */
+export const FAILED_PREFIX = "Post-merge check failed";
+export const UNREAD_PREFIX = "Post-merge check unread";
 
 function watchKey(repository: string, sha: string): string {
   return `${repository}@${sha}`;

@@ -355,3 +355,43 @@ describe("watch_cancel", () => {
     expect(result.content[0]!.text).toContain(id);
   });
 });
+
+describe("watch_check_quiet", () => {
+  function quietWatchSetLine(): string {
+    return JSON.stringify({
+      ts: "2026-12-01T00:00:00Z",
+      event: "watch-set",
+      id: "WA-001",
+      node: "P9-N001",
+      condition: { type: "quiet", minutes: 60 },
+      session: SESSION_A,
+      sessionBody: "abcdefghij123456",
+      mailbox: MAILBOX,
+      reason: "tell me when quiet",
+      expiresAt: "2026-12-02T23:00:00Z",
+      repeating: false,
+    });
+  }
+
+  it("fires a quiet watch once its node has gone unwritten long enough (specification criterion 4, D335)", async () => {
+    const repo = repoWith(true);
+    repo.setFile(SHA_A, journalPathFor(NOW), quietWatchSetLine() + "\n");
+    const mailboxComments = new FakeMailboxComments();
+    const app = appOver(repo, mailboxComments);
+
+    const result = await call(app, "watch_check_quiet", {});
+    expect(result.isError).toBeUndefined();
+    expect(mailboxComments.posted).toEqual([{ ref: MAILBOX, body: "WA-001" }]);
+  });
+
+  it("is a no-op while the watch tier is off", async () => {
+    const repo = repoWith(false);
+    repo.setFile(SHA_A, journalPathFor(NOW), quietWatchSetLine() + "\n");
+    const mailboxComments = new FakeMailboxComments();
+    const app = appOver(repo, mailboxComments);
+
+    const result = await call(app, "watch_check_quiet", {});
+    expect(result.isError).toBeUndefined();
+    expect(mailboxComments.posted).toEqual([]);
+  });
+});
