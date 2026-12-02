@@ -15,7 +15,7 @@ import {
 } from "../src/fire/run.js";
 import { parseJournal } from "../src/fire/ledger.js";
 import { MERGE_WATCH_READ_CAP } from "../src/fire/mergeWatch.js";
-import { StateStore } from "../src/model/store.js";
+import { journalPathFor, StateStore } from "../src/model/store.js";
 import type { State } from "../src/model/schema.js";
 import { FakeRepository, NOW, SHA_A } from "./support/view.js";
 import { node, stateJson } from "./support/states.js";
@@ -54,7 +54,7 @@ function repoWith(state: State, journalLines: string[] = []): FakeRepository {
   repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
   repo.setFile(
     SHA_A,
-    "orchestration/journal.jsonl",
+    journalPathFor(NOW),
     journalLines.map((l) => `${l}\n`).join(""),
   );
   return repo;
@@ -134,9 +134,7 @@ function stateAt(repo: FakeRepository): State {
 }
 
 function journalAt(repo: FakeRepository): string {
-  return repo.files
-    .get(repo.heads.get("main")!)!
-    .get("orchestration/journal.jsonl")!;
+  return repo.files.get(repo.heads.get("main")!)!.get(journalPathFor(NOW))!;
 }
 
 const PASSING: CheckRun[] = [

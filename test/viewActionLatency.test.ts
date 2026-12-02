@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../src/httpApp.js";
-import { StateStore } from "../src/model/store.js";
+import { journalPathFor, StateStore } from "../src/model/store.js";
 import type { State } from "../src/model/schema.js";
 import type { FireResponse } from "../src/fire/client.js";
 import type { FireRuntime } from "../src/fire/run.js";
@@ -86,7 +86,7 @@ function repoAt(state: State, settings?: unknown): FakeRepository {
   const repo = new FakeRepository();
   repo.heads.set("main", SHA_A);
   repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
-  repo.setFile(SHA_A, "orchestration/journal.jsonl", "");
+  repo.setFile(SHA_A, journalPathFor(NOW), "");
   if (settings !== undefined) {
     repo.setFile(
       SHA_A,
@@ -135,11 +135,10 @@ function get(app: ReturnType<typeof createApp>, path: string) {
 }
 
 describe("the round trips the owner's click causes, by part", () => {
-  it("a write whose fire check finds nothing to fire: 11 round trips", async () => {
+  it("a write whose fire check finds nothing to fire: 13 round trips", async () => {
     // D001 is on P1-N003, a held node; closing it does not newly offer
     // a step, so the fire check (settings enabled) reads the state,
-    // the settings and stops there (no attempt, so the journal is
-    // never read for this one).
+    // the settings and the journal, but decideFires finds no attempt.
     const repo = repoAt(sampleState(), FIRE_SETTINGS);
     const store = new StateStore({
       reader: repo,
@@ -167,21 +166,22 @@ describe("the round trips the owner's click causes, by part", () => {
     expect(res.status).toBe(200);
     // write(): resolve + read(state) + read(journal) + commit = 4.
     // checkFire(): store.read() [resolve+read(state)] + readSettingsAt
-    // [read] = 3, then the settings are enabled but nothing is newly
-    // offered, so decideFires finds no attempt and runFireCheck stops
-    // before ever reading the journal. The merge watch check runs
-    // right after it (P2-N080, F7): store.read() [resolve+read(state)]
-    // + readJournalAt [read] = 3, finding no open watch and making no
+    // [read] + readJournalAt [read, bounded at two periods: the
+    // previous calendar month and the current one, P2-N133] = 5, the
+    // settings are enabled and decideFires needs the journal to find
+    // no attempt. The merge watch check runs right after it (P2-N080,
+    // F7): store.read() [resolve+read(state)] + readJournalAt [read,
+    // the same two periods] = 4, finding no open watch and making no
     // GitHub call.
     expect(counts(repo)).toEqual({
       resolve: 3,
-      read: 7,
+      read: 9,
       commit: 1,
-      total: 11,
+      total: 13,
     });
   });
 
-  it("a node action that lifts a hold and fires exactly one task: 19 round trips", async () => {
+  it("a node action that lifts a hold and fires exactly one task: 21 round trips", async () => {
     const repo = repoAt(heldPlannedState(), FIRE_SETTINGS);
     const store = new StateStore({
       reader: repo,
@@ -220,16 +220,17 @@ describe("the round trips the owner's click causes, by part", () => {
     // The node-action route's own guard read (1 resolve + 1 read, run
     // for every action to check whether a verification failed) + the
     // write (4) + the fire check's state/settings/journal reads (1
-    // resolve + 3 read) + the fired and fire-session journal lines,
+    // resolve + 4 read: state, settings, and the journal's two
+    // periods, P2-N133) + the fired and fire-session journal lines,
     // each its own commit (1 resolve + 1 read + 1 commit, twice) + the
     // merge watch check right after it (P2-N080, F7): store.read()
-    // [resolve+read(state)] + readJournalAt [read] = 3, finding no
-    // open watch.
+    // [resolve+read(state)] + readJournalAt [read, the same two
+    // periods] = 4, finding no open watch.
     expect(counts(repo)).toEqual({
       resolve: 6,
-      read: 10,
+      read: 12,
       commit: 3,
-      total: 19,
+      total: 21,
     });
     // The Secrets Manager read and the fire endpoint's own call are
     // not GitHub round trips, so they are not in the count above; they

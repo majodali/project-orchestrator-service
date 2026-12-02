@@ -7,7 +7,8 @@
  *   npx tsx src/view/preview/runBrowserChecks.ts
  *
  * The rule a check is found by: every file directly in this directory
- * whose name ends in `Check.ts` (today `changedSinceCheck.ts`,
+ * whose name ends in `Check.ts` (today `attentionPatchCheck.ts`
+ * (node P5-N037), `changedSinceCheck.ts`,
  * `dependencyHighlightCheck.ts`, `nextAttentionCheck.ts`,
  * `ownerActionsCheck.ts`, `selfUpdateCheck.ts` and
  * `treeSkeletonCheck.ts`, node P5-N020). A new
