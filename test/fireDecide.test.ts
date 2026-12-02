@@ -4,6 +4,7 @@ import { MAX_FIRES_PER_WRITE, decideFires } from "../src/fire/decide.js";
 import type {
   DecisionCloseLine,
   Fire429Line,
+  FireNoSessionLine,
   FiredLine,
   FiredSessionLine,
   TaskOpenLine,
@@ -490,13 +491,16 @@ describe("decideFires", () => {
       // cannot be found (should not happen: defensive only). The count
       // then stays exactly as it stood before the close: the two old
       // fires are still counted, and reported again rather than fired
-      // on a guessed boundary.
+      // on a guessed boundary. A later `now` than `RECOVERY_NOW`, well
+      // past checkAfterMinutes since the second of OLD_FIRES, keeps this
+      // test about the guessed-boundary path rather than P2-N161's own
+      // waiting rule (exercised on its own below).
       const plan = decideFires(
         stateWithClosedReport("acknowledge"),
         settingsWith(),
         OLD_FIRES,
         [],
-        RECOVERY_NOW,
+        new Date("2026-11-27T12:00:00Z"),
         [], // no decision_close line at all for D173
         null,
       );
@@ -644,6 +648,131 @@ describe("decideFires", () => {
       // 45-minute delay, answered or not.
       expect(plan.attempts).toEqual([]);
       expect(plan.reports).toEqual([]);
+    });
+  });
+
+  describe("a report waits for the latest fire's session (P2-N161)", () => {
+    const OLD_BARE: FiredLine = {
+      ts: "2026-11-24T09:00:00Z", // 3 hours ago: well past checkAfterMinutes
+      node: "P1-N001",
+      step: "execute",
+      task: REF.trig,
+      session: null,
+    };
+
+    it("raises no report and fires no third time when the second fire is younger than checkAfterMinutes (criterion 1)", () => {
+      const recent: FiredLine = {
+        ts: "2026-11-24T11:50:00Z", // 10 minutes ago; checkAfterMinutes is 45
+        node: "P1-N001",
+        step: "execute",
+        task: REF.trig,
+        session: null,
+      };
+      const plan = decideFires(
+        specifiedState(),
+        settingsWith(),
+        [OLD_BARE, recent],
+        [],
+        NOW,
+      );
+      expect(plan.attempts).toEqual([]);
+      expect(plan.reports).toEqual([]);
+    });
+
+    it("reports the same pair once checkAfterMinutes has passed since the second fire too (criterion 1)", () => {
+      const nowAged: FiredLine = {
+        ts: "2026-11-24T11:14:00Z", // 46 minutes ago: just past checkAfterMinutes
+        node: "P1-N001",
+        step: "execute",
+        task: REF.trig,
+        session: null,
+      };
+      const plan = decideFires(
+        specifiedState(),
+        settingsWith(),
+        [OLD_BARE, nowAged],
+        [],
+        NOW,
+      );
+      expect(plan.attempts).toEqual([]);
+      expect(plan.reports).toHaveLength(1);
+      expect(plan.reports[0]?.reason).toBe("too-many-attempts");
+    });
+
+    it("leaves no report when the latest fire's session opens a task inside the waiting time (criterion 1)", () => {
+      const recent: FiredLine = {
+        ts: "2026-11-24T11:50:00Z", // 10 minutes ago
+        node: "P1-N001",
+        step: "execute",
+        task: REF.trig,
+        session: null,
+      };
+      const firedSession: FiredSessionLine[] = [
+        {
+          ts: recent.ts,
+          node: recent.node,
+          step: recent.step,
+          task: recent.task,
+          sessionId: "cse_015Vm2MtBkbHdt6MRTLXRD9J",
+          sessionUrl: "https://claude.ai/code/session_015Vm2MtBkbHdt6MRTLXRD9J",
+        },
+      ];
+      const taskOpens: TaskOpenLine[] = [
+        {
+          ts: "2026-11-24T11:51:00Z",
+          task: "T500",
+          node: "P1-N001",
+          session: "session_015Vm2MtBkbHdt6MRTLXRD9J",
+        },
+      ];
+      const plan = decideFires(
+        specifiedState(),
+        settingsWith(),
+        [OLD_BARE, recent],
+        [],
+        NOW,
+        [],
+        null,
+        firedSession,
+        taskOpens,
+      );
+      expect(plan.reports).toEqual([]);
+    });
+
+    it("counts a fire-no-session fire at once, without waiting checkAfterMinutes (criterion 3)", () => {
+      const justFailed: FiredLine = {
+        ts: "2026-11-24T11:59:00Z", // 1 minute ago: nowhere near checkAfterMinutes
+        node: "P1-N001",
+        step: "execute",
+        task: REF.trig,
+        session: null,
+      };
+      const fireNoSession: FireNoSessionLine[] = [
+        {
+          ts: justFailed.ts,
+          node: justFailed.node,
+          step: justFailed.step,
+          task: justFailed.task,
+          reason: "call-failed",
+          status: 500,
+          detail: "server error",
+        },
+      ];
+      const plan = decideFires(
+        specifiedState(),
+        settingsWith(),
+        [OLD_BARE, justFailed],
+        [],
+        NOW,
+        [],
+        null,
+        [],
+        [],
+        fireNoSession,
+      );
+      expect(plan.attempts).toEqual([]);
+      expect(plan.reports).toHaveLength(1);
+      expect(plan.reports[0]?.reason).toBe("too-many-attempts");
     });
   });
 

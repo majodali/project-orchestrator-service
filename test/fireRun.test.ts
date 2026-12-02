@@ -438,12 +438,24 @@ describe("runFireCheck", () => {
     expect(fireCalls).toBe(2);
     expect(openReportsOn("P2-N001")).toHaveLength(0);
 
-    // A third bare attempt: two fires now stand since the restart, so
-    // this one is reported instead of fired — the same rule as the
-    // first time (criterion 3).
+    // A check only 25 seconds after the second fire: that fire's own
+    // session has not had its checkAfterMinutes waiting time yet, so
+    // this round neither reports nor fires a third time (P2-N161,
+    // criterion 1) — the very gap that used to report right back.
     await runFireCheck(
       store,
       fakeRuntime(repo, fire, () => new Date("2026-11-27T12:09:00Z")),
+      { session: null },
+    );
+    expect(fireCalls).toBe(2);
+    expect(openReportsOn("P2-N001")).toHaveLength(0);
+
+    // Once checkAfterMinutes has passed since that second fire too,
+    // two fires now stand since the restart, so this one is reported
+    // instead of fired — the same rule as the first time (criterion 3).
+    await runFireCheck(
+      store,
+      fakeRuntime(repo, fire, () => new Date("2026-11-27T12:54:00Z")),
       { session: null },
     );
     expect(fireCalls).toBe(2);
