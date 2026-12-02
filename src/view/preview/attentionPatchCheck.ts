@@ -12,7 +12,9 @@
  * this script can move the head of, with a clock it can move too, so
  * it can simulate a commit and the passage of time without touching
  * GitHub (read-only: this check makes no write). Over one root with
- * four children, it checks, in one browser session:
+ * four children — one of them, P1-N013, with its own child P1-N014,
+ * already carrying D222's quasi flag before P1-N013 gets its own —
+ * it checks, in one browser session:
  *
  *   1. a commit where one child starts to need the owner (a hold
  *      added), one stops (a hold removed), one starts running (an
@@ -23,12 +25,14 @@
  *      (criterion 1);
  *   2. `[data-next-attention]` reaches the child that newly needs the
  *      owner, read from the patched mark, not a stale one (criterion 2);
- *   3. the child that finished carries D222's quasi flag at once, and
- *      a further commit once the quasi window has passed lapses it,
- *      again with no reload and again equal to a fresh load
- *      (criterion 3);
- *   4. none of this falls back to a whole-page fetch: every update
- *      is answered by the skeleton alone (criterion 4).
+ *   3. the child that finished carries D222's quasi flag at once, even
+ *      though its own child already carries one, and a further commit
+ *      once the quasi window has passed lapses it, again with no
+ *      reload and again equal to a fresh load (criterion 3);
+ *   4. none of this falls back to a whole-page fetch: every update is
+ *      answered by the skeleton alone, and its own bytes — unaffected
+ *      by this node, which touches no field of ../treeSkeleton.ts —
+ *      are printed and recorded in the pull request (criterion 4).
  *
  * Exits non-zero naming the first check that failed; prints each
  * check's result otherwise.
@@ -96,9 +100,14 @@ function isoSeconds(ms: number): string {
  * four transitions between `revision` 1 and 2: P1-N010 starts needing
  * the owner (a hold added), P1-N011 stops (a hold removed), P1-N012
  * starts running (an open task) and P1-N013 finishes (a task closes,
- * at `BASE_TIME`, D222's own window). `revision` 3 changes nothing
- * but the root's title, to carry a fresh commit once the quasi window
- * over P1-N013 has passed. */
+ * at `BASE_TIME`, D222's own window). P1-N013 also carries its own
+ * child, P1-N014, already quasi (`questioned`) from revision 1
+ * onward: at revision 2, when P1-N013's own flag newly appears, a
+ * descendant already carries one — the exact case `patchOwnQuasi`'s
+ * unscoped lookup reached into instead of creating P1-N013's own
+ * (criterion 3's nested case). `revision` 3 changes nothing but the
+ * root's title, to carry a fresh commit once the quasi window over
+ * P1-N013 has passed. */
 function stateAt(revision: number): State {
   const leaf = (
     id: string,
@@ -151,49 +160,77 @@ function stateAt(revision: number): State {
       leaf("P1-N011", "Stops needing the owner", gatedUntilRevision2),
       leaf("P1-N012", "Starts running"),
       leaf("P1-N013", "Finishes"),
+      leaf("P1-N014", "Already finished, a child of P1-N013", {
+        parent: "P1-N013",
+      }),
     ],
-    tasks:
-      revision >= 2
-        ? [
-            {
-              id: "T900",
-              node: "P1-N012",
-              step: "execute",
-              status: "open",
-              role: "implementer",
-              model: null,
-              session: null,
-              tokens: { in: null, out: null },
-              opened: isoSeconds(BASE_TIME),
-              closed: null,
-              base: null,
-              ref: null,
-              pr: null,
-              summary: null,
-              notes: null,
-            },
-            {
-              id: "T901",
-              node: "P1-N013",
-              step: "execute",
-              status: "closed",
-              role: "implementer",
-              model: "recorded-model",
-              session: null,
-              tokens: { in: null, out: null },
-              opened: isoSeconds(BASE_TIME - 3_600_000),
-              closed: isoSeconds(BASE_TIME),
-              base: null,
-              ref: "abc1234",
-              pr: null,
-              summary: "Finished.",
-              notes: null,
-            },
-          ]
-        : [],
+    tasks: [...ALWAYS_TASKS, ...(revision >= 2 ? REVISION_2_TASKS : [])],
     decisions: [],
   };
 }
+
+type TaskEntry = State["tasks"][number];
+
+/** P1-N014's own closed task, present from revision 1 onward: it
+ * already carries D222's quasi flag (questioned, since its status is
+ * `needs-judgment`) before P1-N013, its parent, gets its own at
+ * revision 2. */
+const ALWAYS_TASKS: TaskEntry[] = [
+  {
+    id: "T902",
+    node: "P1-N014",
+    step: "execute",
+    status: "needs-judgment",
+    role: "implementer",
+    model: "recorded-model",
+    session: null,
+    tokens: { in: null, out: null },
+    opened: isoSeconds(BASE_TIME - 10 * 3_600_000),
+    closed: isoSeconds(BASE_TIME - 2 * 3_600_000),
+    base: null,
+    ref: "def5678",
+    pr: null,
+    summary: "Needs a look.",
+    notes: null,
+  },
+];
+
+const REVISION_2_TASKS: TaskEntry[] = [
+  {
+    id: "T900",
+    node: "P1-N012",
+    step: "execute",
+    status: "open",
+    role: "implementer",
+    model: null,
+    session: null,
+    tokens: { in: null, out: null },
+    opened: isoSeconds(BASE_TIME),
+    closed: null,
+    base: null,
+    ref: null,
+    pr: null,
+    summary: null,
+    notes: null,
+  },
+  {
+    id: "T901",
+    node: "P1-N013",
+    step: "execute",
+    status: "closed",
+    role: "implementer",
+    model: "recorded-model",
+    session: null,
+    tokens: { in: null, out: null },
+    opened: isoSeconds(BASE_TIME - 3_600_000),
+    closed: isoSeconds(BASE_TIME),
+    base: null,
+    ref: "abc1234",
+    pr: null,
+    summary: "Finished.",
+    notes: null,
+  },
+];
 
 function stateJson(state: State): string {
   return JSON.stringify(state, null, 2) + "\n";
@@ -285,7 +322,14 @@ function check(name: string, ok: boolean, detail = ""): void {
   }
 }
 
-const WATCHED_IDS = ["P1-N001", "P1-N010", "P1-N011", "P1-N012", "P1-N013"];
+const WATCHED_IDS = [
+  "P1-N001",
+  "P1-N010",
+  "P1-N011",
+  "P1-N012",
+  "P1-N013",
+  "P1-N014",
+];
 
 interface RowMarks {
   attention: boolean;
@@ -414,6 +458,13 @@ async function main(): Promise<void> {
       /\/api\/tree$/.test(response.url()),
       response.url(),
     );
+    // Criterion 4's own bytes-fetched record: this node (P5-N037)
+    // changes only ../appScript.ts, the client script that reads the
+    // skeleton — it adds no field to ../treeSkeleton.ts, so one
+    // update's own bytes are unaffected by this node's work and are
+    // the same before and after it (recorded in the pull request).
+    const updateBytes = Buffer.byteLength(await response.text(), "utf8");
+    console.log(`one background update fetched ${updateBytes} bytes`);
 
     await page.waitForFunction(
       () => {
@@ -457,6 +508,14 @@ async function main(): Promise<void> {
       "the finished child carries D222's own quasi flag, patched with no reload (criterion 3, appearing)",
       patched["P1-N013"]?.ownQuasi === "recently finished" &&
         patched["P1-N001"]?.belowQuasi !== null,
+    );
+    check(
+      "P1-N013's own quasi flag appears beside its already-quasi child P1-N014's, each keeping its own strength (criterion 3, nested)",
+      patched["P1-N013"]?.ownQuasi === "recently finished" &&
+        patched["P1-N013"]?.ownQuasiStrong === false &&
+        patched["P1-N014"]?.ownQuasi === "needs a look" &&
+        patched["P1-N014"]?.ownQuasiStrong === true,
+      JSON.stringify({ p13: patched["P1-N013"], p14: patched["P1-N014"] }),
     );
 
     // 2: the control reads the patched mark, not a stale one.

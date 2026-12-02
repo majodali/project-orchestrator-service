@@ -656,21 +656,38 @@ export const VIEW_APP_SCRIPT = `(function () {
     },
   ];
 
+  /** The element the "needs the owner" highlight is painted on: the
+   * leaf's own \`div\`, or the row's own \`<summary>\` — always the
+   * \`<li>\`'s first element, before any nested row (treePage.ts,
+   * \`visit\`). Every other patch below scopes its lookups to this
+   * element too, not the \`<li>\` itself: a row with children nests its
+   * own content and its descendants' rows as siblings inside the same
+   * \`<details>\`, so \`row.querySelector\` would reach past this row's
+   * own (possibly absent) flag into a descendant's already-rendered
+   * one. */
+  function ownRowBody(row) {
+    var first = row.firstElementChild;
+    if (!first) return null;
+    return first.tagName === "DETAILS" ? first.firstElementChild : first;
+  }
+
   /** Creates, updates or removes each below-count flag on a row, kept
    * in the order they are rendered server-side, anchored right after
    * \`.stage\` (treePage.ts, \`flags\`). */
   function patchBelowFlags(row, n) {
-    var anchor = row.querySelector(".stage");
+    var body = ownRowBody(row);
+    if (!body) return;
+    var anchor = body.querySelector(".stage");
     for (var i = 0; i < BELOW_FLAGS.length; i++) {
       var spec = BELOW_FLAGS[i];
       var count = spec.count(n.below, n.own);
-      var existing = row.querySelector("[" + spec.attr + "]");
+      var existing = body.querySelector("[" + spec.attr + "]");
       if (count > 0) {
         if (!existing) {
           existing = document.createElement("span");
           existing.className = "flag " + spec.cls;
           if (anchor) anchor.insertAdjacentElement("afterend", existing);
-          else row.appendChild(existing);
+          else body.appendChild(existing);
         }
         existing.setAttribute(spec.attr, String(count));
         existing.textContent = spec.label(count);
@@ -684,14 +701,16 @@ export const VIEW_APP_SCRIPT = `(function () {
   /** Creates, updates or removes this row's own "recently finished"
    * flag (D222), right after its badge (treePage.ts, \`treeRow\`). */
   function patchOwnQuasi(row, n) {
-    var existing = row.querySelector("[data-quasi]");
+    var body = ownRowBody(row);
+    if (!body) return;
+    var existing = body.querySelector("[data-quasi]");
     if (n.own.quasi > 0) {
       var strong = n.quasiKind === "questioned";
       if (!existing) {
         existing = document.createElement("span");
-        var badge = row.querySelector("[data-class]");
+        var badge = body.querySelector("[data-class]");
         if (badge) badge.insertAdjacentElement("afterend", existing);
-        else row.appendChild(existing);
+        else body.appendChild(existing);
       }
       existing.className = "flag f-quasi" + (strong ? " f-quasi-strong" : "");
       existing.setAttribute("data-quasi", "");
@@ -701,16 +720,6 @@ export const VIEW_APP_SCRIPT = `(function () {
     } else if (existing) {
       existing.parentNode.removeChild(existing);
     }
-  }
-
-  /** The element the "needs the owner" highlight is painted on: the
-   * leaf's own \`div\`, or the row's own \`<summary>\` — always the
-   * \`<li>\`'s first element, before any nested row (treePage.ts,
-   * \`visit\`). */
-  function ownRowBody(row) {
-    var first = row.firstElementChild;
-    if (!first) return null;
-    return first.tagName === "DETAILS" ? first.firstElementChild : first;
   }
 
   /** Marks or clears \`data-attention\` and its highlight (treePage.ts,
