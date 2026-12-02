@@ -67,11 +67,12 @@ describe("V18 — the template", () => {
     for (const [key] of routes) {
       if (key.includes("/view")) {
         // D160: widened for P2-N069's four routes, plus its optional
-        // catch-all, and P5-N017's node panel, alongside
-        // test/routeGatewayCoverage.test.ts's general check that every
-        // registered path has a route key.
+        // catch-all, P5-N017's node panel, P5-N019's changed-since
+        // route and P5-N020's tree skeleton route, alongside
+        // test/routeGatewayCoverage.test.ts's general check that
+        // every registered path has a route key.
         expect(key).toMatch(
-          /^(GET \/view|GET \/view\/sign-in|POST \/view\/sign-in|GET \/view\/node\/\{nodeId\}|GET \/view\/task\/\{taskId\}|GET \/view\/app\.js|GET \/view\/version|POST \/view\/decision\/\{id\}\/close|POST \/view\/node\/\{id\}\/action|GET \/view\/\{proxy\+\}|GET \/view\/\{owner\}\/\{repo\}\/api\/node\/\{id\})$/,
+          /^(GET \/view|GET \/view\/sign-in|POST \/view\/sign-in|GET \/view\/node\/\{nodeId\}|GET \/view\/task\/\{taskId\}|GET \/view\/app\.js|GET \/view\/version|POST \/view\/decision\/\{id\}\/close|POST \/view\/node\/\{id\}\/action|GET \/view\/\{proxy\+\}|GET \/view\/\{owner\}\/\{repo\}\/api\/node\/\{id\}|GET \/view\/\{owner\}\/\{repo\}\/api\/changed-since\/\{sha\}|GET \/view\/\{owner\}\/\{repo\}\/api\/tree)$/,
         );
       }
     }

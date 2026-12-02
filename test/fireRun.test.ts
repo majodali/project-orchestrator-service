@@ -4,7 +4,7 @@ import type { FireResponse } from "../src/fire/client.js";
 import { FireHttpError } from "../src/fire/client.js";
 import { parseJournal } from "../src/fire/ledger.js";
 import { runFireCheck, type FireRuntime } from "../src/fire/run.js";
-import { StateStore } from "../src/model/store.js";
+import { journalPathFor, StateStore } from "../src/model/store.js";
 import type { State } from "../src/model/schema.js";
 import { FakeRepository, NOW, SHA_A } from "./support/view.js";
 import { decision, node, stateJson } from "./support/states.js";
@@ -36,7 +36,7 @@ function repoWith(
   const repo = new FakeRepository();
   repo.heads.set("main", SHA_A);
   repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
-  repo.setFile(SHA_A, "orchestration/journal.jsonl", "");
+  repo.setFile(SHA_A, journalPathFor(NOW), "");
   if (orchestratorJson) {
     repo.setFile(
       SHA_A,
@@ -72,9 +72,7 @@ const ENABLED_SETTINGS = {
 };
 
 function journalAt(repo: FakeRepository): string {
-  return repo.files
-    .get(repo.heads.get("main")!)!
-    .get("orchestration/journal.jsonl")!;
+  return repo.files.get(repo.heads.get("main")!)!.get(journalPathFor(NOW))!;
 }
 
 function stateAt(repo: FakeRepository): State {
@@ -155,6 +153,28 @@ describe("runFireCheck", () => {
       sessionId: "session_fired",
       sessionUrl: "https://claude.ai/code/session_fired",
     });
+  });
+
+  it("fires with text naming the node, the step and the step's repository, and no commit (P2-N145)", async () => {
+    const repo = repoWith(baseState(), ENABLED_SETTINGS);
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+    });
+    let text: string | undefined;
+    await runFireCheck(
+      store,
+      fakeRuntime(repo, async (_trigId, _token, firedText) => {
+        text = firedText;
+        return OK_RESPONSE;
+      }),
+      { session: "session_x" },
+    );
+
+    expect(text).toBe(
+      `Node P2-N001, step execute, repository ${SERVICE_REPO}.`,
+    );
   });
 
   it("writes no fired-session line when the call fails", async () => {
@@ -280,7 +300,7 @@ describe("runFireCheck", () => {
     const repo = repoWith(baseState(), ENABLED_SETTINGS);
     repo.setFile(
       SHA_A,
-      "orchestration/journal.jsonl",
+      journalPathFor(NOW),
       [
         JSON.stringify({
           ts: "2026-10-30T10:00:00Z",
@@ -343,7 +363,7 @@ describe("runFireCheck", () => {
     // journal's last line, as it always is right after that write.
     repo.setFile(
       SHA_A,
-      "orchestration/journal.jsonl",
+      journalPathFor(NOW),
       [
         JSON.stringify({
           ts: "2026-11-27T09:05:41Z",
@@ -442,7 +462,7 @@ describe("runFireCheck", () => {
     const repo = repoWith(state, ENABLED_SETTINGS);
     repo.setFile(
       SHA_A,
-      "orchestration/journal.jsonl",
+      journalPathFor(NOW),
       [
         JSON.stringify({
           ts: "2026-11-27T09:05:41Z",

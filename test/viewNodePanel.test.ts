@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../src/httpApp.js";
+import type { PullRequestDetails } from "../src/planRegister/pullRequestDetails.js";
 import {
   decision,
   node,
@@ -9,6 +10,7 @@ import {
   task,
 } from "./support/states.js";
 import {
+  FakePullRequestDetails,
   FakeRepository,
   NOW,
   OWNER,
@@ -32,8 +34,13 @@ afterEach(() => {
   process.env = { ...ORIGINAL_ENV };
 });
 
-function appOver(repo: FakeRepository) {
-  return createApp({ view: { reader: repo, now: () => NOW } });
+function appOver(
+  repo: FakeRepository,
+  pullRequestDetails?: PullRequestDetails,
+) {
+  return createApp({
+    view: { reader: repo, pullRequestDetails, now: () => NOW },
+  });
 }
 
 function sampleRepo(): FakeRepository {
@@ -72,7 +79,7 @@ describe("the tree page's panel container", () => {
   it("carries a hidden panel, its fetch base under the path scheme, and a select hook on every title", async () => {
     const { html } = await get(appOver(sampleRepo()), "/view");
     expect(html).toContain(
-      `<aside data-node-panel hidden data-panel-base="/view/${OWNER}/${REPO}/api/node/">`,
+      `<aside data-node-panel hidden data-panel-base="/view/${OWNER}/${REPO}/api/node/" data-changed-since-base="/view/${OWNER}/${REPO}/api/changed-since/">`,
     );
     expect(html).toContain(`data-select="P1-N001"`);
     // The split layout holds the tree and the panel beside each other.
@@ -293,6 +300,183 @@ describe("GET /view/<owner>/<repo>/api/node/<id>", () => {
       headers: { Cookie: validCookie() },
     });
     expect(res.status).toBe(405);
+  });
+});
+
+/**
+ * Each pull request a node's closed tasks name, read the same way a
+ * verify claim's answer reads them (P2-N087): open, merged or closed;
+ * whether it can be merged and, when not, why in words; and its
+ * checks (node P5-N036).
+ */
+describe("the node panel's pull request detail (P5-N036)", () => {
+  const PASSING = "majodali/project-orchestrator-service#101";
+  const FAILING = "majodali/project-orchestrator-service#102";
+  const REQUIRED_NEVER_RAN = "majodali/project-orchestrator-service#103";
+  const CONFLICT = "majodali/project-orchestrator-service#104";
+  const UNREADABLE = "majodali/project-orchestrator-service#105";
+  const NODE_ID = "P1-N010";
+
+  function stateWithFivePullRequests() {
+    const state = sampleState();
+    state.nodes.push(
+      node({
+        id: NODE_ID,
+        title: "A node under review with five pull requests",
+        stage: "verifying",
+      }),
+    );
+    state.tasks.push(
+      task({ id: "T100", node: NODE_ID, pr: PASSING }),
+      task({ id: "T101", node: NODE_ID, pr: FAILING }),
+      task({ id: "T102", node: NODE_ID, pr: REQUIRED_NEVER_RAN }),
+      task({ id: "T103", node: NODE_ID, pr: CONFLICT }),
+      task({ id: "T104", node: NODE_ID, pr: UNREADABLE }),
+    );
+    return state;
+  }
+
+  function repoWithFivePullRequests(): FakeRepository {
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(
+      SHA_A,
+      "orchestration/state.json",
+      stateJson(stateWithFivePullRequests()),
+    );
+    return repo;
+  }
+
+  function fiveDetails(): FakePullRequestDetails {
+    const details = new FakePullRequestDetails();
+    details.set(PASSING, {
+      mergeableState: "clean",
+      checks: [{ name: "build", conclusion: "success" }],
+    });
+    details.set(FAILING, {
+      mergeableState: "unstable",
+      checks: [{ name: "lint", conclusion: "failure" }],
+    });
+    details.set(REQUIRED_NEVER_RAN, {
+      mergeableState: "blocked",
+      checks: [],
+    });
+    details.set(CONFLICT, {
+      mergeableState: "dirty",
+      checks: [{ name: "build", conclusion: "success" }],
+    });
+    details.fail(UNREADABLE, "could not read it: HTTP 404");
+    return details;
+  }
+
+  it("shows each pull request's status, mergeability and checks, naming one it cannot read", async () => {
+    const { html } = await get(
+      appOver(repoWithFivePullRequests(), fiveDetails()),
+      panelPath(NODE_ID),
+    );
+
+    expect(html).toContain(
+      `data-pull-request="${PASSING}" data-pr-status="open"`,
+    );
+    expect(html).toContain('data-pr-mergeable="true"');
+    expect(html).toContain("build: success");
+
+    expect(html).toContain(
+      `data-pull-request="${FAILING}" data-pr-status="open"`,
+    );
+    expect(html).toContain("lint: failure");
+    expect(html).toContain(
+      "cannot be merged: its checks are failing or still running",
+    );
+
+    expect(html).toContain(
+      `data-pull-request="${REQUIRED_NEVER_RAN}" data-pr-status="open"`,
+    );
+    expect(html).toContain(
+      "cannot be merged: branch protection is not satisfied: a required check or review is missing",
+    );
+
+    expect(html).toContain(
+      `data-pull-request="${CONFLICT}" data-pr-status="open"`,
+    );
+    expect(html).toContain(
+      "cannot be merged: it conflicts with its base branch",
+    );
+
+    expect(html).toContain(
+      `data-pull-request="${UNREADABLE}" data-pr-unreadable`,
+    );
+    expect(html).toContain("could not be read: could not read it: HTTP 404");
+  });
+
+  it("shows merged and closed-without-merging status too", async () => {
+    const details = fiveDetails();
+    details.set(PASSING, { merged: true, mergeableState: "clean" });
+    details.set(FAILING, { open: false, merged: false });
+    const { html } = await get(
+      appOver(repoWithFivePullRequests(), details),
+      panelPath(NODE_ID),
+    );
+    expect(html).toContain(
+      `data-pull-request="${PASSING}" data-pr-status="merged"`,
+    );
+    // A merged pull request carries no mergeability line.
+    const mergedAt = html.indexOf(`data-pull-request="${PASSING}"`);
+    const mergedLi = html.slice(mergedAt, html.indexOf("</li>", mergedAt));
+    expect(mergedLi).not.toContain("data-pr-mergeable");
+
+    expect(html).toContain(
+      `data-pull-request="${FAILING}" data-pr-status="closed"`,
+    );
+    expect(html).toContain("cannot be merged: it was closed without merging");
+  });
+
+  it("warns beside the accept-review action before it is pressed, when a pull request cannot be merged", async () => {
+    const { html } = await get(
+      appOver(repoWithFivePullRequests(), fiveDetails()),
+      panelPath(NODE_ID),
+    );
+    const sentence = attributeText(html, "data-action-sentence");
+    expect(sentence).toContain("cannot be merged yet");
+    expect(sentence).toContain(CONFLICT);
+    expect(sentence).toContain(UNREADABLE);
+    expect(sentence).toContain("state could not be read");
+    // The action itself is not removed: the owner may still press it.
+    expect(html).toContain('data-node-action="accept-review"');
+  });
+
+  it("adds no GitHub read for a node that carries no pull request", async () => {
+    const details = new FakePullRequestDetails();
+    let called = false;
+    details.describe = async (refs) => {
+      called = true;
+      return {
+        readable: [],
+        unreadable: refs.map((ref) => ({ ref, reason: "" })),
+      };
+    };
+    const { html } = await get(
+      appOver(sampleRepo(), details),
+      panelPath("P1-N004"),
+    );
+    expect(called).toBe(false);
+    expect(html).not.toContain("data-panel-pull-requests");
+  });
+
+  it("never breaks the panel when the pull request client itself fails", async () => {
+    const details = new FakePullRequestDetails();
+    details.describe = async () => {
+      throw new Error("the GitHub App is not configured");
+    };
+    const { res, html } = await get(
+      appOver(repoWithFivePullRequests(), details),
+      panelPath(NODE_ID),
+    );
+    expect(res.status).toBe(200);
+    expect(html).toContain(
+      "could not be read: the GitHub App is not configured",
+    );
+    expect(html).toContain("data-node-panel-content");
   });
 });
 

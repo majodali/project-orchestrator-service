@@ -234,7 +234,9 @@ export class FakePullRequestDetails implements PullRequestDetails {
         description: "What it does.",
         headSha: "e".repeat(40),
         open: true,
+        merged: false,
         mergeable: true,
+        mergeableState: "clean",
         checks: [],
         ...this.details.get(ref),
       });

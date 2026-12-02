@@ -283,3 +283,18 @@ jobs:
           set -euo pipefail
           EXPECTED_COMMIT="$(git rev-parse HEAD)"
           EXPECTED_COMMIT="$EXPECTED_COMMIT" ./scripts/preview-endpoint-check.sh
+
+      # ---- Criterion 13 of node P2-N122 (docs/specs/p2-n113-fired-
+      # session-node.md), the unmatched half, D325's option B: a
+      # `task_next` call with an unmatched session answers no
+      # `firedFor`, against the real deployment. The matched half
+      # cannot run here — the fixture's own journal is empty (D325) —
+      # and is instead covered by test/stateTools.test.ts.
+      - name: Confirm task_next answers no firedFor for an unmatched session
+        if: steps.gate.outputs.skip != 'true'
+        env:
+          ENDPOINT: ${{ steps.stack-outputs.outputs.endpoint }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          AUTH_TOKEN_SECRET_NAME: ${{ vars.PREVIEW_AUTH_TOKEN_SECRET_NAME }}
+          MCP_PROJECT: ${{ vars.PREVIEW_MCP_PROJECTS }}
+        run: ./scripts/preview-firedfor-check.sh

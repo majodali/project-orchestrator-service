@@ -20,7 +20,11 @@
  *      shown instead of a silent replace, until "Update" is clicked
  *      (criterion 4);
  *   3. with scripts disabled, the page still renders and a form still
- *      commits a real write (criterion 6).
+ *      posts and commits a real write (criterion 6); since node
+ *      P5-N021 (X4 of the specification of P5-N003) the answer is the
+ *      write's own JSON, not a page carrying `[data-committed]`, so
+ *      this checks the write itself, not a banner the browser has no
+ *      script to show.
  *
  * Exits non-zero naming the first check that failed; prints each
  * check's result otherwise.
@@ -140,6 +144,7 @@ function stateAt(revision: number): State {
         after: [],
         hold: null,
         start: "auto",
+        nextStep: "execute",
         docs: { plan: null, spec: null },
         done: null,
         note: null,
@@ -155,6 +160,7 @@ function stateAt(revision: number): State {
         after: [],
         hold: null,
         start: "auto",
+        nextStep: "execute",
         docs: { plan: null, spec: null },
         done: null,
         note: null,
@@ -170,6 +176,7 @@ function stateAt(revision: number): State {
         after: [],
         hold: null,
         start: "auto",
+        nextStep: "execute",
         docs: { plan: null, spec: null },
         done: null,
         note: null,
@@ -185,6 +192,7 @@ function stateAt(revision: number): State {
         after: [],
         hold: null,
         start: "auto",
+        nextStep: "execute",
         docs: { plan: null, spec: null },
         done: null,
         note: null,
@@ -238,6 +246,11 @@ interface Page {
   click(selector: string): Promise<void>;
   textContent(selector: string): Promise<string | null>;
   isVisible(selector: string): Promise<boolean>;
+  url(): string;
+  waitForURL(
+    url: string | RegExp,
+    options?: { timeout?: number },
+  ): Promise<void>;
   /** A real function, run in the page over CDP: a *string* here would
    * be parsed by the page's own `eval`, which the strict CSP this
    * node adds (`script-src 'self'`, no `'unsafe-eval'`) refuses. */
@@ -421,8 +434,12 @@ async function main(): Promise<void> {
       await context.close();
     }
 
-    // 3. With scripts disabled, the page renders and a form commits a
-    // real write (criterion 6).
+    // 3. With scripts disabled, the page renders and a form still
+    // posts and commits a real write (criterion 6); since node
+    // P5-N021 (X4) the answer is the write's own JSON, not a page
+    // carrying `[data-committed]`, so this checks the write itself
+    // (the branch's head commit moves), not a banner the browser has
+    // no script to show.
     {
       const context = await browser.newContext({
         viewport: { width: 1200, height: 800 },
@@ -440,9 +457,14 @@ async function main(): Promise<void> {
         `status=${status}`,
       );
 
+      const before = repo.heads.get("main");
       await page.click('form[data-decision-form="D900"] button[type="submit"]');
-      const committed = await page.textContent("[data-committed]");
-      check("a form still commits with scripts disabled", !!committed);
+      await page.waitForURL(`${base}/view/decision/D900/close`);
+      check(
+        "a form still posts and commits with scripts disabled",
+        repo.heads.get("main") !== before,
+        `head moved: ${repo.heads.get("main") !== before}`,
+      );
 
       await context.close();
     }

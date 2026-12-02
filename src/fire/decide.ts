@@ -22,13 +22,16 @@
  * every write after that one is unaffected.
  */
 
-import { candidates, repositoryOf } from "../model/loop.js";
+import { candidates, repositoryForStep } from "../model/loop.js";
 import type { Node, State, Step } from "../model/schema.js";
 import {
+  answeredFires,
   lastCloseTimestamp,
   type DecisionCloseLine,
   type Fire429Line,
   type FiredLine,
+  type FiredSessionLine,
+  type TaskOpenLine,
 } from "./ledger.js";
 import type { FireRole, FireSettings, FireTaskRef } from "./settings.js";
 
@@ -178,8 +181,12 @@ export function decideFires(
   now: Date,
   decisionCloses: readonly DecisionCloseLine[] = [],
   lastDecisionClose: DecisionCloseLine | null = null,
+  firedSession: readonly FiredSessionLine[] = [],
+  taskOpens: readonly TaskOpenLine[] = [],
 ): FirePlan {
   if (!settings.enabled) return NO_PLAN;
+
+  const answered = answeredFires(firedSession, taskOpens);
 
   const attempts: FireAttempt[] = [];
   const reports: FireReport[] = [];
@@ -203,7 +210,7 @@ export function decideFires(
     // candidates() only ever answers a step from STEP_ROLES, whose
     // three values are exactly FireRole's.
     const role = candidate.role as FireRole;
-    const repository = repositoryOf(candidate.node, state);
+    const repository = repositoryForStep(candidate.node, candidate.step, state);
     const ref = settings.repositories.get(repository)?.[role];
     if (ref === undefined) {
       reports.push({
@@ -227,17 +234,27 @@ export function decideFires(
         f.step === candidate.step &&
         (since === null || f.ts > since),
     );
-    if (pairFired.length >= 2) {
+    // Only the fires whose session claimed nothing count toward the
+    // report (design 3); the delay below still reads `pairFired`
+    // whole, answered or not (F4).
+    const pairBare = pairFired.filter(
+      (f) => !answered.has(`${f.ts}|${f.node}|${f.step}|${f.task}`),
+    );
+    if (pairBare.length >= 2) {
       reports.push({
         node: candidate.node,
         reason: "too-many-attempts",
-        detail: `${candidate.node.id} ${candidate.step} has been fired twice since its last close with no task opened`,
+        detail: `${candidate.node.id} ${candidate.step} has been fired twice since its last close with no task opened by the sessions those fires started`,
       });
       continue;
     }
-    if (pairFired.length === 1) {
+    if (pairFired.length > 0) {
+      const latestTs = pairFired.reduce(
+        (latest, f) => (f.ts > latest ? f.ts : latest),
+        pairFired[0]!.ts,
+      );
       const minutesSinceLastFire =
-        (now.getTime() - new Date(pairFired[0]!.ts).getTime()) / 60_000;
+        (now.getTime() - new Date(latestTs).getTime()) / 60_000;
       if (minutesSinceLastFire < settings.checkAfterMinutes) continue;
     }
 

@@ -19,6 +19,20 @@ export interface CommitChecks {
   summary(owner: string, repo: string, sha: string): Promise<CheckSummary>;
 }
 
+/** One check run as GitHub answers it, kept alongside its `details_url`
+ * (P2-N080, F8): `CheckSummary` keeps names only, so the merge watch
+ * reads runs through this additive interface instead of widening it. */
+export interface CheckRun {
+  readonly name: string;
+  readonly status: string;
+  readonly conclusion: string | null;
+  readonly detailsUrl: string | null;
+}
+
+export interface CheckRunsReader {
+  listCheckRuns(owner: string, repo: string, sha: string): Promise<CheckRun[]>;
+}
+
 const FAILED = new Set([
   "failure",
   "timed_out",
@@ -62,6 +76,41 @@ export class GithubAppCommitChecks implements CommitChecks {
     const key = `${owner}/${repo}@${sha}`;
     const known = this.finished.get(key);
     if (known) return known;
+    const runs = await this.fetchCheckRuns(owner, repo, sha);
+    const summary = summarizeCheckRuns(runs);
+    if (summary.state === "passing" || summary.state === "failing") {
+      if (this.finished.size > 200) this.finished.clear();
+      this.finished.set(key, summary);
+    }
+    return summary;
+  }
+
+  async listCheckRuns(
+    owner: string,
+    repo: string,
+    sha: string,
+  ): Promise<CheckRun[]> {
+    const runs = await this.fetchCheckRuns(owner, repo, sha);
+    return runs.map((r) => ({
+      name: r.name,
+      status: r.status,
+      conclusion: r.conclusion,
+      detailsUrl: r.details_url ?? null,
+    }));
+  }
+
+  private async fetchCheckRuns(
+    owner: string,
+    repo: string,
+    sha: string,
+  ): Promise<
+    Array<{
+      name: string;
+      status: string;
+      conclusion: string | null;
+      details_url?: string;
+    }>
+  > {
     const token = await this.getInstallationToken();
     const res = await this.fetchImpl(
       `${GITHUB_API_BASE}/repos/${owner}/${repo}/commits/${sha}/check-runs?per_page=100`,
@@ -82,13 +131,9 @@ export class GithubAppCommitChecks implements CommitChecks {
         name: string;
         status: string;
         conclusion: string | null;
+        details_url?: string;
       }>;
     };
-    const summary = summarizeCheckRuns(body.check_runs);
-    if (summary.state === "passing" || summary.state === "failing") {
-      if (this.finished.size > 200) this.finished.clear();
-      this.finished.set(key, summary);
-    }
-    return summary;
+    return body.check_runs;
   }
 }

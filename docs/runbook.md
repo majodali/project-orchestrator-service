@@ -1687,7 +1687,7 @@ is a secret value.
 ## Pull-request checks (branch protection, O10)
 
 `.github/workflows/checks.yml` (node P2-N014, child B of node P2-N012,
-the deploy-from-CI-on-merge node) runs four independent checks on every
+the deploy-from-CI-on-merge node) runs independent checks on every
 pull request. The workflow triggers on the plain pull-request event
 only, declares `permissions: contents: read` at the workflow level
 with no job-level override, and requests no OIDC token permission
@@ -1695,7 +1695,7 @@ anywhere in the file — no job in it can assume the deploy role
 (criterion G1). The deploy credentials and the merge-triggered deploy
 workflow live in a separate file (child D), by design.
 
-Make each of these five checks required in this repository's branch
+Make each of these six checks required in this repository's branch
 protection rule for `main` (**Settings → Branches → Branch protection
 rules → main → Require status checks to pass before merging**), so
 O10 is a selection from this exact list rather than a guess:
@@ -1705,6 +1705,7 @@ O10 is a selection from this exact list rather than a guess:
 - `Test`
 - `SAM validate --lint`
 - `Format`
+- `Browser checks`
 
 These are the workflow's job `name:` values verbatim
 (`.github/workflows/checks.yml`), which is what GitHub's branch
@@ -1715,6 +1716,27 @@ require until it has produced one real run.
 `Format` is new (P2-N115): the owner adds it to the required list
 above once a workflow run that carries it has completed against this
 repository. The node does not wait for that action.
+
+`Browser checks` is new (P5-N031): a hand-run browser check — a real
+behaviour of the view that only runs in a browser, so `npm test`'s
+fakes never execute it — is any file directly in `src/view/preview/`
+whose name ends in `Check.ts` (today `ownerActionsCheck.ts`,
+`selfUpdateCheck.ts` and `dependencyHighlightCheck.ts`). The job runs
+every one of them, each against the view served from its own
+in-memory fixture, through `npm run view:browser-checks`
+(`src/view/preview/runBrowserChecks.ts`); a new check named this way
+runs with no change to the workflow or to that script, and needs no
+edit to `test/browserChecksWorkflow.test.ts` either, which reads the
+same folder for its expected list instead of naming checks by hand
+(node P5-N039). As with
+`Format`, the owner adds this job to the required list above only
+once every open pull request carries it — `Format`'s own addition on
+2026-12-01 held two open pull requests whose commits predated the job,
+because GitHub waited for a check no run on those commits could ever
+produce. The job installs Playwright's Chromium, caching it (and its
+system packages) by `actions/cache`, keyed on `package-lock.json`, so
+a cache hit avoids the browser download; see the node for its measured
+time.
 
 **Not yet proven:** the workflow has not yet run on GitHub (it exists
 only on a not-yet-opened pull request as of this writing), so the

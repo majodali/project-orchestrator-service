@@ -5,7 +5,8 @@
  */
 
 import { NODE_CLASS_LABELS, type NodeClass } from "../model/check.js";
-import { escapeHtml, viewLink } from "./html.js";
+import { escapeHtml, viewLink, type PageCommit } from "./html.js";
+import type { FailedWatch } from "./mergeWatchFailures.js";
 
 export function nodePagePath(id: string): string {
   return `/view/node/${encodeURIComponent(id)}`;
@@ -25,6 +26,19 @@ export function nodeHref(id: string, requestedRef: string | undefined): string {
  * has encoded. */
 export function nodePanelBasePath(owner: string, repo: string): string {
   return `/view/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/api/node/`;
+}
+
+/** The nodes changed since a SHA, under the same scheme (node
+ * P5-N019, X2): the base, without a SHA, so the script can append the
+ * one it kept in `localStorage` (D224). */
+export function changedSinceBasePath(owner: string, repo: string): string {
+  return `/view/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/api/changed-since/`;
+}
+
+/** The tree served as data (node P5-N020, X3): the full path, since
+ * this call takes no id, unlike the two bases above. */
+export function treeSkeletonPath(owner: string, repo: string): string {
+  return `/view/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/api/tree`;
 }
 
 /** The badge's short text; the full label is its title. */
@@ -62,4 +76,56 @@ const CLAUDE_SESSION_ID = /session_[A-Za-z0-9]+/;
 export function claudeSessionUrl(session: string): string | null {
   const m = CLAUDE_SESSION_ID.exec(session);
   return m ? `https://claude.ai/code/${m[0]}` : null;
+}
+
+/** One open `merge-watch-failed` report: the repository, the short
+ * commit, each failing check named and linked, and the node that
+ * merge completed (P2-N080, C2, criterion 1). */
+function failedWatchLine(w: FailedWatch, commit: PageCommit): string {
+  const failing =
+    w.failing.length === 0
+      ? "no failing check named"
+      : w.failing
+          .map((f) =>
+            f.detailsUrl
+              ? `<a href="${escapeHtml(f.detailsUrl)}">${escapeHtml(f.name)}</a>`
+              : escapeHtml(f.name),
+          )
+          .join(", ");
+  return `<li data-merge-watch-failed="${escapeHtml(w.decision)}"><code>${escapeHtml(w.repository)}</code>@<code>${escapeHtml(w.sha.slice(0, 7))}</code>: <span class="checks-failing">${failing}</span>, node <a href="${escapeHtml(nodeHref(w.node, commit.requestedRef))}">${escapeHtml(w.node)}</a></li>`;
+}
+
+/** Every open `merge-watch-failed` report beside the commit-check line
+ * (P2-N080, C2, criteria 1 and 2): nothing when there is none. */
+export function failedWatchesSection(
+  watches: readonly FailedWatch[],
+  commit: PageCommit,
+): string {
+  if (watches.length === 0) return "";
+  return [
+    '<section class="merge-watch-failed" data-merge-watch-failures>',
+    "<h2>Failed post-merge checks</h2>",
+    '<ul class="plain">',
+    ...watches.map((w) => failedWatchLine(w, commit)),
+    "</ul>",
+    "</section>",
+  ].join("\n");
+}
+
+/** One of a node's pull requests, as the panel shows it and the
+ * `accept-review` action warns from it (P5-N036): built in
+ * ./routes.ts from the App's own read (../planRegister/pullRequestDetails.ts),
+ * kept to just what rendering needs so neither the panel nor the
+ * actions module needs to import that reader's shape. */
+export interface PullRequestPanelInfo {
+  ref: string;
+  /** Non-null when this pull request's state could not be read: why,
+   * and nothing else here is meaningful. */
+  reason: string | null;
+  open: boolean;
+  merged: boolean;
+  /** Non-null when it cannot be merged now, in words; null when it
+   * can, or when `merged` is already true. */
+  blockedWhy: string | null;
+  checks: { name: string; conclusion: string | null }[];
 }

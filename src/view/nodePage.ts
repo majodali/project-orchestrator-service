@@ -32,11 +32,13 @@ import {
 import {
   claudeSessionUrl,
   classBadge,
+  failedWatchesSection,
   nodeHref,
   nodePagePath,
   pullRequestUrl,
   taskPagePath,
 } from "./parts.js";
+import type { FailedWatch } from "./mergeWatchFailures.js";
 
 function field(name: string, heading: string, body: string): string {
   return `<dt>${escapeHtml(heading)}</dt><dd data-field="${name}">${body}</dd>`;
@@ -188,7 +190,15 @@ function tasksSection(node: Node, state: State, commit: PageCommit): string {
   );
 }
 
-export function renderNodePage(
+/**
+ * The node page's own main content, apart from its header and source
+ * line (./html.ts): what the full page and the write routes' answer
+ * (X4 of the specification of P5-N003) both need, so a write to this
+ * node can patch the page the form was posted from in place rather
+ * than serve it again whole. Nothing here is a page: no `<main>` tag,
+ * no style and no script.
+ */
+export function renderNodeMain(
   state: State,
   node: Node,
   commit: PageCommit,
@@ -215,10 +225,7 @@ export function renderNodePage(
       : cls === "gated"
         ? `<p class="hold pre" data-hold>${richText(attentionReason(node))}</p>`
         : "";
-  const body = [
-    pageHeader(commit, nodePagePath(node.id)),
-    sourceLine(commit, commit.sha),
-    "<main>",
+  return [
     committedLine(commit, committed, commit.sha),
     crumbs(node, byId, commit),
     `<h1 data-title>${node.kind === "check" ? '<span class="kind" data-kind="check">check</span> ' : ""}${escapeHtml(node.title)}<span class="id" data-node-id>${escapeHtml(node.id)}</span></h1>`,
@@ -295,6 +302,26 @@ export function renderNodePage(
     nodeActionsSection(node, state),
     decisionsSection(node, state),
     tasksSection(node, state, commit),
+  ].join("\n");
+}
+
+/** The node page, `GET /view/node/<node ID>`: the header, the source
+ * line, and `renderNodeMain` in a `<main>` tagged with the node's id
+ * (`data-node-main`), so the write routes' fragment answer can find
+ * and replace it without a second request for a whole page. */
+export function renderNodePage(
+  state: State,
+  node: Node,
+  commit: PageCommit,
+  committed?: string,
+  failedWatches: readonly FailedWatch[] = [],
+): string {
+  const body = [
+    pageHeader(commit, nodePagePath(node.id)),
+    failedWatchesSection(failedWatches, commit),
+    sourceLine(commit, commit.sha),
+    `<main data-node-main="${escapeHtml(node.id)}">`,
+    renderNodeMain(state, node, commit, committed),
     "</main>",
   ].join("\n");
   return pageShell(`${node.title} (${node.id})`, body, { script: true });

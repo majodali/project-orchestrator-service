@@ -22,20 +22,42 @@ import {
 import { GitConflictError, type GitWriter } from "../planRegister/gitWriter.js";
 
 export const STATE_PATH = "orchestration/state.json";
-export const JOURNAL_PATH = "orchestration/journal.jsonl";
+/** The journal before P2-N133's rotation: frozen in place as the
+ * record up to the cutover commit, readable but never written again
+ * (`commitFiles` has no delete). */
+export const FROZEN_JOURNAL_PATH = "orchestration/journal.jsonl";
+export const JOURNAL_DIR = "orchestration/journal";
 export const REGISTER_PATH = "docs/plan-register.md";
 export const PLAN_PATH = "docs/plan.md";
 export const BACKLOG_PATH = "docs/backlog.md";
 
-/** The only paths a service write may touch. Enforced here, so no
- * tool can reach past it. */
-export const WRITABLE_PATHS: ReadonlySet<string> = new Set([
-  STATE_PATH,
-  JOURNAL_PATH,
-  REGISTER_PATH,
-  PLAN_PATH,
-  BACKLOG_PATH,
-]);
+const JOURNAL_FILE_PATTERN = /^orchestration\/journal\/\d{4}-\d{2}\.jsonl$/;
+
+/** The current period's journal file, `date`'s calendar month in
+ * UTC: a write reads and commits only this file (P2-N133). */
+export function journalPathFor(date: Date): string {
+  const year = date.getUTCFullYear();
+  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
+  return `${JOURNAL_DIR}/${year}-${month}.jsonl`;
+}
+
+/** The calendar month before `date`'s, in UTC. */
+export function previousMonth(date: Date): Date {
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() - 1, 1));
+}
+
+/** Whether a service write may touch `path`. Enforced here, so no
+ * tool can reach past it: the four rendered/state files, or a
+ * calendar-month journal file — never the frozen journal. */
+export function isWritablePath(path: string): boolean {
+  return (
+    path === STATE_PATH ||
+    path === REGISTER_PATH ||
+    path === PLAN_PATH ||
+    path === BACKLOG_PATH ||
+    JOURNAL_FILE_PATTERN.test(path)
+  );
+}
 
 /** The journal event a write appends. `ref` is the commit the write
  * was based on: the new commit's parent. The new commit is the one
@@ -232,7 +254,8 @@ export class StateStore {
       if (parsed.state === null) {
         throw new StateUnreadableError(baseSha, parsed.findings);
       }
-      const journal = await this.readOptional(baseSha, JOURNAL_PATH);
+      const journalPath = journalPathFor(this.now());
+      const journal = await this.readOptional(baseSha, journalPath);
 
       if (step !== undefined) {
         const trial = structuredClone(parsed.state);
@@ -276,10 +299,10 @@ export class StateStore {
         [REGISTER_PATH, renderRegister(next)],
         [PLAN_PATH, renderPlan(next)],
         [BACKLOG_PATH, renderBacklog(next)],
-        [JOURNAL_PATH, appendLine(journal, line)],
+        [journalPath, appendLine(journal, line)],
       ]);
       for (const path of files.keys()) {
-        if (!WRITABLE_PATHS.has(path)) {
+        if (!isWritablePath(path)) {
           throw new Error(`refusing to write ${path}: not on the allowlist`);
         }
       }
@@ -328,10 +351,18 @@ export class StateStore {
     }
   }
 
-  /** The journal's content at one commit, or "" when the file does
-   * not exist there yet. */
+  /** The journal's content at one commit, bounded at two periods: the
+   * current calendar month's file and the previous one, concatenated
+   * in order, each "" when it does not exist there yet (P2-N133,
+   * criterion 3). The frozen pre-rotation journal is not read here. */
   async readJournalAt(sha: string): Promise<string> {
-    return this.readOptional(sha, JOURNAL_PATH);
+    const now = this.now();
+    const previous = await this.readOptional(
+      sha,
+      journalPathFor(previousMonth(now)),
+    );
+    const current = await this.readOptional(sha, journalPathFor(now));
+    return previous + current;
   }
 
   /**
@@ -352,9 +383,10 @@ export class StateStore {
       const resolved = await this.reader.resolveRef();
       const branch = resolved.ref;
       const baseSha = resolved.sha;
-      const journal = await this.readOptional(baseSha, JOURNAL_PATH);
+      const journalPath = journalPathFor(this.now());
+      const journal = await this.readOptional(baseSha, journalPath);
       const files = new Map<string, string>([
-        [JOURNAL_PATH, appendLine(journal, buildLine())],
+        [journalPath, appendLine(journal, buildLine())],
       ]);
       try {
         const result = await this.writer.commitFiles({

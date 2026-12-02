@@ -2,9 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createApp } from "../src/httpApp.js";
 import { checkState, classifyAll } from "../src/model/check.js";
-import { candidates, offerOn } from "../src/model/loop.js";
+import {
+  candidates,
+  offerOn,
+  supersededPullRequestsOf,
+} from "../src/model/loop.js";
 import { renderPlan } from "../src/model/render.js";
-import { StateStore } from "../src/model/store.js";
+import { journalPathFor, StateStore } from "../src/model/store.js";
 import { formatState, type State } from "../src/model/schema.js";
 import { summarizeCheckRuns } from "../src/planRegister/commitChecks.js";
 import {
@@ -275,9 +279,7 @@ describe("node_remove", () => {
       "P1-N003 removed: superseded by the rebuilt loop (no task: the owner's instruction)",
     );
     expect(
-      repo.files
-        .get(repo.heads.get("main")!)!
-        .get("orchestration/journal.jsonl"),
+      repo.files.get(repo.heads.get("main")!)!.get(journalPathFor(NOW)),
     ).toContain('node_remove P1-N003 \\"The part to plan\\"');
     const opened = await call(appOver(repo), "decision_open", {
       nodeId: null,
@@ -350,9 +352,7 @@ describe("node_remove", () => {
       "P2-N002",
     ]);
     expect(
-      repo.files
-        .get(repo.heads.get("main")!)!
-        .get("orchestration/journal.jsonl"),
+      repo.files.get(repo.heads.get("main")!)!.get(journalPathFor(NOW)),
     ).toContain(
       'removed P1-N001 \\"The line of work\\", P1-N002 \\"The part to build\\", P1-N003 \\"The part to plan\\"',
     );
@@ -529,7 +529,7 @@ describe("done needs the pull request merged", () => {
     );
     prs.set(PR, { mergeableState: "clean" });
     const accepted = await post();
-    expect(accepted.status).toBe(303);
+    expect(accepted.status).toBe(200);
     expect(prs.merges).toEqual([PR]);
     expect(stateAtHead(repo).nodes.find((n) => n.id === "P1-N002")!.stage).toBe(
       "done",
@@ -569,7 +569,12 @@ describe("done needs the pull request merged", () => {
         waits.push(ms);
       },
     );
-    expect(result).toEqual({ merged: [PR], already: [] });
+    expect(result).toEqual({
+      merged: [PR],
+      already: [],
+      mergeCommits: [{ ref: PR, sha: "m".repeat(40) }],
+      leftOut: [],
+    });
     expect(waits).toEqual([1000, 1000]);
     const closed = new FakePullRequests();
     closed.set(PR, { open: false });
@@ -586,7 +591,151 @@ describe("done needs the pull request merged", () => {
       ensureMerged(() => {
         throw new Error("not configured");
       }, []),
-    ).resolves.toEqual({ merged: [], already: [] });
+    ).resolves.toEqual({
+      merged: [],
+      already: [],
+      mergeCommits: [],
+      leftOut: [],
+    });
+  });
+});
+
+describe("a superseded pull request left out of a node's merge (P2-N146)", () => {
+  const PR_OLD = "majodali/project-orchestrator#99";
+  const PR_NEW = "majodali/project-orchestrator#101";
+  const PR_OTHER_REPO_OLD = "majodali/other-repo#5";
+  const PR_OTHER_REPO_NEW = "majodali/other-repo#7";
+
+  it("names, per repository, the pull request that replaces each one a later closed execute task on the node opened", () => {
+    const state: State = {
+      schema: 0,
+      project: "majodali/project-orchestrator",
+      nodes: [],
+      decisions: [],
+      tasks: [
+        task({ id: "T001", node: "P1-N002", pr: PR_OLD }),
+        task({ id: "T002", node: "P1-N002", pr: PR_OTHER_REPO_OLD }),
+        task({ id: "T003", node: "P1-N002", pr: PR_NEW }),
+        task({ id: "T004", node: "P1-N002", pr: PR_OTHER_REPO_NEW }),
+        // A task on another node, and an open one, name nothing here.
+        task({
+          id: "T005",
+          node: "P1-N003",
+          pr: "majodali/project-orchestrator#8",
+        }),
+        task({ id: "T006", node: "P1-N002", status: "open", pr: null }),
+      ],
+    };
+    expect(supersededPullRequestsOf(state, "P1-N002")).toEqual(
+      new Map([
+        [PR_OLD, PR_NEW],
+        [PR_OTHER_REPO_OLD, PR_OTHER_REPO_NEW],
+      ]),
+    );
+  });
+
+  it("leaves a closed, unmerged pull request out of the merge when `superseded` names what replaced it, and still refuses one it does not name", async () => {
+    const prs = new FakePullRequests();
+    prs.set(PR_OLD, { open: false, merged: false });
+    const result = await ensureMerged(
+      () => prs,
+      [PR_OLD, PR],
+      undefined,
+      new Map(),
+      new Map([[PR_OLD, PR]]),
+    );
+    expect(result).toEqual({
+      merged: [PR],
+      already: [],
+      mergeCommits: [{ ref: PR, sha: "m".repeat(40) }],
+      leftOut: [{ ref: PR_OLD, replacedBy: PR }],
+    });
+
+    const closed = new FakePullRequests();
+    closed.set(PR_OLD, { open: false, merged: false });
+    await expect(
+      ensureMerged(() => closed, [PR_OLD], undefined, new Map(), new Map()),
+    ).rejects.toThrow("it was closed without merging");
+  });
+
+  async function rework(app: ReturnType<typeof createApp>) {
+    await call(app, "task_open", { nodeId: "P1-N002", step: "execute" });
+    await call(app, "task_close", {
+      taskId: "T001",
+      status: "closed",
+      summary: "Built.",
+      pr: PR_OLD,
+    });
+    await call(app, "task_open", { nodeId: "P1-N004", step: "verify" });
+    await call(app, "task_close", {
+      taskId: "T002",
+      status: "blocked",
+      summary: "No tests.",
+    });
+    // The old pull request's branch cannot take a push; the rework
+    // opens a new one and closes the old one, unmerged, on GitHub.
+    await call(app, "task_open", { nodeId: "P1-N002", step: "execute" });
+    return call(app, "task_close", {
+      taskId: "T003",
+      status: "closed",
+      summary: "Opened a new pull request; the old one could not take a push.",
+      pr: PR_NEW,
+    });
+  }
+
+  it("merges the pull request that replaced a superseded one, leaves the old one out, and names both in the close answer and the journal", async () => {
+    const prs = new FakePullRequests();
+    const repo = repoWith(plan());
+    const app = appOver(repo, prs);
+    const reworked = await rework(app);
+    expect(reworked.isError).toBeUndefined();
+    prs.set(PR_OLD, { open: false, merged: false });
+    await call(app, "task_open", { nodeId: "P1-N004", step: "verify" });
+    const verified = await call(app, "task_close", {
+      taskId: "T004",
+      status: "closed",
+      summary: "Verified.",
+    });
+    expect(verified.isError).toBeFalsy();
+    expect(verified.structuredContent!.merged).toEqual([PR_NEW]);
+    expect(verified.structuredContent!.leftOut).toEqual([
+      { ref: PR_OLD, replacedBy: PR_NEW },
+    ]);
+    expect(prs.merges).toEqual([PR_NEW]);
+    expect(stateAtHead(repo).nodes.find((n) => n.id === "P1-N002")!.stage).toBe(
+      "done",
+    );
+    const events = repo.files
+      .get(repo.heads.get("main")!)!
+      .get(journalPathFor(NOW))!
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as { task?: string | null; note?: string });
+    const closeLine = events.find((e) => e.note?.startsWith("task_close T004"));
+    expect(closeLine!.note).toContain(
+      `left out ${PR_OLD} (superseded by ${PR_NEW})`,
+    );
+  });
+
+  it("merges on the owner's acceptance in the view the same way, leaving the superseded pull request out", async () => {
+    const prs = new FakePullRequests();
+    const repo = repoWith(plan());
+    const app = appOver(repo, prs);
+    await rework(app);
+    prs.set(PR_OLD, { open: false, merged: false });
+    const res = await app.request("/view/node/P1-N002/action", {
+      method: "POST",
+      headers: {
+        Cookie: validCookie(),
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: "action=accept-review",
+    });
+    expect(res.status).toBe(200);
+    expect(prs.merges).toEqual([PR_NEW]);
+    expect(stateAtHead(repo).nodes.find((n) => n.id === "P1-N002")!.stage).toBe(
+      "done",
+    );
   });
 });
 
@@ -718,8 +867,9 @@ describe("close validated before its pull request is merged (P4-N073)", () => {
       pr: "majodali/project-orchestrator#901",
       merged: ["majodali/project-orchestrator#901"],
     });
-    // The someone-else commit, then the real one.
-    expect(repo.commits).toHaveLength(commitsBefore + 2);
+    // The someone-else commit, then the real one, then the merge
+    // watch's own journal line (P2-N080).
+    expect(repo.commits).toHaveLength(commitsBefore + 3);
   });
 
   it("names the merged pull request in the refusal when a later attempt's trial finds a violation after the step ran", async () => {
@@ -871,7 +1021,7 @@ describe("GithubAppPullRequests", () => {
 });
 
 describe("what a session is told", () => {
-  it("sends the loop's protocol as the server's instructions, and lists twelve tools", async () => {
+  it("sends the loop's protocol as the server's instructions, and lists thirteen tools", async () => {
     const app = appOver(repoWith(plan()));
     const init = await rpc(app, "initialize", {
       protocolVersion: "2025-03-26",
@@ -890,7 +1040,7 @@ describe("what a session is told", () => {
       expect(SERVER_INSTRUCTIONS).toContain(word);
     }
     const tools = await rpc(app, "tools/list", {});
-    expect((tools.result.tools as unknown[]).length).toBe(12);
+    expect((tools.result.tools as unknown[]).length).toBe(13);
   });
 });
 
@@ -987,9 +1137,7 @@ describe("task_cost", () => {
     expect(t.model).toBe("recorded-model");
     expect(t.status).toBe("closed");
     expect(
-      repo.files
-        .get(repo.heads.get("main")!)!
-        .get("orchestration/journal.jsonl"),
+      repo.files.get(repo.heads.get("main")!)!.get(journalPathFor(NOW)),
     ).toContain(
       "task_cost T001: 1200 in, 300 out, 90000 cache read, 15000 cache write, recorded-model (transcript)",
     );
@@ -1101,7 +1249,7 @@ describe("a session's write needs a task", () => {
     expect(repo.commits.at(-1)!.message).toBe("P1-N002: node added (T001)");
     const events = repo.files
       .get(repo.heads.get("main")!)!
-      .get("orchestration/journal.jsonl")!
+      .get(journalPathFor(NOW))!
       .trim()
       .split("\n")
       .map((l) => JSON.parse(l) as { task: string | null; note: string });
@@ -1151,9 +1299,7 @@ describe("a session's write needs a task", () => {
       "P1-N003: held until the next milestone (no task: the owner's instruction)",
     );
     expect(
-      repo.files
-        .get(repo.heads.get("main")!)!
-        .get("orchestration/journal.jsonl"),
+      repo.files.get(repo.heads.get("main")!)!.get(journalPathFor(NOW)),
     ).toContain(
       '[no task; the owner\'s instruction: \\"Hold P1-N003 until the next milestone\\"]',
     );
@@ -1172,7 +1318,7 @@ describe("a session's write needs a task", () => {
       },
       body: "action=lift-hold",
     });
-    expect(lifted.status).toBe(303);
+    expect(lifted.status).toBe(200);
     const opened = await raw(app, "task_open", {
       nodeId: "P1-N002",
       step: "execute",

@@ -13,6 +13,15 @@
  *        node page when the tree's script runs; born under the path
  *        scheme D225 settles for every new `/view` call, ahead of
  *        P2-N057 moving the paths above under it too
+ *   GET  /view/<owner>/<repo>/api/changed-since/<SHA>  the node
+ *        identifiers that changed between that commit and the current
+ *        one (node P5-N019, X2), for the script to mark against the
+ *        SHA it kept in `localStorage` (D224) of the commit the owner
+ *        last had open
+ *   GET  /view/<owner>/<repo>/api/tree  the skeleton (node P5-N020,
+ *        X3 of the specification of P5-N003): the tree without its
+ *        prose, for the script to patch the rendered rows against on
+ *        a background update instead of fetching the whole page
  *   POST /view/decision/<decision ID>/close  the owner's answer to an
  *        open decision, committed through the store (milestone 4)
  *   POST /view/node/<node ID>/action  one lifecycle action on a node
@@ -25,8 +34,12 @@
  *        so several tabs cost one read of GitHub (the specification
  *        of P2-N028, section 3; the interval, P5-N002, criterion 1)
  *
- * Since the rebuild's milestone 2 every page reads one file,
- * `orchestration/state.json`, at the page's commit (./stateRead.ts).
+ * Since the rebuild's milestone 2 every page reads `orchestration/
+ * state.json` at the page's commit (./stateRead.ts); the tree and node
+ * pages also read the current and previous month's journal file at
+ * the same commit,
+ * for the open `merge-watch-failed` reports they show beside the
+ * commit-check line (P2-N080, C2; ./mergeWatchFailures.ts).
  * A write goes through the same store as the MCP tools
  * (src/model/store.ts): checked, rendered, one commit on the default
  * branch, one journal event; nothing is held outside git. After a
@@ -58,6 +71,7 @@ import type { Context, Hono, MiddlewareHandler } from "hono";
 import { getCookie } from "hono/cookie";
 
 import { VIEW_APP_SCRIPT } from "./appScript.js";
+import { changedNodesSince } from "../model/check.js";
 import {
   NODE_ACTIONS,
   closeDecision,
@@ -70,6 +84,8 @@ import {
   StateStore,
   StateUnreadableError,
   WriteRefusedError,
+  journalPathFor,
+  previousMonth,
   type WriteResult,
 } from "../model/store.js";
 import type { State } from "../model/schema.js";
@@ -79,6 +95,7 @@ import {
   getDefaultCommitChecks,
   getDefaultCommitReader,
   getDefaultGitWriter,
+  getDefaultPullRequestDetails,
   getDefaultPullRequests,
 } from "../planRegister/defaultFetcher.js";
 import { loadProjectList } from "../projects.js";
@@ -93,16 +110,40 @@ import {
   NotMergeableError,
   PullRequestError,
   ensureMerged,
+  mergeableStateReason,
   type PullRequests,
 } from "../planRegister/pullRequests.js";
-import { expectedHeads, pullRequestsOf } from "../model/loop.js";
+import type {
+  PullRequestDetails,
+  PullRequestDetailsAnswer,
+} from "../planRegister/pullRequestDetails.js";
+import {
+  expectedHeads,
+  pullRequestsOf,
+  supersededPullRequestsOf,
+} from "../model/loop.js";
 import { requirePendingDocs } from "../pendingDocs.js";
 import { defaultFireRuntime } from "../fire/default.js";
-import { runFireCheck, type FireRuntime } from "../fire/run.js";
+import {
+  appendMergeWatchLines,
+  runFireCheck,
+  runMergeWatchCheck,
+  type FireRuntime,
+} from "../fire/run.js";
 import { OTHER_ANSWER } from "./actions.js";
-import { PageReadError, ShaPathCache, readPageFiles } from "./commitRead.js";
+import {
+  PageReadError,
+  ShaPathCache,
+  readOptionalAtPageSha,
+  readPageFiles,
+} from "./commitRead.js";
 import type { PageFiles } from "./commitRead.js";
 import type { ErrorPageCommit, PageCommit } from "./html.js";
+import {
+  failedWatchesForNode,
+  openFailedWatches,
+  type FailedWatch,
+} from "./mergeWatchFailures.js";
 import {
   VIEW_APP_SCRIPT_PATH,
   VIEW_SECURITY_HEADERS,
@@ -112,22 +153,21 @@ import {
   sourceLine,
   viewLink,
 } from "./html.js";
-import {
-  needsYouRows,
-  renderLandingSections,
-  reviewRefOf,
-  type ReviewInfo,
-} from "./landing.js";
-import { renderNodePage } from "./nodePage.js";
+import { renderNodeMain, renderNodePage } from "./nodePage.js";
 import {
   renderNodePanel,
   renderNodePanelError,
   renderNodePanelNotFound,
 } from "./nodePanel.js";
-import { nodePagePath, pullRequestUrl, taskPagePath } from "./parts.js";
+import {
+  nodePagePath,
+  taskPagePath,
+  type PullRequestPanelInfo,
+} from "./parts.js";
 import { STATE_PATH, stateAtPage } from "./stateRead.js";
 import { renderTaskPage } from "./taskPage.js";
 import { openMode, renderTreePage } from "./treePage.js";
+import { buildSkeleton } from "./treeSkeleton.js";
 import {
   VIEW_COOKIE_NAME,
   loadViewTokenConfig,
@@ -144,6 +184,10 @@ export interface ViewOptions {
   store?: StateStore;
   /** Test-only: the pull request client. Production uses the App. */
   pullRequests?: PullRequests;
+  /** Test-only: the pull request detail reader (P5-N036), the same
+   * reader a verify claim's answer reads (P2-N087). Production uses
+   * the App. */
+  pullRequestDetails?: PullRequestDetails;
   /** Test-only: the commit check reader. Production uses the App. */
   checks?: CommitChecks;
   /** Test-only: the clock. */
@@ -217,7 +261,7 @@ function simplePage(
 function signInPage(message: string | undefined): string {
   const body = [
     sourceLine(undefined, undefined),
-    "<main>",
+    '<main class="narrow">',
     "<h1>Sign in to the plan view</h1>",
     message ? `<p class="error">${escapeHtml(message)}</p>` : "",
     `<form method="post" action="${SIGN_IN_PATH}">`,
@@ -382,6 +426,76 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       const { owner, repo } = defaultProject();
       return getDefaultPullRequests(owner, repo);
     })();
+  const pullRequestDetails = (): PullRequestDetails =>
+    options.pullRequestDetails ??
+    (() => {
+      const { owner, repo } = defaultProject();
+      return getDefaultPullRequestDetails(owner, repo);
+    })();
+
+  /** A node's own pull requests, read the same way a verify claim's
+   * answer reads them (P2-N087), for the node panel's tasks section
+   * (P5-N036, criterion 3). `undefined` when the node carries none, so
+   * no GitHub read is added to a page that shows no pull request
+   * (criterion 4). A failure to read never throws: every ref is named
+   * unreadable instead, with why (criterion 3). */
+  async function pullRequestPanelInfo(
+    state: State,
+    nodeId: string,
+  ): Promise<PullRequestPanelInfo[] | undefined> {
+    const refs = pullRequestsOf(state, nodeId);
+    if (refs.length === 0) return undefined;
+    let answer: PullRequestDetailsAnswer;
+    try {
+      answer = await pullRequestDetails().describe(refs);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      answer = {
+        readable: [],
+        unreadable: refs.map((ref) => ({ ref, reason })),
+      };
+    }
+    const byRef = new Map(answer.readable.map((d) => [d.ref, d]));
+    const unreadableByRef = new Map(
+      answer.unreadable.map((u) => [u.ref, u.reason]),
+    );
+    return refs.map((ref): PullRequestPanelInfo => {
+      const reason = unreadableByRef.get(ref);
+      if (reason !== undefined) {
+        return {
+          ref,
+          reason,
+          open: false,
+          merged: false,
+          blockedWhy: null,
+          checks: [],
+        };
+      }
+      const detail = byRef.get(ref);
+      if (!detail) {
+        return {
+          ref,
+          reason: "GitHub named it neither readable nor unreadable",
+          open: false,
+          merged: false,
+          blockedWhy: null,
+          checks: [],
+        };
+      }
+      return {
+        ref,
+        reason: null,
+        open: detail.open,
+        merged: detail.merged,
+        blockedWhy: detail.merged
+          ? null
+          : !detail.open
+            ? "it was closed without merging"
+            : mergeableStateReason(detail.mergeableState),
+        checks: detail.checks,
+      };
+    });
+  }
 
   // Lazy, like `store()` and `pullRequests()` above: building the
   // default runtime touches GitHub App configuration, and a
@@ -412,6 +526,17 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         err instanceof Error ? err.message : String(err),
       );
     }
+    // The merge watch (P2-N080): its own export, run at this same
+    // place, guarded on its own and never behind the fire settings'
+    // `enabled` (F7).
+    try {
+      await runMergeWatchCheck(store(), runtime, { session: VIEW_SESSION });
+    } catch (err) {
+      console.error(
+        "merge watch check failed:",
+        err instanceof Error ? err.message : String(err),
+      );
+    }
   };
 
   /** The commit's check status, or null when it cannot be read: the
@@ -431,6 +556,41 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     } catch {
       return null;
     }
+  }
+
+  /** The open `merge-watch-failed` reports at this page's SHA
+   * (P2-N080, C2): read from the journal, bounded to the current and
+   * previous calendar month as `StateStore.readJournalAt` reads it
+   * (P2-N133), joined against the decisions `state` already carries
+   * — no GitHub call of its own (criterion 4). Answers none when
+   * neither month's file exists yet (nothing has failed yet) or
+   * either cannot be read, so the page still renders without the
+   * line, as `checksOf` above does for the header (criterion 5). */
+  async function failedWatchesOf(
+    source: CommitReader,
+    page: PageFiles,
+    state: State | null,
+  ): Promise<FailedWatch[]> {
+    if (state === null) return [];
+    let journalText: string;
+    try {
+      const previous = await readOptionalAtPageSha(
+        source,
+        cache,
+        page,
+        journalPathFor(previousMonth(now())),
+      );
+      const current = await readOptionalAtPageSha(
+        source,
+        cache,
+        page,
+        journalPathFor(now()),
+      );
+      journalText = (previous ?? "") + (current ?? "");
+    } catch {
+      return [];
+    }
+    return openFailedWatches(journalText, state.decisions);
   }
 
   // Headers first, so every `/view` response carries them, refusals
@@ -641,36 +801,6 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     return value !== undefined && SHA.test(value) ? value : undefined;
   }
 
-  /** The state of a held node's pull request (section 1, a "review"
-   * row): `null` on any failure, so the row still shows, saying so. */
-  async function reviewInfoOf(ref: string): Promise<ReviewInfo> {
-    const url = pullRequestUrl(ref);
-    try {
-      const pr = await pullRequests().get(ref);
-      const m = /^([\w.-]+)\/([\w.-]+)#\d+$/.exec(ref)!;
-      const checksClient =
-        options.checks ?? getDefaultCommitChecks(m[1]!, m[2]!);
-      const summary = await checksClient.summary(m[1]!, m[2]!, pr.headSha);
-      return { pr: ref, url, checks: summary };
-    } catch {
-      return { pr: ref, url, checks: null };
-    }
-  }
-
-  /** The "Needs you", "Ready", "Running" and "Just finished" sections
-   * ahead of the tree (section 1): review state is read only for the
-   * held nodes shown, each once. */
-  async function landingOf(state: State, commit: PageCommit): Promise<string> {
-    const reviews = new Map<string, ReviewInfo>();
-    for (const row of needsYouRows(state)) {
-      if (row.kind !== "hold") continue;
-      const ref = reviewRefOf(state, row.node.id);
-      if (ref === null) continue;
-      reviews.set(row.node.id, await reviewInfoOf(ref));
-    }
-    return renderLandingSections(state, commit, reviews);
-  }
-
   app.get("/view", async (c) => {
     // An empty `ref` names no ref, the same as an absent one.
     const requestedRef = c.req.query("ref") || undefined;
@@ -678,11 +808,20 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     if (!read.ok) return read.response;
     const state = stateAtPage(read.page.files.get(STATE_PATH)!);
     const mode = openMode(c.req.query("open") || undefined);
-    const landing =
-      state.state === null ? "" : await landingOf(state.state, read.commit);
+    const failedWatches = await failedWatchesOf(
+      read.source,
+      read.page,
+      state.state,
+    );
     return htmlResponse(
       c,
-      renderTreePage(state, read.commit, mode, committedQuery(c), landing),
+      renderTreePage(
+        state,
+        read.commit,
+        mode,
+        committedQuery(c),
+        failedWatches,
+      ),
       200,
     );
   });
@@ -705,9 +844,19 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
           : `No node ${id} in ${STATE_PATH} at ${read.page.sha}.`,
       );
     }
+    const failedWatches = failedWatchesForNode(
+      await failedWatchesOf(read.source, read.page, state),
+      id,
+    );
     return htmlResponse(
       c,
-      renderNodePage(state, node, read.commit, committedQuery(c)),
+      renderNodePage(
+        state,
+        node,
+        read.commit,
+        committedQuery(c),
+        failedWatches,
+      ),
       200,
     );
   });
@@ -772,7 +921,118 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         404,
       );
     }
-    return htmlResponse(c, renderNodePanel(state, node, commit), 200);
+    const pullRequests = await pullRequestPanelInfo(state, node.id);
+    return htmlResponse(
+      c,
+      renderNodePanel(state, node, commit, pullRequests),
+      200,
+    );
+  });
+
+  // The nodes changed since a SHA (X2): the script's own comparison
+  // against the SHA it kept in `localStorage` for the commit the
+  // owner last had open (D224). Answers JSON, under the same `/api/`
+  // scheme and the same 401-not-303 rule as the node panel above.
+  app.get(
+    "/view/:owner/:repo/api/changed-since/:sha",
+    async (c): Promise<Response> => {
+      const sha = c.req.param("sha");
+      let source: CommitReader;
+      try {
+        source = reader();
+      } catch (err) {
+        return c.json(
+          { error: err instanceof Error ? err.message : String(err) },
+          500,
+        );
+      }
+      if (
+        source.owner !== c.req.param("owner") ||
+        source.repo !== c.req.param("repo")
+      ) {
+        return c.json({ error: "not the project this deployment serves" }, 404);
+      }
+      if (!SHA.test(sha)) {
+        return c.json({ error: "not a full commit SHA" }, 400);
+      }
+      let oldText: string;
+      try {
+        const cached = cache.get(sha, STATE_PATH);
+        oldText = cached ?? (await source.readFileAtSha(sha, STATE_PATH));
+        if (cached === undefined) cache.set(sha, STATE_PATH, oldText);
+      } catch (err) {
+        // The remembered SHA may be too old for GitHub to still answer,
+        // or simply wrong: there is nothing to compare against, so
+        // nothing is marked changed, the same as a first visit.
+        return c.json(
+          { error: err instanceof Error ? err.message : String(err) },
+          404,
+        );
+      }
+      let page: PageFiles;
+      try {
+        page = await readPageFiles(source, cache, undefined, [STATE_PATH], now);
+      } catch (err) {
+        return c.json(
+          { error: err instanceof Error ? err.message : String(err) },
+          502,
+        );
+      }
+      const { state: oldState } = stateAtPage(oldText);
+      const { state: newState } = stateAtPage(page.files.get(STATE_PATH)!);
+      if (oldState === null || newState === null) {
+        return c.json({ changed: [], sha: page.sha });
+      }
+      return c.json({
+        changed: changedNodesSince(oldState, newState),
+        sha: page.sha,
+      });
+    },
+  );
+
+  // The tree served as data (X3): the skeleton, for the script to
+  // patch rows against on a background update instead of re-fetching
+  // the whole page. Same ownership check, `/api/` 401 rule and `ref`
+  // handling as the node panel and changed-since above.
+  app.get("/view/:owner/:repo/api/tree", async (c): Promise<Response> => {
+    let source: CommitReader;
+    try {
+      source = reader();
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : String(err) },
+        500,
+      );
+    }
+    if (
+      source.owner !== c.req.param("owner") ||
+      source.repo !== c.req.param("repo")
+    ) {
+      return c.json({ error: "not the project this deployment serves" }, 404);
+    }
+    const requestedRef = c.req.query("ref") || undefined;
+    let page: PageFiles;
+    try {
+      page = await readPageFiles(
+        source,
+        cache,
+        requestedRef,
+        [STATE_PATH],
+        now,
+      );
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : String(err) },
+        502,
+      );
+    }
+    const { state } = stateAtPage(page.files.get(STATE_PATH)!);
+    if (state === null) {
+      return c.json({ sha: page.sha, fetchedAt: page.fetchedAt, nodes: [] });
+    }
+    return c.json(
+      buildSkeleton(state, page.sha, page.fetchedAt, now().getTime()),
+    );
   });
 
   /** One string field of a posted form, trimmed; empty when absent. */
@@ -872,6 +1132,48 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     );
   }
 
+  /**
+   * The write routes' successful answer (X4 of the specification of
+   * P5-N003): the changed node's panel and full-page fragment, and the
+   * tree's counts, for the script to patch in place — whichever of
+   * them the page the form was posted from carries — with no second
+   * request for a whole page (D223: the script always runs it).
+   * `state` is the state the write just committed, read from the
+   * `mutate` callback's own argument, which `StateStore.write` mutates
+   * and reorders in place, so this needs no extra read of its own.
+   */
+  async function writeAnswer(
+    c: Context,
+    source: CommitReader,
+    result: WriteResult,
+    state: State,
+    nodeId: string | null,
+    decisionClosed: string | null,
+  ): Promise<Response> {
+    const fetchedAt = now().toISOString();
+    const commit: PageCommit = {
+      owner: source.owner,
+      repo: source.repo,
+      requestedRef: undefined,
+      resolvedRef: result.branch,
+      sha: result.sha,
+      fetchedAt,
+    };
+    const node =
+      nodeId === null ? undefined : state.nodes.find((n) => n.id === nodeId);
+    const pullRequests = node
+      ? await pullRequestPanelInfo(state, node.id)
+      : undefined;
+    return c.json({
+      sha: result.sha,
+      node: node ? node.id : null,
+      decisionClosed,
+      panel: node ? renderNodePanel(state, node, commit, pullRequests) : null,
+      main: node ? renderNodeMain(state, node, commit, result.sha) : null,
+      tree: buildSkeleton(state, result.sha, fetchedAt, now().getTime()),
+    });
+  }
+
   app.post("/view/decision/:id/close", async (c) => {
     const id = c.req.param("id");
     const form = await postedForm(c);
@@ -890,7 +1192,9 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       );
     }
     let node: string | null = null;
+    let written: State | null = null;
     try {
+      const source = reader();
       const result = await store().write(`${id}: ${chosen}`, (state) => {
         const applied = closeDecision(
           state,
@@ -905,11 +1209,11 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
           now().toISOString().slice(0, 10),
         );
         node = applied.decision.node;
+        written = state;
         return applied.event;
       });
       await checkFire();
-      const target = node === null ? "/view" : nodePagePath(node);
-      return c.redirect(`${target}?committed=${result.sha}`, 303);
+      return writeAnswer(c, source, result, written!, node, id);
     } catch (err) {
       return writeFailed(c, err, back);
     }
@@ -959,26 +1263,32 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       // clean against the invariants, and only once even if the
       // branch moves and the write retries (P4-N073).
       let merged: string[] = [];
+      let mergeCommits: Array<{ ref: string; sha: string }> = [];
       const step =
         input.stage === "done"
           ? async (state: State): Promise<void> => {
               await requirePendingDocs(store(), pullRequests, state, id);
-              merged = (
-                await ensureMerged(
-                  pullRequests,
-                  pullRequestsOf(state, id),
-                  undefined,
-                  expectedHeads(state, id),
-                )
-              ).merged;
+              const ensured = await ensureMerged(
+                pullRequests,
+                pullRequestsOf(state, id),
+                undefined,
+                expectedHeads(state, id),
+                supersededPullRequestsOf(state, id),
+              );
+              merged = ensured.merged;
+              mergeCommits = ensured.mergeCommits;
             }
           : undefined;
       let result: WriteResult;
+      let written: State | null = null;
       try {
         result = await store().write(
           `${id}: ${input.reason}`,
-          (state) =>
-            updateNode(state, input, now().toISOString().slice(0, 10)).event,
+          (state) => {
+            written = state;
+            return updateNode(state, input, now().toISOString().slice(0, 10))
+              .event;
+          },
           step,
         );
       } catch (err) {
@@ -987,8 +1297,18 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         }
         throw err;
       }
+      if (mergeCommits.length > 0) {
+        await appendMergeWatchLines(
+          store(),
+          mergeCommits,
+          id,
+          null,
+          VIEW_SESSION,
+          now(),
+        );
+      }
       await checkFire();
-      return c.redirect(`${back}?committed=${result.sha}`, 303);
+      return writeAnswer(c, reader(), result, written!, id, null);
     } catch (err) {
       return writeFailed(c, err, back);
     }

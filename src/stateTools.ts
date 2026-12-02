@@ -34,18 +34,24 @@ import {
   candidates,
   closeStale,
   closeTask,
+  describeUnavailable,
   expectedHeads,
   failedCheckNode,
   mergesAtClose,
   nextDecisionId,
   nextTaskId,
+  offerOn,
   openTask,
   pullRequestsOf,
   recordCost,
   removeNode,
+  repositoryForStep,
   repositoryOf,
   scopeOf,
   staleTasks,
+  STEP_ROLES,
+  type Candidate,
+  supersededPullRequestsOf,
   type CloseInput,
   type CloseResult,
   type OpenResult,
@@ -90,14 +96,24 @@ import { findPreviewDeploy, loadPreviewDeploys } from "./previewDeploys.js";
 import { GithubFetchError } from "./planRegister/registerFetcher.js";
 import { requirePendingDocs } from "./pendingDocs.js";
 import { defaultFireRuntime } from "./fire/default.js";
-import { parseJournal } from "./fire/ledger.js";
-import { runFireCheck, type FireRuntime } from "./fire/run.js";
+import {
+  matchFiredFor,
+  parseJournal,
+  sessionBody,
+  type FiredSessionLine,
+} from "./fire/ledger.js";
+import {
+  appendMergeWatchLines,
+  runFireCheck,
+  runMergeWatchCheck,
+  type FireRuntime,
+} from "./fire/run.js";
 
 /** What every enlisted session is told when it connects: the loop's
  * protocol, since nothing else reaches a session that was simply
  * asked to work on a node (owner, 2026-11-11). */
 export const SERVER_INSTRUCTIONS = [
-  "This service holds the plan of the project as one checked file, orchestration/state.json, and is the only writer of it, of docs/plan.md, of docs/plan-register.md, of docs/backlog.md and of orchestration/journal.jsonl. Never edit those five files; every change goes through these tools, one commit each.",
+  "This service holds the plan of the project as one checked file, orchestration/state.json, and is the only writer of it, of docs/plan.md, of docs/plan-register.md, of docs/backlog.md and of the journal (orchestration/journal/YYYY-MM.jsonl, one file per calendar month). Never edit those files by hand; every change goes through these tools, one commit each.",
   "Work on a plan node goes through a task, whoever asked for it:",
   "1. `task_next` (with your role: planner, implementer or reviewer) answers the next node that offers a step, or call `plan_read` with a node to see one you were pointed at. Pass the repository you are working in, and it answers only that repository's steps.",
   "2. `task_open` claims the node for a step before you start. It answers the node, its documents, the decisions on it and above it, and the standing decisions, which bind every task. If it refuses, the reason is the answer: tell the person and stop.",
@@ -399,12 +415,28 @@ export function registerStateTools(
    * error — the write already committed correctly; firing is a side
    * effect of it, not part of it. */
   const checkFire = async (session?: string): Promise<void> => {
+    let runtime: FireRuntime | undefined;
     try {
-      const runtime = fireRuntime();
-      if (!runtime) return;
+      runtime = fireRuntime();
+    } catch (err) {
+      console.error("fire check failed:", describeError(err));
+      return;
+    }
+    if (!runtime) return;
+    try {
       await runFireCheck(store(), runtime, { session: session ?? null });
     } catch (err) {
       console.error("fire check failed:", describeError(err));
+    }
+    // The merge watch (P2-N080): its own export, run at this same
+    // place, guarded on its own and never behind the fire settings'
+    // `enabled` (F7).
+    try {
+      await runMergeWatchCheck(store(), runtime, {
+        session: session ?? null,
+      });
+    } catch (err) {
+      console.error("merge watch check failed:", describeError(err));
     }
   };
 
@@ -629,6 +661,12 @@ export function registerStateTools(
           .optional()
           .describe("A hold to set, or null to lift it."),
         start: z.enum(["auto", "approve"]).optional(),
+        nextStep: z
+          .enum(["execute", "break down"])
+          .optional()
+          .describe(
+            "Which step a `specified` node offers next, `execute` or `break down`. Not part of the node's scope.",
+          ),
         outcome: z.string().min(1).optional(),
         title: z.string().min(1).optional(),
         repository: z
@@ -673,6 +711,8 @@ export function registerStateTools(
       run(async () => {
         let changes: string[] = [];
         let merged: string[] = [];
+        let mergeCommits: Array<{ ref: string; sha: string }> = [];
+        let leftOut: Array<{ ref: string; replacedBy: string }> = [];
         const paths = [input.docs?.plan, input.docs?.spec].filter(
           (p): p is string => typeof p === "string",
         );
@@ -701,14 +741,16 @@ export function registerStateTools(
                   state,
                   input.nodeId,
                 );
-                merged = (
-                  await ensureMerged(
-                    pullRequests,
-                    pullRequestsOf(state, input.nodeId),
-                    undefined,
-                    expectedHeads(state, input.nodeId),
-                  )
-                ).merged;
+                const ensured = await ensureMerged(
+                  pullRequests,
+                  pullRequestsOf(state, input.nodeId),
+                  undefined,
+                  expectedHeads(state, input.nodeId),
+                  supersededPullRequestsOf(state, input.nodeId),
+                );
+                merged = ensured.merged;
+                mergeCommits = ensured.mergeCommits;
+                leftOut = ensured.leftOut;
               }
             : undefined;
         let result: WriteResult;
@@ -729,12 +771,23 @@ export function registerStateTools(
           }
           throw err;
         }
+        if (mergeCommits.length > 0) {
+          await appendMergeWatchLines(
+            store(),
+            mergeCommits,
+            input.nodeId,
+            input.task ?? null,
+            input.session ?? null,
+            now(),
+          );
+        }
         return afterWrite(
           result,
           {
             nodeId: input.nodeId,
             changes,
             ...(merged.length > 0 ? { merged } : {}),
+            ...(leftOut.length > 0 ? { leftOut } : {}),
           },
           input.session,
         );
@@ -891,18 +944,90 @@ export function registerStateTools(
     return { preview: runs };
   };
 
+  /** `task_next`'s `firedFor` (P2-N122, design 1): the node and step a
+   * `fired-session` line named for the caller's own session, matched
+   * by `matchFiredFor`. `offered` when that pair is in `found`, the
+   * candidates already filtered by the call's `role` and `repository`
+   * (criterion 5); `claimed` when `offerOn` answers `open-task`;
+   * `not-offered` otherwise, `detail` then being `describeUnavailable`'s
+   * sentence, or a sentence naming the role or repository that
+   * filtered the node, or the step it offers instead (F5). */
+  function firedForAnswer(
+    state: State,
+    found: Candidate[],
+    match: FiredSessionLine,
+    role?: string,
+    repository?: string,
+  ): {
+    node: string;
+    step: string;
+    firedAt: string;
+    status: string;
+    detail?: string;
+  } {
+    const base = { node: match.node, step: match.step, firedAt: match.ts };
+    if (found.some((c) => c.node.id === match.node && c.step === match.step)) {
+      return { ...base, status: "offered" };
+    }
+    const node = state.nodes.find((n) => n.id === match.node);
+    if (node === undefined) {
+      return {
+        ...base,
+        status: "not-offered",
+        detail: `${match.node} no longer exists`,
+      };
+    }
+    const offer = offerOn(node, state);
+    if (!offer.offered) {
+      return {
+        ...base,
+        status: offer.why.reason === "open-task" ? "claimed" : "not-offered",
+        detail: describeUnavailable(offer.why),
+      };
+    }
+    const firstStep = offer.steps[0]!;
+    if (firstStep !== match.step) {
+      return {
+        ...base,
+        status: "not-offered",
+        detail: `${match.node} offers ${firstStep}, not ${match.step}`,
+      };
+    }
+    const stepRole = STEP_ROLES[firstStep];
+    if (role !== undefined && stepRole !== role) {
+      return {
+        ...base,
+        status: "not-offered",
+        detail: `${match.node}'s step is ${stepRole}'s, not ${role}'s`,
+      };
+    }
+    const stepRepository = repositoryForStep(node, firstStep, state);
+    if (repository !== undefined && stepRepository !== repository) {
+      return {
+        ...base,
+        status: "not-offered",
+        detail: `${match.node}'s repository is ${stepRepository}, not ${repository}`,
+      };
+    }
+    // Unreachable while `found` is built the same way `offerOn` and
+    // `repositoryForStep` answer here: every mismatch above is caught
+    // first, so a pair that fails none of them is already in `found`.
+    return { ...base, status: "offered" };
+  }
+
   /** What a session needs to start on a node: the node in full, its
    * step and role, its documents, its ancestors, the tasks that ran on
    * it, and the decisions it reads first.
    *
    * `outerFields` is whatever the caller wraps this brief in — for
-   * `task_next`, `ref`, `sha`, `fetchedAt`, `staleClosed` and
-   * `candidates`; for `task_open`, the write wrapper's `committed`,
-   * `branch`, `sha`, `parentSha`, `warnings`, `taskId` and `moved`
-   * (F6). It is never returned — the caller already carries those
-   * fields — but it counts toward the claim's envelope budget, since
-   * that budget bounds the whole answer less the claimed node's
-   * record, not just what this function returns. */
+   * `task_next`, `ref`, `sha`, `fetchedAt`, `staleClosed`, `candidates`
+   * and `firedFor` when the call matched one; for `task_open`, the
+   * write wrapper's `committed`, `branch`, `sha`, `parentSha`,
+   * `warnings`, `taskId` and `moved` (F6). It is never returned — the
+   * caller already carries those fields — but it counts toward the
+   * claim's envelope budget, since that budget bounds the whole answer
+   * less the claimed node's record, not just what this function
+   * returns. */
   async function brief(
     state: State,
     node: Node,
@@ -1023,19 +1148,70 @@ export function registerStateTools(
         }
         const state = read.state;
         const found = candidates(state, input.role, input.repository);
-        const first = found[0];
+
+        // `firedFor` (P2-N122): read the journal at most once, at the
+        // sha this answer carries, after the stale-close branch above
+        // — and only when the caller's own session parses a body to
+        // match against (criterion 7).
+        let firedFor:
+          | {
+              node: string;
+              step: string;
+              firedAt: string;
+              status: string;
+              detail?: string;
+            }
+          | undefined;
+        if (
+          input.session !== undefined &&
+          sessionBody(input.session) !== null
+        ) {
+          const journalText = await store().readJournalAt(read.sha);
+          const match = matchFiredFor(
+            parseJournal(journalText).firedSession,
+            input.session,
+            now(),
+          );
+          if (match !== null) {
+            firedFor = firedForAnswer(
+              state,
+              found,
+              match,
+              input.role,
+              input.repository,
+            );
+          }
+        }
+        // The fired node and step is promoted ahead of tree order
+        // while it is on offer; every other candidate keeps its order
+        // (criterion 5).
+        let ordered = found;
+        if (firedFor !== undefined && firedFor.status === "offered") {
+          const idx = found.findIndex(
+            (c) => c.node.id === firedFor!.node && c.step === firedFor!.step,
+          );
+          if (idx > 0) {
+            ordered = [
+              found[idx]!,
+              ...found.slice(0, idx),
+              ...found.slice(idx + 1),
+            ];
+          }
+        }
+        const first = ordered[0];
         if (first === undefined) {
           return ok({
             ref: read.ref,
             sha: read.sha,
             fetchedAt: read.fetchedAt,
             staleClosed,
+            ...(firedFor !== undefined ? { firedFor } : {}),
             next: null,
             candidates: [],
             message: `no node offers a step${input.role ? ` for ${input.role}` : ""}${input.repository ? ` in ${input.repository}` : ""}; what remains waits on the owner, on a dependency or on an open task`,
           });
         }
-        const candidateList = found.slice(0, 10).map((c) => ({
+        const candidateList = ordered.slice(0, 10).map((c) => ({
           id: c.node.id,
           title: c.node.title,
           step: c.step,
@@ -1047,6 +1223,7 @@ export function registerStateTools(
           sha: read.sha,
           fetchedAt: read.fetchedAt,
           staleClosed,
+          ...(firedFor !== undefined ? { firedFor } : {}),
           next: await brief(
             state,
             first.node,
@@ -1062,6 +1239,7 @@ export function registerStateTools(
               fetchedAt: read.fetchedAt,
               staleClosed,
               candidates: candidateList,
+              ...(firedFor !== undefined ? { firedFor } : {}),
             },
           ),
           candidates: candidateList,
@@ -1243,6 +1421,12 @@ export function registerStateTools(
           })
           .optional()
           .describe("The documents a plan or specify step delivers."),
+        next: z
+          .enum(["execute", "break down"])
+          .optional()
+          .describe(
+            "What a `plan` or `specify` step closing `closed` says the node offers next. A `specify` step closing `closed` must give it.",
+          ),
         branch: z
           .string()
           .min(1)
@@ -1283,6 +1467,9 @@ export function registerStateTools(
         // and the write retries (P4-N073).
         let pr: string | undefined = input.pr;
         let merged: string[] = [];
+        let mergeCommits: Array<{ ref: string; sha: string }> = [];
+        let leftOut: Array<{ ref: string; replacedBy: string }> = [];
+        let mergedNodeId: string | undefined;
         let headAtClose: string | undefined;
         const step = async (state: State): Promise<void> => {
           const task = state.tasks.find((t) => t.id === input.taskId);
@@ -1308,14 +1495,19 @@ export function registerStateTools(
           if (verified !== null) {
             await requirePendingDocs(store(), pullRequests, state, verified);
           }
-          merged = (
-            await ensureMerged(
-              pullRequests,
-              toMerge,
-              undefined,
-              verified === null ? new Map() : expectedHeads(state, verified),
-            )
-          ).merged;
+          const ensured = await ensureMerged(
+            pullRequests,
+            toMerge,
+            undefined,
+            verified === null ? new Map() : expectedHeads(state, verified),
+            verified === null
+              ? new Map()
+              : supersededPullRequestsOf(state, verified),
+          );
+          merged = ensured.merged;
+          mergeCommits = ensured.mergeCommits;
+          leftOut = ensured.leftOut;
+          mergedNodeId = verified ?? headNode.id;
           // An execute step's pull request waits for its verification.
           // Its head at this close is recorded as the task's commit:
           // the merge later refuses a pull request that has moved on,
@@ -1344,6 +1536,11 @@ export function registerStateTools(
                 timestamp(now),
                 nextDecisionId,
               );
+              if (leftOut.length > 0) {
+                closed.event.note += `; left out ${leftOut
+                  .map((l) => `${l.ref} (superseded by ${l.replacedBy})`)
+                  .join(", ")}`;
+              }
               return closed.event;
             },
             step,
@@ -1355,6 +1552,16 @@ export function registerStateTools(
           throw err;
         }
         const done = closed!;
+        if (mergeCommits.length > 0) {
+          await appendMergeWatchLines(
+            store(),
+            mergeCommits,
+            mergedNodeId!,
+            input.taskId,
+            input.session ?? null,
+            now(),
+          );
+        }
         return afterWrite(
           result,
           {
@@ -1364,6 +1571,7 @@ export function registerStateTools(
             nodeStage: done.node.stage,
             pr: done.task.pr,
             merged,
+            leftOut,
             moved: done.moved,
             decisionsOpened: done.decisions,
             stop: done.stop,

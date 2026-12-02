@@ -83,6 +83,17 @@ const WHY_NOT: Readonly<Record<string, string>> = {
     "GitHub has not computed whether it can merge; call again in a moment",
 };
 
+/** Whether `mergeable_state` means GitHub will accept a merge now,
+ * and the reason in words when it will not — the same vocabulary
+ * `ensureMerged` enforces below, reused wherever a pull request's
+ * mergeability is shown without merging it (the node panel, P5-N036). */
+export function mergeableStateReason(mergeableState: string): string | null {
+  if (mergeableState === "clean" || mergeableState === "has_hooks") {
+    return null;
+  }
+  return WHY_NOT[mergeableState] ?? `GitHub reports ${mergeableState}`;
+}
+
 /** The head a pull request must still have to be merged: the head it
  * had when `task`, the last task that worked on it, closed. */
 export interface ExpectedHead {
@@ -95,6 +106,13 @@ export interface EnsureMergedResult {
   merged: string[];
   /** Already merged before it. */
   already: string[];
+  /** Each merge's commit sha, one per entry of `merged`, in the same
+   * order (P2-N080, F5): the merge watch is opened on these, never on
+   * `already`, which this call did not merge. */
+  mergeCommits: Array<{ ref: string; sha: string }>;
+  /** Closed and unmerged, each left out because `superseded` names
+   * the pull request that replaced it (P2-N146), with that name. */
+  leftOut: Array<{ ref: string; replacedBy: string }>;
 }
 
 /**
@@ -107,6 +125,11 @@ export interface EnsureMergedResult {
  * since is refused (owner, 2026-11-16): the commits after that close
  * belong to no task, so no task's cost covers them and no verification
  * was asked to read them.
+ *
+ * `superseded` names, for a pull request, the one a later closed
+ * execute task on the same node opened in its place (P2-N146). A
+ * closed, unmerged pull request named there is left out of the merge
+ * rather than refused; one not named there is refused as before.
  */
 export async function ensureMerged(
   client: () => PullRequests,
@@ -114,8 +137,14 @@ export async function ensureMerged(
   wait: (ms: number) => Promise<void> = (ms) =>
     new Promise((resolve) => setTimeout(resolve, ms)),
   expected: ReadonlyMap<string, ExpectedHead> = new Map(),
+  superseded: ReadonlyMap<string, string> = new Map(),
 ): Promise<EnsureMergedResult> {
-  const result: EnsureMergedResult = { merged: [], already: [] };
+  const result: EnsureMergedResult = {
+    merged: [],
+    already: [],
+    mergeCommits: [],
+    leftOut: [],
+  };
   if (refs.length === 0) return result;
   const prs = client();
   for (const ref of [...new Set(refs)]) {
@@ -124,8 +153,14 @@ export async function ensureMerged(
       result.already.push(ref);
       continue;
     }
-    if (!pr.open)
+    if (!pr.open) {
+      const replacedBy = superseded.get(ref);
+      if (replacedBy !== undefined) {
+        result.leftOut.push({ ref, replacedBy });
+        continue;
+      }
       throw new NotMergeableError(ref, "it was closed without merging");
+    }
     if (pr.draft) throw new NotMergeableError(ref, WHY_NOT.draft!);
     const want = expected.get(ref);
     if (want !== undefined && want.sha !== pr.headSha) {
@@ -139,14 +174,13 @@ export async function ensureMerged(
       await wait(1000);
       pr = await prs.get(ref);
     }
-    if (pr.mergeableState !== "clean" && pr.mergeableState !== "has_hooks") {
-      throw new NotMergeableError(
-        ref,
-        WHY_NOT[pr.mergeableState] ?? `GitHub reports ${pr.mergeableState}`,
-      );
+    const reason = mergeableStateReason(pr.mergeableState);
+    if (reason !== null) {
+      throw new NotMergeableError(ref, reason);
     }
-    await prs.merge(ref, pr.headSha);
+    const merge = await prs.merge(ref, pr.headSha);
     result.merged.push(ref);
+    result.mergeCommits.push({ ref, sha: merge.sha });
   }
   return result;
 }

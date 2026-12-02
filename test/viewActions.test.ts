@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../src/httpApp.js";
-import { StateStore, WriteRefusedError } from "../src/model/store.js";
+import {
+  journalPathFor,
+  StateStore,
+  WriteRefusedError,
+} from "../src/model/store.js";
 import type { State } from "../src/model/schema.js";
+import { nodeActionSentence } from "../src/view/actions.js";
 import { sampleState, stateJson } from "./support/states.js";
 import type { CommitChecks } from "../src/planRegister/commitChecks.js";
 import {
@@ -74,6 +79,36 @@ async function post(
   return { res, html: await res.text() };
 }
 
+/** A successful write's own answer (node P5-N021, X4): JSON, not a
+ * page. */
+interface WriteAnswer {
+  sha: string;
+  node: string | null;
+  decisionClosed: string | null;
+  panel: string | null;
+  main: string | null;
+  tree: { sha: string; fetchedAt: string; nodes: unknown[] };
+}
+
+async function postJson(
+  app: ReturnType<typeof createApp>,
+  path: string,
+  fields: Record<string, string>,
+  headers: Record<string, string> = {},
+): Promise<{ res: Response; data: WriteAnswer }> {
+  const body = new URLSearchParams(fields).toString();
+  const res = await app.request(path, {
+    method: "POST",
+    headers: {
+      Cookie: validCookie(),
+      "Content-Type": "application/x-www-form-urlencoded",
+      ...headers,
+    },
+    body,
+  });
+  return { res, data: (await res.json()) as WriteAnswer };
+}
+
 function stateAtHead(repo: FakeRepository): State {
   const sha = repo.heads.get("main")!;
   return JSON.parse(repo.files.get(sha)!.get("orchestration/state.json")!);
@@ -81,7 +116,7 @@ function stateAtHead(repo: FakeRepository): State {
 
 function journalAtHead(repo: FakeRepository): Record<string, unknown>[] {
   const sha = repo.heads.get("main")!;
-  const text = repo.files.get(sha)!.get("orchestration/journal.jsonl") ?? "";
+  const text = repo.files.get(sha)!.get(journalPathFor(NOW)) ?? "";
   return text
     .split("\n")
     .filter((l) => l !== "")
@@ -151,27 +186,66 @@ describe("the forms on the pages", () => {
   });
 });
 
+describe("nodeActionSentence", () => {
+  it("names the step lifting a hold offers next, when something else still gates it", () => {
+    const state = sampleState();
+    const gated = state.nodes.find((n) => n.id === "P1-N003")!;
+    expect(nodeActionSentence("lift-hold", gated, state)).toBe(
+      "P1-N003 then decision D001 is open on it; the owner answers it in the view.",
+    );
+  });
+
+  it("names the step approving a start offers next", () => {
+    const state = sampleState();
+    const approve = state.nodes.find((n) => n.id === "P1-N008")!;
+    expect(nodeActionSentence("approve-start", approve, state)).toBe(
+      "P1-N008 then offers execute or break down to the implementer next, starting without you.",
+    );
+  });
+
+  it("says a node becomes done and names its pull request, or that it carries none", () => {
+    const state = sampleState();
+    const noPr = state.nodes.find((n) => n.id === "P1-N004")!;
+    state.tasks = state.tasks.filter((t) => t.node !== "P1-N004");
+    expect(nodeActionSentence("accept-review", noPr, state)).toBe(
+      "P1-N004 becomes done, and it carries no pull request to merge.",
+    );
+    const withPr = state.nodes.find((n) => n.id === "P1-N002")!;
+    expect(nodeActionSentence("accept-review", withPr, state)).toBe(
+      "P1-N002 becomes done, and pull request majodali/project-orchestrator-service#18 is merged.",
+    );
+  });
+
+  it("shows the sentence beside the button on the node page", async () => {
+    const app = appOver(repoWith());
+    const onNodePage = await get(app, "/view/node/P1-N003");
+    expect(onNodePage.html).toContain(
+      'data-action-sentence="lift-hold">P1-N003 then decision D001 is open on it',
+    );
+  });
+});
+
 describe("closing a decision", () => {
-  it("commits the chosen option with today's date and the note, appends the journal event, and returns to the node page naming the commit", async () => {
+  it("commits the chosen option with today's date and the note, appends the journal event, and answers the changed node's panel and page in place, with no whole page served", async () => {
     const repo = repoWith();
     const app = appOver(repo);
-    const { res } = await post(app, "/view/decision/D001/close", {
+    const { res, data } = await postJson(app, "/view/decision/D001/close", {
       chosen: "git",
       note: "git is the only state",
     });
-    expect(res.status).toBe(303);
+    expect(res.status).toBe(200);
     expectViewHeaders(res);
     const sha = repo.heads.get("main")!;
-    expect(res.headers.get("Location")).toBe(
-      `/view/node/P1-N003?committed=${sha}`,
-    );
+    expect(data.sha).toBe(sha);
+    expect(data.node).toBe("P1-N003");
+    expect(data.decisionClosed).toBe("D001");
     expect(repo.commits).toHaveLength(1);
     expect(repo.commits[0]!.message).toBe("D001: git");
     expect([...repo.commits[0]!.files.keys()].sort()).toEqual([
       "docs/backlog.md",
       "docs/plan-register.md",
       "docs/plan.md",
-      "orchestration/journal.jsonl",
+      journalPathFor(NOW),
       "orchestration/state.json",
     ]);
     const d = stateAtHead(repo).decisions.find((x) => x.id === "D001")!;
@@ -188,12 +262,15 @@ describe("closing a decision", () => {
     expect(event.ref).toBe(SHA_A);
     expect(event.note).toBe("decision_close D001: git");
 
-    const page = await get(app, `/view/node/P1-N003?committed=${sha}`);
-    expect(page.res.status).toBe(200);
-    expect(attributeText(page.html, "data-committed")).toContain(
+    // The panel and the node's own page fragment no longer carry
+    // D001's own form, and the page fragment names the commit;
+    // nothing else was fetched.
+    expect(data.panel).not.toContain("data-decision-form");
+    expect(attributeText(data.main!, "data-committed")).toContain(
       `Committed as ${sha.slice(0, 7)}. This page reads it.`,
     );
-    expect(page.html).not.toContain("data-decision-form");
+    expect(data.main).not.toContain("data-decision-form");
+    expect(data.tree.sha).toBe(sha);
   });
 
   it("takes another answer from the text field, and the standing flag", async () => {
@@ -209,7 +286,7 @@ describe("closing a decision", () => {
     expect(d.rationale).toBeNull();
   });
 
-  it("returns to the tree page for a project decision", async () => {
+  it("answers no panel and no page for a project decision, only the tree's counts and its own line removed", async () => {
     const state = sampleState();
     state.decisions.push({
       id: "D009",
@@ -224,13 +301,18 @@ describe("closing a decision", () => {
       source: null,
     });
     const repo = repoWith(state);
-    const { res } = await post(appOver(repo), "/view/decision/D009/close", {
-      chosen: "main",
-    });
-    expect(res.status).toBe(303);
-    expect(res.headers.get("Location")).toBe(
-      `/view?committed=${repo.heads.get("main")}`,
+    const { res, data } = await postJson(
+      appOver(repo),
+      "/view/decision/D009/close",
+      { chosen: "main" },
     );
+    expect(res.status).toBe(200);
+    expect(data.sha).toBe(repo.heads.get("main"));
+    expect(data.node).toBeNull();
+    expect(data.decisionClosed).toBe("D009");
+    expect(data.panel).toBeNull();
+    expect(data.main).toBeNull();
+    expect(data.tree.nodes.length).toBeGreaterThan(0);
   });
 
   it("refuses an empty answer, an unknown decision and a closed one, committing nothing", async () => {
@@ -259,29 +341,30 @@ describe("closing a decision", () => {
 });
 
 describe("acting on a node", () => {
-  it("lifts a hold, with the note as the reason, and names the commit on the node page", async () => {
+  it("lifts a hold, with the note as the reason, and answers the changed node's panel and page naming the commit, with no whole page served", async () => {
     const repo = repoWith();
     const app = appOver(repo);
-    const { res } = await post(app, "/view/node/P1-N003/action", {
+    const { res, data } = await postJson(app, "/view/node/P1-N003/action", {
       action: "lift-hold",
       note: "plan reviewed",
     });
-    expect(res.status).toBe(303);
+    expect(res.status).toBe(200);
     const sha = repo.heads.get("main")!;
-    expect(res.headers.get("Location")).toBe(
-      `/view/node/P1-N003?committed=${sha}`,
-    );
+    expect(data.sha).toBe(sha);
+    expect(data.node).toBe("P1-N003");
+    expect(data.decisionClosed).toBeNull();
     expect(repo.commits[0]!.message).toBe("P1-N003: plan reviewed");
     const n = stateAtHead(repo).nodes.find((x) => x.id === "P1-N003")!;
     expect(n.hold).toBeNull();
     expect(journalAtHead(repo).at(-1)!.note).toBe(
       "node_update P1-N003: hold lifted. plan reviewed",
     );
-    const page = await get(app, `/view/node/P1-N003?committed=${sha}`);
-    expect(page.html).not.toContain('data-node-action="lift-hold"');
-    expect(attributeText(page.html, "data-committed")).toContain(
+    expect(data.panel).not.toContain('data-node-action="lift-hold"');
+    expect(data.main).not.toContain('data-node-action="lift-hold"');
+    expect(attributeText(data.main!, "data-committed")).toContain(
       "This page reads it.",
     );
+    expect(data.tree.sha).toBe(sha);
   });
 
   it("approves a start: the node then starts automatically", async () => {
@@ -426,7 +509,7 @@ describe("what a write route refuses before reading anything", () => {
       { action: "lift-hold" },
       { "Sec-Fetch-Site": "same-origin", Origin: "null" },
     );
-    expect(same.res.status).toBe(303);
+    expect(same.res.status).toBe(200);
     expect(repo.commits).toHaveLength(1);
     const plain = await post(
       app,
@@ -434,7 +517,7 @@ describe("what a write route refuses before reading anything", () => {
       { action: "approve-start" },
       { Origin: "http://localhost" },
     );
-    expect(plain.res.status).toBe(303);
+    expect(plain.res.status).toBe(200);
     expect(repo.commits).toHaveLength(2);
   });
 

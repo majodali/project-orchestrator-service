@@ -12,8 +12,9 @@
  * (2) its outcome and criteria, with the one met-or-not judgement its
  * check child's last verify task carries (section "Which criteria are
  * met, today and later"); (3) its tasks; (4) its dependencies, each a
- * link that selects that node rather than navigating to it (item 7
- * highlights them later, at X6); (5) its note.
+ * link that selects that node rather than navigating to it, which
+ * also highlights them in the tree (item 7, X6: appScript.ts); (5)
+ * its note.
  *
  * Kept apart from nodePage.ts and treePage.ts (./parts.ts: "the tree,
  * node and task pages import downward and never each other"): this
@@ -33,7 +34,13 @@ import type { Decision, Node, State, Task } from "../model/schema.js";
 import { decisionForm, nodeActionForms } from "./actions.js";
 import type { PageCommit } from "./html.js";
 import { blobUrl, escapeHtml, richText } from "./html.js";
-import { classBadge, nodeHref, pullRequestUrl, taskPagePath } from "./parts.js";
+import {
+  classBadge,
+  nodeHref,
+  pullRequestUrl,
+  taskPagePath,
+  type PullRequestPanelInfo,
+} from "./parts.js";
 
 function richSpan(value: string, extraClass = ""): string {
   return `<span class="pre${extraClass ? ` ${extraClass}` : ""}">${richText(value)}</span>`;
@@ -70,13 +77,14 @@ function needsSection(
   node: Node,
   state: State,
   classes: Map<string, NodeClass>,
+  pullRequests: PullRequestPanelInfo[] | undefined,
 ): string {
   const hold = node.hold
     ? `<p class="hold pre" data-hold>${richText(node.hold.reason)}</p>`
     : classes.get(node.id) === "gated"
       ? `<p class="hold pre" data-hold>${richText(attentionReason(node))}</p>`
       : "";
-  const actions = nodeActionForms(node, state);
+  const actions = nodeActionForms(node, state, pullRequests);
   const open = state.decisions.filter(
     (d) => d.node === node.id && d.chosen === null,
   );
@@ -184,7 +192,56 @@ function taskRow(t: Task): string {
   ].join("");
 }
 
-function tasksSection(node: Node, state: State): string {
+/** One of a node's pull requests, GitHub's check runs at its head
+ * among them: criterion 1 of P5-N036, "each check's name and result
+ * at its head". */
+function checkRow(c: { name: string; conclusion: string | null }): string {
+  return `<li data-check="${escapeHtml(c.name)}">${escapeHtml(c.name)}: ${escapeHtml(c.conclusion ?? "pending")}</li>`;
+}
+
+/** A pull request as the tasks section shows it (P5-N036, criterion
+ * 1): open, merged or closed; whether it can be merged and, when not,
+ * why in words; and its checks. A pull request GitHub could not be
+ * read for shows "could not be read" instead, and never breaks the
+ * panel (criterion 3). */
+function pullRequestRow(info: PullRequestPanelInfo): string {
+  const url = pullRequestUrl(info.ref);
+  const link = url
+    ? `<a href="${escapeHtml(url)}">${escapeHtml(info.ref)}</a>`
+    : escapeHtml(info.ref);
+  if (info.reason !== null) {
+    return `<li data-pull-request="${escapeHtml(info.ref)}" data-pr-unreadable>${link}: could not be read: ${richText(info.reason)}</li>`;
+  }
+  const status = info.merged ? "merged" : info.open ? "open" : "closed";
+  const mergeState =
+    info.blockedWhy === null
+      ? `<span data-pr-mergeable="true">can be merged</span>`
+      : `<span class="error" data-pr-mergeable="false">cannot be merged: ${richText(info.blockedWhy)}</span>`;
+  const checks =
+    info.checks.length > 0
+      ? `<ul class="plain" data-pr-checks>${info.checks.map(checkRow).join("")}</ul>`
+      : "";
+  return [
+    `<li data-pull-request="${escapeHtml(info.ref)}" data-pr-status="${escapeHtml(status)}">`,
+    `${link}: ${escapeHtml(status)}`,
+    info.merged ? "" : `; ${mergeState}`,
+    checks,
+    "</li>",
+  ].join("");
+}
+
+function pullRequestsBlock(
+  pullRequests: PullRequestPanelInfo[] | undefined,
+): string {
+  if (!pullRequests || pullRequests.length === 0) return "";
+  return `<ul class="plain" data-panel-pull-requests>${pullRequests.map(pullRequestRow).join("")}</ul>`;
+}
+
+function tasksSection(
+  node: Node,
+  state: State,
+  pullRequests: PullRequestPanelInfo[] | undefined,
+): string {
   const own = state.tasks
     .filter((t) => t.node === node.id)
     .sort((a, b) => a.id.localeCompare(b.id));
@@ -202,6 +259,7 @@ function tasksSection(node: Node, state: State): string {
     "<section data-panel-tasks>",
     "<h2>Tasks</h2>",
     body,
+    pullRequestsBlock(pullRequests),
     "</section>",
   ].join("\n");
 }
@@ -255,6 +313,7 @@ export function renderNodePanel(
   state: State,
   node: Node,
   commit: PageCommit,
+  pullRequests?: PullRequestPanelInfo[],
 ): string {
   const byId = nodesById(state);
   const classes = classifyAll(state);
@@ -263,9 +322,9 @@ export function renderNodePanel(
   return [
     `<div class="panel" data-node-panel-content data-node-panel-for="${escapeHtml(node.id)}">`,
     panelHeader(node, cls, commit),
-    needsSection(node, state, classes),
+    needsSection(node, state, classes, pullRequests),
     criteriaSection(node, state, children, commit),
-    tasksSection(node, state),
+    tasksSection(node, state, pullRequests),
     dependenciesSection(node, state, byId, classes),
     noteSection(node),
     "</div>",

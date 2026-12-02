@@ -67,15 +67,20 @@ export function richText(value: string): string {
 }
 
 /**
- * The one style sheet. No declaration sets a width in CSS pixels, so
- * nothing forces a page wider than a 360-pixel phone screen (V12).
+ * The one style sheet. No declaration forces a page wider than a
+ * 360-pixel phone screen (V12): a pixel minimum is always capped at
+ * the viewport, by `min(…,100%)` or by shrinking as a flex item.
  * Long SHAs, refs and notes wrap instead of scrolling.
  */
 export const PAGE_CSS = [
-  ":root{--fg:#1f2328;--muted:#59636e;--bg:#f6f8fa;--card:#fff;--line:#d1d9e0;--soft:#eef1f4;--link:#0969da;--done:#1a7f37;--owner:#bc4c00;--progress:#0969da;--pending:#8250df;--ready:#59636e;--err:#b42318}",
+  ":root{--fg:#1f2328;--muted:#59636e;--bg:#f6f8fa;--card:#fff;--line:#d1d9e0;--soft:#eef1f4;--link:#0969da;--done:#1a7f37;--owner:#bc4c00;--progress:#0969da;--pending:#8250df;--ready:#59636e;--err:#b42318;--dep-requires:#0e7490;--dep-required-by:#be185d}",
   "*{box-sizing:border-box}",
   "body{margin:0;padding:16px 24px 40px;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-size:15px;line-height:1.5;color:var(--fg);background:var(--bg);overflow-wrap:anywhere}",
-  "header,main,.source{max-width:1100px;margin-left:auto;margin-right:auto}",
+  // The sign-in page is the one page that keeps a narrow column
+  // (P5-N030, criterion 1): every other page's header, main and
+  // source line fill body's content box, which is the window less
+  // the 24px padding stated above on each side.
+  "main.narrow{max-width:420px;margin-left:auto;margin-right:auto}",
   "a{color:var(--link);text-decoration:none}",
   "a:hover{text-decoration:underline}",
   "header{font-size:13px;color:var(--muted);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin-bottom:8px;display:flex;flex-wrap:wrap;gap:2px 24px}",
@@ -124,13 +129,29 @@ export const PAGE_CSS = [
   ".counts{margin:0;font-size:14px}",
   ".flag{display:inline-block;font-size:12px;padding:0 7px;border-radius:10px;color:#fff}",
   ".f-owner{background:var(--owner)}.f-flight{background:var(--progress)}",
+  ".f-ready{background:var(--ready)}.f-quasi{background:var(--done)}",
+  ".f-quasi-strong{background:var(--owner)}",
+  ".f-changed{background:var(--pending)}",
+  "[data-attention-control]{margin:0 0 10px}",
+  "[data-next-attention]{font-size:14px;padding:6px 12px}",
+  "[data-next-attention][disabled]{opacity:.5;cursor:default}",
   "summary.attention,.leaf.attention{background:color-mix(in srgb,var(--owner) 9%,var(--card));box-shadow:inset 3px 0 0 var(--owner)}",
   "ul.decisions{flex-basis:100%;list-style:none;margin:2px 0 4px;padding:0 0 0 26px;font-size:14px}",
   ".leaf ul.decisions{padding-left:0}",
   "ul.decisions li{padding:2px 0}",
   "section.problems{border-color:var(--err)}",
   "section.problems h2{color:var(--err)}",
-  ".pre{white-space:pre-wrap}",
+  "section.merge-watch-failed{border-color:var(--err)}",
+  "section.merge-watch-failed h2{color:var(--err)}",
+  // Long prose (a node's note, a decision's text, a task's summary)
+  // keeps a readable line length at the full window width (P5-N030,
+  // criterion 3): 70ch, inside the usual 50-75-character range for a
+  // line of text. `.pre` bounds the note and the summary directly, a
+  // block or table cell in every place either appears; a decision's
+  // text sits in an inline span next to its badge, so the bound goes
+  // on the list item that holds the whole line instead.
+  ".pre{white-space:pre-wrap;max-width:70ch}",
+  "ul.plain>li,ul.decisions>li{max-width:70ch}",
   ".table-wrap{max-width:100%;overflow-x:auto}",
   "table{border-collapse:collapse;width:100%;font-size:13px}",
   "th,td{border:1px solid var(--line);padding:4px 8px;text-align:left;vertical-align:top}",
@@ -156,16 +177,27 @@ export const PAGE_CSS = [
   ".committed{margin:0 0 10px;padding:6px 12px;border-left:3px solid var(--done);background:var(--card);font-size:14px}",
   "input,button{font:inherit;font-size:16px;max-width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg)}",
   "button{background:var(--link);border-color:var(--link);color:#fff;cursor:pointer}",
+  // The tree and the panel divide the width 3:2 past their stated
+  // minimum (P5-N030, criterion 2): `min(…,100%)` keeps that minimum
+  // from forcing sideways scroll once the window is narrower than it
+  // (criterion 4), where `flex-wrap` already stacks the two instead.
   ".split{display:flex;flex-wrap:wrap;align-items:flex-start;gap:12px}",
-  ".split>section{flex:3 1 420px;min-width:0}",
-  "aside[data-node-panel]{flex:2 1 320px;min-width:0;background:var(--card);border:1px solid var(--line);border-radius:8px;position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto}",
+  ".split>section{flex:3 1 420px;min-width:min(420px,100%)}",
+  "aside[data-node-panel]{flex:2 1 320px;min-width:min(320px,100%);background:var(--card);border:1px solid var(--line);border-radius:8px;position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto}",
   "aside[data-node-panel][hidden]{display:none}",
   ".panel{padding:12px 14px}",
   ".panel-head h1{font-size:18px;margin:0 0 4px}",
   "li[data-node].selected>summary,li[data-node].selected>.leaf{box-shadow:inset 3px 0 0 var(--link)}",
+  // The selected node's dependencies (P5-N023, X6): what it requires
+  // and what requires it, each direct or transitive, the transitive
+  // ones in a lighter tint of the same colour.
+  "li[data-node].dep-requires>summary,li[data-node].dep-requires>.leaf{box-shadow:inset 3px 0 0 var(--dep-requires);background:color-mix(in srgb,var(--dep-requires) 12%,var(--card))}",
+  "li[data-node].dep-requires-indirect>summary,li[data-node].dep-requires-indirect>.leaf{box-shadow:inset 3px 0 0 color-mix(in srgb,var(--dep-requires) 45%,var(--card));background:color-mix(in srgb,var(--dep-requires) 5%,var(--card))}",
+  "li[data-node].dep-required-by>summary,li[data-node].dep-required-by>.leaf{box-shadow:inset 3px 0 0 var(--dep-required-by);background:color-mix(in srgb,var(--dep-required-by) 12%,var(--card))}",
+  "li[data-node].dep-required-by-indirect>summary,li[data-node].dep-required-by-indirect>.leaf{box-shadow:inset 3px 0 0 color-mix(in srgb,var(--dep-required-by) 45%,var(--card));background:color-mix(in srgb,var(--dep-required-by) 5%,var(--card))}",
   "button.linklike{background:none;border:none;color:var(--link);padding:0;font:inherit;font-size:inherit;cursor:pointer;text-decoration:none}",
   "button.linklike:hover{text-decoration:underline}",
-  "@media (prefers-color-scheme:dark){:root{--fg:#e6edf3;--muted:#9198a1;--bg:#0d1117;--card:#151b23;--line:#3d444d;--soft:#212830;--link:#4493f8;--done:#3fb950;--owner:#f0883e;--progress:#4493f8;--pending:#ab7df8;--ready:#9198a1;--err:#ff7b72}}",
+  "@media (prefers-color-scheme:dark){:root{--fg:#e6edf3;--muted:#9198a1;--bg:#0d1117;--card:#151b23;--line:#3d444d;--soft:#212830;--link:#4493f8;--done:#3fb950;--owner:#f0883e;--progress:#4493f8;--pending:#ab7df8;--ready:#9198a1;--err:#ff7b72;--dep-requires:#22d3ee;--dep-required-by:#f472b6}}",
 ].join("\n");
 
 const CSS_HASH = createHash("sha256").update(PAGE_CSS).digest("base64");
