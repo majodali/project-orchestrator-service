@@ -23,7 +23,9 @@ describe("GithubAppPullRequestDetails", () => {
           title: "P2-N087: carry pull request detail",
           body: "What it does.",
           state: "open",
+          merged: false,
           mergeable: true,
+          mergeable_state: "clean",
           head: { sha: "a".repeat(40) },
         });
       }
@@ -55,7 +57,9 @@ describe("GithubAppPullRequestDetails", () => {
         description: "What it does.",
         headSha: "a".repeat(40),
         open: true,
+        merged: false,
         mergeable: true,
+        mergeableState: "clean",
         checks: [
           { name: "build", conclusion: "success" },
           { name: "lint", conclusion: "failure" },
@@ -213,7 +217,9 @@ describe("GithubAppPullRequestDetails", () => {
     expect(answer.readable[0]).toMatchObject({
       description: "",
       open: false,
+      merged: false,
       mergeable: null,
+      mergeableState: "unknown",
     });
   });
 });

@@ -111,3 +111,21 @@ export function failedWatchesSection(
     "</section>",
   ].join("\n");
 }
+
+/** One of a node's pull requests, as the panel shows it and the
+ * `accept-review` action warns from it (P5-N036): built in
+ * ./routes.ts from the App's own read (../planRegister/pullRequestDetails.ts),
+ * kept to just what rendering needs so neither the panel nor the
+ * actions module needs to import that reader's shape. */
+export interface PullRequestPanelInfo {
+  ref: string;
+  /** Non-null when this pull request's state could not be read: why,
+   * and nothing else here is meaningful. */
+  reason: string | null;
+  open: boolean;
+  merged: boolean;
+  /** Non-null when it cannot be merged now, in words; null when it
+   * can, or when `merged` is already true. */
+  blockedWhy: string | null;
+  checks: { name: string; conclusion: string | null }[];
+}

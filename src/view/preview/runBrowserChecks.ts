@@ -10,8 +10,9 @@
  * whose name ends in `Check.ts` (today `attentionPatchCheck.ts`
  * (node P5-N037), `changedSinceCheck.ts`,
  * `dependencyHighlightCheck.ts`, `nextAttentionCheck.ts`,
- * `ownerActionsCheck.ts`, `selfUpdateCheck.ts` and
- * `treeSkeletonCheck.ts`, node P5-N020). A new
+ * `ownerActionsCheck.ts`, `pullRequestCheckStateCheck.ts` (node
+ * P5-N036), `selfUpdateCheck.ts` and `treeSkeletonCheck.ts`, node
+ * P5-N020). A new
  * check named this way is picked up with no change here and no
  * change to `.github/workflows/checks.yml`, which runs this one
  * script (docs/runbook.md, "Pull-request checks"). This file is not
