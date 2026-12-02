@@ -109,8 +109,10 @@ import type { CommitChecks } from "../planRegister/commitChecks.js";
 import {
   NotMergeableError,
   PullRequestError,
+  appendMergeRefusalLine,
   ensureMerged,
   mergeableStateReason,
+  mergeRefusalRawText,
   type PullRequests,
 } from "../planRegister/pullRequests.js";
 import type {
@@ -1110,7 +1112,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       return simplePage(
         c,
         "A pull request cannot be merged",
-        `${err.message}. A node is done only when its pull requests are merged. Nothing was committed.`,
+        `${err.message}. ${mergeRefusalRawText(err)} A node is done only when its pull requests are merged. Nothing was committed.`,
         409,
         back,
       );
@@ -1327,6 +1329,14 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       } catch (err) {
         if (err instanceof WriteRefusedError && merged.length > 0) {
           throw new WriteRefusedError(err.findings, merged);
+        }
+        if (err instanceof NotMergeableError) {
+          await appendMergeRefusalLine(
+            store(),
+            err,
+            { node: id, task: null, session: VIEW_SESSION },
+            now(),
+          );
         }
         throw err;
       }

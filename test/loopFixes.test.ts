@@ -459,10 +459,33 @@ describe("done needs the pull request merged", () => {
       `${PR} cannot be merged: its checks are failing or still running`,
     );
     expect(refused.content[0]!.text).toContain("Nothing was committed");
-    expect(repo.commits).toHaveLength(before);
+    expect(refused.content[0]!.text).toContain(
+      "GitHub's own answer: mergeable true, mergeable_state unstable.",
+    );
+    // Nothing in the state changed, but the refusal itself is on
+    // record: one journal commit, naming GitHub's raw answer
+    // (P2-N163, criterion 1).
+    expect(repo.commits).toHaveLength(before + 1);
     expect(stateAtHead(repo).tasks.find((t) => t.id === "T002")!.status).toBe(
       "open",
     );
+    const refusalLines = repo.files
+      .get(repo.heads.get("main")!)!
+      .get(journalPathFor(NOW))!
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, unknown>)
+      .filter((l) => l.event === "merge-refused");
+    expect(refusalLines).toHaveLength(1);
+    expect(refusalLines[0]).toMatchObject({
+      node: "P1-N002",
+      task: "T002",
+      ref: PR,
+      mergeable: true,
+      mergeableState: "unstable",
+      mergeCall: null,
+      reason: "its checks are failing or still running",
+    });
     // A failed verification merges nothing.
     const failed = await call(app, "task_close", {
       taskId: "T002",
@@ -597,6 +620,96 @@ describe("done needs the pull request merged", () => {
       mergeCommits: [],
       leftOut: [],
     });
+  });
+});
+
+describe("GitHub's own answer in a refused merge (P2-N163)", () => {
+  it("carries the raw mergeable and mergeable_state of a blocked pull request", async () => {
+    const prs = new FakePullRequests();
+    prs.set(PR, { mergeable: false, mergeableState: "blocked" });
+    const err = await ensureMerged(() => prs, [PR]).catch((e) => e);
+    expect(err).toBeInstanceOf(NotMergeableError);
+    expect((err as NotMergeableError).why).toBe(
+      "branch protection is not satisfied: a required check or review is missing",
+    );
+    expect((err as NotMergeableError).detail).toEqual({
+      mergeable: false,
+      mergeableState: "blocked",
+      mergeCall: undefined,
+    });
+  });
+
+  it("gives up after a bounded number of reads while mergeable_state stays unknown, reporting it as not yet computed, not as blocked", async () => {
+    const prs = new FakePullRequests();
+    prs.set(PR, { mergeable: null, mergeableState: "unknown" });
+    const waits: number[] = [];
+    const err = await ensureMerged(
+      () => prs,
+      [PR],
+      async (ms) => {
+        waits.push(ms);
+      },
+    ).catch((e) => e);
+    expect(err).toBeInstanceOf(NotMergeableError);
+    expect(waits).toEqual([1000, 1000, 1000]);
+    expect((err as NotMergeableError).why).toBe(
+      "GitHub has not computed mergeability yet; call again in a moment",
+    );
+    expect((err as NotMergeableError).detail).toEqual({
+      mergeable: null,
+      mergeableState: "unknown",
+      mergeCall: undefined,
+    });
+  });
+
+  it("wraps a failed merge call with the last mergeable_state it read and the call's own status and body", async () => {
+    const prs = new FakePullRequests();
+    prs.set(PR, { mergeable: true, mergeableState: "clean" });
+    prs.failMerge(PR, 409, "Head branch was modified.");
+    const err = await ensureMerged(() => prs, [PR]).catch((e) => e);
+    expect(err).toBeInstanceOf(NotMergeableError);
+    expect((err as NotMergeableError).why).toBe(
+      "GitHub refused the merge (HTTP 409): Head branch was modified.",
+    );
+    expect((err as NotMergeableError).detail).toEqual({
+      mergeable: true,
+      mergeableState: "clean",
+      mergeCall: { status: 409, body: "Head branch was modified." },
+    });
+    expect(prs.merges).toEqual([]);
+  });
+
+  it("gives the same answer to the MCP tool and to the view's accept-review action", async () => {
+    const prs = new FakePullRequests();
+    const repo = repoWith(plan());
+    const app = appOver(repo, prs);
+    await call(app, "task_open", { nodeId: "P1-N002", step: "execute" });
+    await call(app, "task_close", {
+      taskId: "T001",
+      status: "closed",
+      summary: "Built.",
+      pr: PR,
+    });
+    prs.set(PR, { mergeable: false, mergeableState: "dirty" });
+    const toolAnswer = await call(app, "node_update", {
+      nodeId: "P1-N002",
+      reason: "accepted",
+      stage: "done",
+    });
+    const viewAnswer = await app.request("/view/node/P1-N002/action", {
+      method: "POST",
+      headers: {
+        Cookie: validCookie(),
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: "action=accept-review",
+    });
+    const rawAnswer =
+      "GitHub's own answer: mergeable false, mergeable_state dirty.";
+    expect(toolAnswer.content[0]!.text).toContain(rawAnswer);
+    expect(attributeText(await viewAnswer.text(), "data-error")).toContain(
+      rawAnswer,
+    );
   });
 });
 
@@ -971,6 +1084,7 @@ describe("GithubAppPullRequests", () => {
           state: "open",
           merged: false,
           draft: false,
+          mergeable: true,
           mergeable_state: "clean",
           head: { sha: "abc" },
         });
@@ -991,6 +1105,7 @@ describe("GithubAppPullRequests", () => {
       open: true,
       merged: false,
       draft: false,
+      mergeable: true,
       mergeableState: "clean",
       headSha: "abc",
     });
