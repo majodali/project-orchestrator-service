@@ -81,7 +81,9 @@ import {
   NotMergeableError,
   parsePullRequestRef,
   PullRequestError,
+  appendMergeRefusalLine,
   ensureMerged,
+  mergeRefusalRawText,
   type PullRequests,
 } from "./planRegister/pullRequests.js";
 import type {
@@ -214,7 +216,7 @@ export function describeError(err: unknown): string {
   }
   if (err instanceof GithubAppNotConfiguredError) return err.message;
   if (err instanceof NotMergeableError) {
-    return `${err.message}. Nothing was committed; a node is done only when its pull requests are merged.`;
+    return `${err.message}. ${mergeRefusalRawText(err)} Nothing was committed; a node is done only when its pull requests are merged.`;
   }
   if (
     err instanceof PullRequestError ||
@@ -844,6 +846,18 @@ export function registerStateTools(
         } catch (err) {
           if (err instanceof WriteRefusedError && merged.length > 0) {
             throw new WriteRefusedError(err.findings, merged);
+          }
+          if (err instanceof NotMergeableError) {
+            await appendMergeRefusalLine(
+              store(),
+              err,
+              {
+                node: input.nodeId,
+                task: input.task ?? null,
+                session: input.session ?? null,
+              },
+              now(),
+            );
           }
           throw err;
         }
@@ -1589,6 +1603,10 @@ export function registerStateTools(
           const toMerge = mergesAtClose(state, task, pr ?? task.pr);
           const verified =
             task.step === "verify" ? (headNode.parent ?? null) : null;
+          // Set before `ensureMerged` is awaited, not after: a refusal
+          // it throws still names the node a refused merge was for
+          // (P2-N163).
+          mergedNodeId = verified ?? headNode.id;
           if (verified !== null) {
             await requirePendingDocs(store(), pullRequests, state, verified);
           }
@@ -1604,7 +1622,6 @@ export function registerStateTools(
           merged = ensured.merged;
           mergeCommits = ensured.mergeCommits;
           leftOut = ensured.leftOut;
-          mergedNodeId = verified ?? headNode.id;
           // An execute step's pull request waits for its verification.
           // Its head at this close is recorded as the task's commit:
           // the merge later refuses a pull request that has moved on,
@@ -1645,6 +1662,18 @@ export function registerStateTools(
         } catch (err) {
           if (err instanceof WriteRefusedError && merged.length > 0) {
             throw new WriteRefusedError(err.findings, merged);
+          }
+          if (err instanceof NotMergeableError) {
+            await appendMergeRefusalLine(
+              store(),
+              err,
+              {
+                node: mergedNodeId ?? openTask?.node ?? null,
+                task: input.taskId,
+                session: input.session ?? null,
+              },
+              now(),
+            );
           }
           throw err;
         }

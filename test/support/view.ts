@@ -19,9 +19,10 @@ import type {
   ResolvedCommit,
 } from "../../src/planRegister/registerFetcher.js";
 import { GithubFetchError } from "../../src/planRegister/registerFetcher.js";
-import type {
-  PullRequestState,
-  PullRequests,
+import {
+  MergeCallRefused,
+  type PullRequestState,
+  type PullRequests,
 } from "../../src/planRegister/pullRequests.js";
 import type {
   PullRequestDetail,
@@ -161,12 +162,23 @@ export class FakePullRequests implements PullRequests {
     this.states.set(ref, state);
   }
 
+  /** A ref named here fails its next `merge` call with this status and
+   * body, as `MergeCallRefused` (P2-N163): the pull request looked
+   * mergeable at the last `get`, and GitHub's own merge call refused
+   * it anyway. */
+  readonly mergeFailures = new Map<string, { status: number; body: string }>();
+
+  failMerge(ref: string, status: number, body: string): void {
+    this.mergeFailures.set(ref, { status, body });
+  }
+
   async get(ref: string): Promise<PullRequestState> {
     return {
       ref,
       open: true,
       merged: false,
       draft: false,
+      mergeable: true,
       mergeableState: "clean",
       headSha: "e".repeat(40),
       ...this.states.get(ref),
@@ -174,6 +186,10 @@ export class FakePullRequests implements PullRequests {
   }
 
   async merge(ref: string): Promise<{ sha: string }> {
+    const failure = this.mergeFailures.get(ref);
+    if (failure !== undefined) {
+      throw new MergeCallRefused(failure.status, failure.body);
+    }
     this.merges.push(ref);
     this.states.set(ref, {
       ...this.states.get(ref),

@@ -10,7 +10,15 @@
  *
  * The App needs `Pull requests: Read and write` and to be installed
  * on each repository whose pull requests it merges.
+ *
+ * P2-N163: a refusal carries GitHub's own raw `mergeable` and
+ * `mergeable_state`, and, where the merge endpoint itself was called,
+ * its status and a bounded part of its body — never a token — beside
+ * `NotMergeableError`'s own sentence, so the cause is read, not
+ * guessed (docs/plans/p2-n163, the P2-N141 incident).
  */
+
+import type { StateStore } from "../model/store.js";
 
 const GITHUB_API_BASE = "https://api.github.com";
 const USER_AGENT = "project-orchestrator-service";
@@ -22,6 +30,8 @@ export interface PullRequestState {
   open: boolean;
   merged: boolean;
   draft: boolean;
+  /** GitHub's raw `mergeable`: null while GitHub has not computed it. */
+  mergeable: boolean | null;
   /** GitHub's `mergeable_state`: clean, unstable, blocked, dirty,
    * behind, draft, has_hooks or unknown. */
   mergeableState: string;
@@ -30,7 +40,9 @@ export interface PullRequestState {
 
 export interface PullRequests {
   get(ref: string): Promise<PullRequestState>;
-  /** Merges with a merge commit, only if the head is still `headSha`. */
+  /** Merges with a merge commit, only if the head is still `headSha`.
+   * Throws `MergeCallRefused` when GitHub's merge endpoint itself
+   * refuses the merge (HTTP 405 or 409). */
   merge(ref: string, headSha: string): Promise<{ sha: string }>;
   /** Opens a pull request from `branch` into the repository's default
    * branch; answers its `owner/repo#number`. */
@@ -53,14 +65,49 @@ export class PullRequestError extends Error {
   }
 }
 
+/** GitHub's own raw answer behind a `NotMergeableError`, read at the
+ * moment of refusal (P2-N163, criterion 1): never guessed, never a
+ * token. `mergeCall` is set only when the merge endpoint itself was
+ * called and refused it (HTTP 405 or 409); a pull request refused
+ * before that call (draft, dirty, blocked, …) carries `mergeCall:
+ * undefined`. */
+export interface MergeRefusalDetail {
+  mergeable: boolean | null;
+  mergeableState: string;
+  mergeCall?: { status: number; body: string };
+}
+
 /** A pull request that cannot be merged now, and why. Nothing is
  * committed when this is thrown. */
 export class NotMergeableError extends Error {
   readonly ref: string;
-  constructor(ref: string, why: string) {
+  /** The one-sentence cause, without the `${ref} cannot be merged: `
+   * prefix `message` carries it with. */
+  readonly why: string;
+  readonly detail: MergeRefusalDetail;
+  constructor(ref: string, why: string, detail: MergeRefusalDetail) {
     super(`${ref} cannot be merged: ${why}`);
     this.name = "NotMergeableError";
     this.ref = ref;
+    this.why = why;
+    this.detail = detail;
+  }
+}
+
+/** Thrown by `PullRequests.merge` when GitHub's merge endpoint itself
+ * refuses the merge (HTTP 405: not mergeable; 409: the head moved
+ * since it was read) — the pull request looked mergeable at the last
+ * `get`, and GitHub's own merge call said otherwise. `ensureMerged`
+ * is the only caller, and wraps this into a `NotMergeableError`
+ * carrying both the last read and this call's own status and body. */
+export class MergeCallRefused extends Error {
+  readonly status: number;
+  readonly body: string;
+  constructor(status: number, body: string) {
+    super(`GitHub refused the merge (HTTP ${status})`);
+    this.name = "MergeCallRefused";
+    this.status = status;
+    this.body = body;
   }
 }
 
@@ -79,14 +126,19 @@ const WHY_NOT: Readonly<Record<string, string>> = {
   behind:
     "its branch is behind its base and the repository requires it up to date",
   draft: "it is a draft",
-  unknown:
-    "GitHub has not computed whether it can merge; call again in a moment",
+  unknown: "GitHub has not computed mergeability yet; call again in a moment",
 };
 
 /** Whether `mergeable_state` means GitHub will accept a merge now,
  * and the reason in words when it will not — the same vocabulary
  * `ensureMerged` enforces below, reused wherever a pull request's
- * mergeability is shown without merging it (the node panel, P5-N036). */
+ * mergeability is shown without merging it (the node panel, P5-N036).
+ *
+ * The sentence is kept only to what `mergeableState` itself says
+ * (P2-N163, criterion 2): `unknown` (GitHub's own value for "not
+ * computed yet", paired with `mergeable: null`) is reported as not
+ * yet computed, never as blocked or any other named cause, and an
+ * unrecognized state names itself literally rather than guessing. */
 export function mergeableStateReason(mergeableState: string): string | null {
   if (mergeableState === "clean" || mergeableState === "has_hooks") {
     return null;
@@ -115,10 +167,25 @@ export interface EnsureMergedResult {
   leftOut: Array<{ ref: string; replacedBy: string }>;
 }
 
+/** The retry bound `ensureMerged` names in its own doc comment below
+ * (P2-N163, criterion 3): how many times a still-`unknown`
+ * mergeability is read again. */
+export const UNKNOWN_RETRIES = 3;
+/** The wait between each of `UNKNOWN_RETRIES` reads, in milliseconds. */
+export const UNKNOWN_RETRY_WAIT_MS = 1000;
+
+function detailOf(pr: PullRequestState): MergeRefusalDetail {
+  return { mergeable: pr.mergeable, mergeableState: pr.mergeableState };
+}
+
 /**
  * Merges each pull request that is not merged yet. Throws
  * `NotMergeableError` at the first that cannot be merged; those before
- * it stay merged, and calling again continues from there.
+ * it stay merged, and calling again continues from there. Every
+ * `NotMergeableError` this throws carries GitHub's raw `mergeable` and
+ * `mergeable_state` from the read that led to it (P2-N163, criterion
+ * 1), and, when the merge endpoint itself was called and refused,
+ * that call's status and bounded body too.
  *
  * `expected` names, for a pull request, the head it had when the last
  * task that worked on it closed. A pull request whose head has moved
@@ -130,6 +197,13 @@ export interface EnsureMergedResult {
  * execute task on the same node opened in its place (P2-N146). A
  * closed, unmerged pull request named there is left out of the merge
  * rather than refused; one not named there is refused as before.
+ *
+ * A `mergeableState` of `unknown` (`mergeable: null`) is read again up
+ * to `UNKNOWN_RETRIES` times, `UNKNOWN_RETRY_WAIT_MS` apart — at most
+ * `UNKNOWN_RETRIES * UNKNOWN_RETRY_WAIT_MS` added, well inside the
+ * gateway's own time limit (template.yaml's 29s Lambda timeout and the
+ * enlistment file's 30s per-server timeout) even beside this call's
+ * other GitHub round trips (P2-N163, criterion 3).
  */
 export async function ensureMerged(
   client: () => PullRequests,
@@ -159,26 +233,54 @@ export async function ensureMerged(
         result.leftOut.push({ ref, replacedBy });
         continue;
       }
-      throw new NotMergeableError(ref, "it was closed without merging");
+      throw new NotMergeableError(
+        ref,
+        "it was closed without merging",
+        detailOf(pr),
+      );
     }
-    if (pr.draft) throw new NotMergeableError(ref, WHY_NOT.draft!);
+    if (pr.draft) {
+      throw new NotMergeableError(ref, WHY_NOT.draft!, detailOf(pr));
+    }
     const want = expected.get(ref);
     if (want !== undefined && want.sha !== pr.headSha) {
       throw new NotMergeableError(
         ref,
         `it has commits made after ${want.task} closed (its head is ${pr.headSha.slice(0, 7)}; it was ${want.sha.slice(0, 7)} at that close), and work on a node needs an open task. A reviewer closes the verification as blocked, naming this, and the node offers the rework; the rework's close covers the commits`,
+        detailOf(pr),
       );
     }
-    // GitHub computes mergeability lazily: ask again, briefly.
-    for (let i = 0; i < 3 && pr.mergeableState === "unknown"; i += 1) {
-      await wait(1000);
+    // GitHub computes mergeability lazily: ask again, briefly, bounded
+    // both in count and in time (the doc comment above).
+    for (
+      let i = 0;
+      i < UNKNOWN_RETRIES &&
+      (pr.mergeableState === "unknown" || pr.mergeable === null);
+      i += 1
+    ) {
+      await wait(UNKNOWN_RETRY_WAIT_MS);
       pr = await prs.get(ref);
     }
     const reason = mergeableStateReason(pr.mergeableState);
     if (reason !== null) {
-      throw new NotMergeableError(ref, reason);
+      throw new NotMergeableError(ref, reason, detailOf(pr));
     }
-    const merge = await prs.merge(ref, pr.headSha);
+    let merge: { sha: string };
+    try {
+      merge = await prs.merge(ref, pr.headSha);
+    } catch (err) {
+      if (err instanceof MergeCallRefused) {
+        throw new NotMergeableError(
+          ref,
+          `GitHub refused the merge (HTTP ${err.status}): ${err.body}`,
+          {
+            ...detailOf(pr),
+            mergeCall: { status: err.status, body: err.body },
+          },
+        );
+      }
+      throw err;
+    }
     result.merged.push(ref);
     result.mergeCommits.push({ ref, sha: merge.sha });
   }
@@ -249,6 +351,7 @@ export class GithubAppPullRequests implements PullRequests {
       state: string;
       merged: boolean;
       draft?: boolean;
+      mergeable?: boolean | null;
       mergeable_state?: string;
       head: { sha: string };
     };
@@ -257,6 +360,7 @@ export class GithubAppPullRequests implements PullRequests {
       open: body.state === "open",
       merged: body.merged === true,
       draft: body.draft === true,
+      mergeable: body.mergeable ?? null,
       mergeableState: body.mergeable_state ?? "unknown",
       headSha: body.head.sha,
     };
@@ -272,11 +376,10 @@ export class GithubAppPullRequests implements PullRequests {
       { sha: headSha, merge_method: "merge" },
     );
     // 405: not mergeable; 409: the head moved since it was read.
+    // `ensureMerged` is the only caller and wraps this with the
+    // mergeable/mergeable_state it last read (P2-N163, criterion 1).
     if (res.status === 405 || res.status === 409) {
-      throw new NotMergeableError(
-        ref,
-        `GitHub refused the merge (HTTP ${res.status}): ${await safeText(res)}`,
-      );
+      throw new MergeCallRefused(res.status, await safeText(res));
     }
     if (!res.ok) return this.fail(`could not merge ${ref}`, res);
     const body = (await res.json()) as { sha: string };
@@ -312,4 +415,63 @@ export class GithubAppPullRequests implements PullRequests {
     const body = (await res.json()) as { number: number };
     return `${request.repo}#${body.number}`;
   }
+}
+
+/** GitHub's raw answer behind a `NotMergeableError`, in one sentence
+ * (P2-N163, criterion 1): the same text for every caller that shows a
+ * refusal — the MCP tool answer and the view's accept-review action
+ * alike (criterion 4), since both read it off the one error. */
+export function mergeRefusalRawText(err: NotMergeableError): string {
+  const { mergeable, mergeableState, mergeCall } = err.detail;
+  const call =
+    mergeCall === undefined
+      ? ""
+      : ` The merge call itself answered HTTP ${mergeCall.status}: ${mergeCall.body}.`;
+  return `GitHub's own answer: mergeable ${String(mergeable)}, mergeable_state ${mergeableState}.${call}`;
+}
+
+/** A refused merge's journal line (P2-N163, criterion 1), parsed by
+ * nobody yet: a record for a person to read, carrying the same raw
+ * fields `NotMergeableError.detail` does. */
+export interface MergeRefusedLine {
+  readonly ts: string;
+  readonly event: "merge-refused";
+  readonly node: string | null;
+  readonly task: string | null;
+  readonly session: string | null;
+  readonly ref: string;
+  readonly mergeable: boolean | null;
+  readonly mergeableState: string;
+  readonly mergeCall: { readonly status: number; readonly body: string } | null;
+  readonly reason: string;
+}
+
+/** Appends one `merge-refused` journal line for a `NotMergeableError`
+ * `ensureMerged` threw (P2-N163, criterion 1): GitHub's own raw answer
+ * beside the service's one-sentence cause, so a refusal is read from
+ * the journal and not only from the moment's answer. A commit of its
+ * own, the way `appendMergeWatchLines` (src/fire/run.ts) opens a
+ * `merge-watch` line: nothing about the node or the task's write is
+ * retried because of it. */
+export async function appendMergeRefusalLine(
+  store: StateStore,
+  err: NotMergeableError,
+  context: { node: string | null; task: string | null; session: string | null },
+  now: Date,
+): Promise<void> {
+  const ts = now.toISOString().replace(/\.\d{3}Z$/, "Z");
+  await store.appendJournalLine(`${err.ref}: merge refused`, () =>
+    JSON.stringify({
+      ts,
+      event: "merge-refused",
+      node: context.node,
+      task: context.task,
+      session: context.session,
+      ref: err.ref,
+      mergeable: err.detail.mergeable,
+      mergeableState: err.detail.mergeableState,
+      mergeCall: err.detail.mergeCall ?? null,
+      reason: err.why,
+    } satisfies MergeRefusedLine),
+  );
 }
