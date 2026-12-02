@@ -11,6 +11,7 @@
 
 import { childrenOf, nodesById, openTaskByNode, pausedBy } from "./check.js";
 import { NotFoundError, type WriteEvent } from "./store.js";
+import { parsePullRequestRef } from "../planRegister/pullRequests.js";
 import {
   SUMMARY_MAX_WORDS,
   type CostSource,
@@ -1033,6 +1034,49 @@ export function pullRequestsOf(state: State, nodeId: string): string[] {
   for (const t of state.tasks) {
     if (t.node === nodeId && t.status === "closed" && t.pr !== null) {
       if (!out.includes(t.pr)) out.push(t.pr);
+    }
+  }
+  return out;
+}
+
+/**
+ * Among a node's pull requests, the one that replaces each pull
+ * request a later closed execute task on the same node named in its
+ * place, within the same repository (P2-N146): a node's merge leaves
+ * a replaced one out when it turns out closed and unmerged, rather
+ * than refusing it. Within one repository, execute tasks are read in
+ * the order they closed; each pull request but the last named there
+ * maps to the one that follows it. Two repositories on one node are
+ * judged separately, each by its own pull requests.
+ */
+export function supersededPullRequestsOf(
+  state: State,
+  nodeId: string,
+): Map<string, string> {
+  const refs: string[] = [];
+  for (const t of state.tasks) {
+    if (
+      t.node === nodeId &&
+      t.status === "closed" &&
+      t.step === "execute" &&
+      t.pr !== null &&
+      !refs.includes(t.pr)
+    ) {
+      refs.push(t.pr);
+    }
+  }
+  const byRepo = new Map<string, string[]>();
+  for (const ref of refs) {
+    const parsed = parsePullRequestRef(ref);
+    const repo = parsed ? `${parsed.owner}/${parsed.repo}` : ref;
+    const list = byRepo.get(repo);
+    if (list) list.push(ref);
+    else byRepo.set(repo, [ref]);
+  }
+  const out = new Map<string, string>();
+  for (const list of byRepo.values()) {
+    for (let i = 0; i < list.length - 1; i += 1) {
+      out.set(list[i]!, list[i + 1]!);
     }
   }
   return out;
