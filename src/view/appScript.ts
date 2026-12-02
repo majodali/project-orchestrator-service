@@ -11,9 +11,11 @@
  *   visible, and once more when the tab becomes visible again.
  * - When the answered SHA differs from the page's own `data-sha`, it
  *   fetches the skeleton (`data-tree-base`, node P5-N020, X3) rather
- *   than the whole page and patches each existing row's badge, title
- *   and stage from it in place. When a node was added or removed
- *   since the rows were rendered — the one case a patch cannot do —
+ *   than the whole page and patches each existing row's badge, title,
+ *   stage, attention mark and below-counts flags, and D222's own
+ *   quasi-status flag, from it in place (node P5-N037). When a node
+ *   was added or removed since the rows were rendered — the one case
+ *   a patch cannot do —
  *   it falls back to re-fetching the current page (same path and
  *   query) and replacing `<body>`'s content with the fetched page's,
  *   keeping the scroll position and which `<details>` the owner had
@@ -57,13 +59,15 @@
  *
  * `[data-next-attention]` (node P5-N019, X2): a click moves to the
  * next node that needs the owner, in tree order (the server marks
- * each with `data-attention` on its `li[data-node]`, ../treePage.ts).
+ * each with `data-attention` on its `li[data-node]`, ../treePage.ts;
+ * a background patch keeps it current with no reload, node P5-N037).
  * It opens every `<details>` ancestor of that node so its row is
  * visible, scrolls it into view, and selects it the same way a title
  * click does. From the node currently selected it moves to the next
  * one after it in document order, wrapping to the first; with no
  * selection, or none found, it starts from the first. A second click
- * past the last one wraps around, so the control cycles.
+ * past the last one wraps around, so the control cycles. Its own
+ * label and `disabled` state are kept current the same way.
  *
  * Nodes changed since the owner last looked (node P5-N019, X2; the
  * specification's "Nodes worked on unattended, and rework", D224): on
@@ -605,11 +609,158 @@ export const VIEW_APP_SCRIPT = `(function () {
     parked: "parked",
   };
 
+  /** The flags over what is below a row, in the order treePage.ts's
+   * \`flags()\` renders them: waiting on the owner, in flight, ready,
+   * recently finished — each the subtree's count minus this node's
+   * own (treePage.ts, \`flags\`, \`Below\`). */
+  var BELOW_FLAGS = [
+    {
+      attr: "data-below-owner",
+      cls: "f-owner",
+      count: function (below, own) {
+        return below.owner - own.owner + (below.decisions - own.decisions);
+      },
+      label: function (count) {
+        return count + " waiting on you below";
+      },
+    },
+    {
+      attr: "data-below-flight",
+      cls: "f-flight",
+      count: function (below, own) {
+        return below.inFlight - own.inFlight;
+      },
+      label: function (count) {
+        return count + " in flight below";
+      },
+    },
+    {
+      attr: "data-below-ready",
+      cls: "f-ready",
+      count: function (below, own) {
+        return below.actionable - own.actionable;
+      },
+      label: function (count) {
+        return count + " ready below";
+      },
+    },
+    {
+      attr: "data-below-quasi",
+      cls: "f-quasi",
+      count: function (below, own) {
+        return below.quasi - own.quasi;
+      },
+      label: function (count) {
+        return count + " recently finished below";
+      },
+    },
+  ];
+
+  /** The element the "needs the owner" highlight is painted on: the
+   * leaf's own \`div\`, or the row's own \`<summary>\` — always the
+   * \`<li>\`'s first element, before any nested row (treePage.ts,
+   * \`visit\`). Every other patch below scopes its lookups to this
+   * element too, not the \`<li>\` itself: a row with children nests its
+   * own content and its descendants' rows as siblings inside the same
+   * \`<details>\`, so \`row.querySelector\` would reach past this row's
+   * own (possibly absent) flag into a descendant's already-rendered
+   * one. */
+  function ownRowBody(row) {
+    var first = row.firstElementChild;
+    if (!first) return null;
+    return first.tagName === "DETAILS" ? first.firstElementChild : first;
+  }
+
+  /** Creates, updates or removes each below-count flag on a row, kept
+   * in the order they are rendered server-side, anchored right after
+   * \`.stage\` (treePage.ts, \`flags\`). */
+  function patchBelowFlags(row, n) {
+    var body = ownRowBody(row);
+    if (!body) return;
+    var anchor = body.querySelector(".stage");
+    for (var i = 0; i < BELOW_FLAGS.length; i++) {
+      var spec = BELOW_FLAGS[i];
+      var count = spec.count(n.below, n.own);
+      var existing = body.querySelector("[" + spec.attr + "]");
+      if (count > 0) {
+        if (!existing) {
+          existing = document.createElement("span");
+          existing.className = "flag " + spec.cls;
+          if (anchor) anchor.insertAdjacentElement("afterend", existing);
+          else body.appendChild(existing);
+        }
+        existing.setAttribute(spec.attr, String(count));
+        existing.textContent = spec.label(count);
+        anchor = existing;
+      } else if (existing) {
+        existing.parentNode.removeChild(existing);
+      }
+    }
+  }
+
+  /** Creates, updates or removes this row's own "recently finished"
+   * flag (D222), right after its badge (treePage.ts, \`treeRow\`). */
+  function patchOwnQuasi(row, n) {
+    var body = ownRowBody(row);
+    if (!body) return;
+    var existing = body.querySelector("[data-quasi]");
+    if (n.own.quasi > 0) {
+      var strong = n.quasiKind === "questioned";
+      if (!existing) {
+        existing = document.createElement("span");
+        var badge = body.querySelector("[data-class]");
+        if (badge) badge.insertAdjacentElement("afterend", existing);
+        else body.appendChild(existing);
+      }
+      existing.className = "flag f-quasi" + (strong ? " f-quasi-strong" : "");
+      existing.setAttribute("data-quasi", "");
+      if (strong) existing.setAttribute("data-quasi-strong", "");
+      else existing.removeAttribute("data-quasi-strong");
+      existing.textContent = strong ? "needs a look" : "recently finished";
+    } else if (existing) {
+      existing.parentNode.removeChild(existing);
+    }
+  }
+
+  /** Marks or clears \`data-attention\` and its highlight (treePage.ts,
+   * \`needsAttention\`): the one thing \`attentionNodes\` reads to find
+   * the next node that needs the owner. */
+  function patchAttention(row, n) {
+    var needs = n.own.owner > 0 || n.own.decisions > 0;
+    if (needs) row.setAttribute("data-attention", "");
+    else row.removeAttribute("data-attention");
+    var body = ownRowBody(row);
+    if (body) body.classList.toggle("attention", needs);
+  }
+
+  /** Updates "Next node that needs you (N)" to the skeleton's own
+   * total (treePage.ts, \`nextAttentionControl\`): the button's label
+   * and \`disabled\` state. \`goToNextAttention\` itself reads
+   * \`data-attention\` on each row, patched by \`patchAttention\` above,
+   * so it finds a newly-attention node with no reload either way. */
+  function patchAttentionControl(nodes) {
+    var button = document.querySelector("[data-next-attention]");
+    if (!button) return;
+    var total = 0;
+    for (var i = 0; i < nodes.length; i++) {
+      var own = nodes[i].own;
+      if (own.owner > 0 || own.decisions > 0) total++;
+    }
+    button.textContent =
+      total > 0
+        ? "Next node that needs you (" + total + ")"
+        : "Nothing needs you";
+    button.disabled = total === 0;
+  }
+
   /** Patches one row's always-present fields (badge, title, stage)
-   * from its skeleton entry. What the skeleton leaves out — the
-   * outcome, the hold's reason, open decisions, the below-counts
-   * flags — is "the tree without its prose" (the specification's
-   * "Terms introduced") and is left as it was until a real reload. */
+   * from its skeleton entry, together with the marks the owner's
+   * attention and D222's quasi-status depend on: whether it needs the
+   * owner, its below-counts flags, and its own recently-finished flag
+   * (node P5-N037). What is left — the outcome, the hold's reason,
+   * open decisions — is "the tree without its prose" (the
+   * specification's "Terms introduced") and stays as it was until a
+   * real reload. */
   function patchRow(row, n) {
     var title = row.querySelector(".row-title");
     if (title) title.textContent = n.title;
@@ -624,6 +775,9 @@ export const VIEW_APP_SCRIPT = `(function () {
     if (stage) {
       stage.textContent = n.stage === "done" ? "done" : "[" + n.stage + "]";
     }
+    patchOwnQuasi(row, n);
+    patchBelowFlags(row, n);
+    patchAttention(row, n);
   }
 
   /** Fetches the skeleton and patches the rendered rows against it in
@@ -660,6 +814,7 @@ export const VIEW_APP_SCRIPT = `(function () {
     for (var k = 0; k < data.nodes.length; k++) {
       patchRow(rows[data.nodes[k].id], data.nodes[k]);
     }
+    patchAttentionControl(data.nodes);
     var shaEl = document.querySelector("[data-sha]");
     if (shaEl && data.sha) shaEl.textContent = data.sha;
     var fetchedEl = document.querySelector("[data-fetched]");
