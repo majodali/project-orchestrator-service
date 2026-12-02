@@ -98,6 +98,16 @@ async function call(
   return body.result;
 }
 
+/** `expect(result.isError).toBeUndefined()`, with the tool's own error
+ * text as the assertion message when it is not — so a failure here
+ * names what the tool refused rather than just `true`. */
+function expectOk(result: {
+  isError?: boolean;
+  content: Array<{ text: string }>;
+}): void {
+  expect(result.isError, result.content[0]?.text).toBeUndefined();
+}
+
 function watchSetLine(over: Partial<Record<string, unknown>>): string {
   return JSON.stringify({
     ts: "2026-12-01T00:00:00Z",
@@ -131,7 +141,7 @@ describe("the watch check behind the ordinary state tools", () => {
       step: "execute",
       session: "session_implementer",
     });
-    expect(result.isError).toBeUndefined();
+    expectOk(result);
 
     const journal = await store.readJournalAt(await store.headSha());
     const parsed = parseWatchJournal(journal);
@@ -170,7 +180,7 @@ describe("the watch check behind the ordinary state tools", () => {
       step: "execute",
       session: "session_implementer",
     });
-    expect(withWatches.isError).toBeUndefined();
+    expectOk(withWatches);
 
     const bareRepo = repoWith(sampleState());
     const { app: appBare } = appOver(bareRepo, new FakeMailboxComments());
@@ -179,7 +189,7 @@ describe("the watch check behind the ordinary state tools", () => {
       step: "execute",
       session: "session_implementer",
     });
-    expect(withoutWatches.isError).toBeUndefined();
+    expectOk(withoutWatches);
 
     // The two answers differ only in the write's own fresh commit sha
     // (the journal each commits onto differs by the three watch-set
@@ -214,7 +224,7 @@ describe("the watch check behind the ordinary state tools", () => {
       default: "wait",
       ownerInstruction: "the owner dictated this change",
     });
-    expect(result.isError).toBeUndefined();
+    expectOk(result);
 
     const journal = await store.readJournalAt(await store.headSha());
     expect(parseWatchJournal(journal).watchFired).toEqual([
@@ -257,7 +267,7 @@ describe("the watch check behind the ordinary state tools", () => {
       reason: "accepted",
       ownerInstruction: "the owner dictated this change",
     });
-    expect(result.isError).toBeUndefined();
+    expectOk(result);
 
     const journal = await store.readJournalAt(await store.headSha());
     const parsed = parseWatchJournal(journal);
