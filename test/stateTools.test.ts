@@ -787,6 +787,53 @@ describe("tasks and decisions", () => {
       `already replaced by ${firstId}`,
     );
   });
+
+  it("refuses the second close when two decisions were opened to replace the same one before either closed", async () => {
+    const repo = repoWith(sampleState());
+    const app = appOver(repo);
+    const closed = await call(app, "decision_open", {
+      nodeId: null,
+      question: "Replaced by a race?",
+      default: "A",
+    });
+    const closedId = closed.structuredContent!.decisionId as string;
+    await call(app, "decision_close", { decisionId: closedId, chosen: "A" });
+
+    // Both opened while the old decision is not yet replaced: neither
+    // open is refused.
+    const first = await call(app, "decision_open", {
+      default: "B",
+      replaces: closedId,
+    });
+    const firstId = first.structuredContent!.decisionId as string;
+    const second = await call(app, "decision_open", {
+      default: "C",
+      replaces: closedId,
+    });
+    const secondId = second.structuredContent!.decisionId as string;
+    expect(second.isError).toBeUndefined();
+
+    await call(app, "decision_close", { decisionId: firstId, chosen: "B" });
+
+    const secondClose = await call(app, "decision_close", {
+      decisionId: secondId,
+      chosen: "C",
+    });
+    expect(secondClose.isError).toBe(true);
+    expect(secondClose.content[0]!.text).toContain(
+      `already replaced by ${firstId}`,
+    );
+
+    // Refused cleanly: the old decision still points at the first
+    // replacement only, and the second stays open, not wedged in an
+    // invalid state.
+    const old = stateAtHead(repo).decisions.find((x) => x.id === closedId)!;
+    expect(old.replacedBy).toBe(firstId);
+    const secondDecision = stateAtHead(repo).decisions.find(
+      (x) => x.id === secondId,
+    )!;
+    expect(secondDecision.chosen).toBeNull();
+  });
 });
 
 describe("the store", () => {

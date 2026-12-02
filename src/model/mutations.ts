@@ -225,7 +225,13 @@ export interface DecisionCloseResult {
  * carries `replaces` (set at `decision_open`, P2-N129), the decision
  * it names is marked `replacedBy` this one's identifier now, since
  * only a closed decision has an answer to supersede; neither
- * decision's own fields beyond that are touched. */
+ * decision's own fields beyond that are touched. Two decisions can be
+ * opened against the same old one before either closes (`decision_open`
+ * only refuses against the state at its own open); this close is then
+ * refused the same way `decision_open` refuses, naming the one that
+ * already governs, so the second close fails cleanly instead of
+ * leaving the old decision's `replacedBy` pointing at two decisions at
+ * once. */
 export function closeDecision(
   state: State,
   input: DecisionCloseInput,
@@ -235,16 +241,22 @@ export function closeDecision(
   if (!d) throw new NotFoundError(`no decision ${input.decisionId}`);
   if (d.chosen !== null)
     throw new NotFoundError(`decision ${input.decisionId} is already closed`);
+  let old: Decision | undefined;
+  if (d.replaces) {
+    old = state.decisions.find((x) => x.id === d.replaces);
+    if (old?.replacedBy && old.replacedBy !== d.id) {
+      throw new NotFoundError(
+        `refused: ${d.replaces} is already replaced by ${old.replacedBy}, which governs`,
+      );
+    }
+  }
   d.chosen = input.chosen;
   d.decided = today;
   if (input.rationale !== undefined) d.rationale = input.rationale;
   if (input.standing !== undefined) d.standing = input.standing;
   d.answeredBy = input.answeredBy;
   d.ownerWords = input.ownerInstruction ?? null;
-  if (d.replaces) {
-    const old = state.decisions.find((x) => x.id === d.replaces);
-    if (old) old.replacedBy = d.id;
-  }
+  if (old) old.replacedBy = d.id;
   return {
     decision: d,
     event: {

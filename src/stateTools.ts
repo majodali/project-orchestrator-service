@@ -1580,7 +1580,9 @@ export function registerStateTools(
         "its question unless `question` is given; refused if that decision is " +
         "still open or is already replaced, naming the one that governs. Neither " +
         "decision's other fields change now — the old one is marked `replacedBy` " +
-        "only when this one closes (P2-N129). " +
+        "only when this one closes (P2-N129). Nothing here computes what depended " +
+        "on the old decision's answer — which nodes, tasks or other decisions " +
+        "cited it; that is P3-N028's work, not this tool's. " +
         WARNINGS_NOTE +
         " On a project decision (`nodeId` null), every warning is counted: there " +
         "is no node to answer in full.",
