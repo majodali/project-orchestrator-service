@@ -557,6 +557,43 @@ describe("the node page", () => {
     expectLinksPinned(html, undefined);
   });
 
+  it("lists a node's own live watches, each with who set it, when, why, its expiry and its mailbox (P5-N043, criterion 11)", async () => {
+    const repo = sampleRepo();
+    repo.setFile(
+      SHA_A,
+      journalPathFor(NOW),
+      JSON.stringify({
+        ts: "2026-10-30T10:00:00Z",
+        event: "watch-set",
+        id: "WA-001",
+        node: "P1-N003",
+        condition: { type: "stage", stages: ["done"] },
+        session: "session_abcdefghij123456",
+        sessionBody: "abcdefghij123456",
+        mailbox: "majodali/project-orchestrator#149",
+        reason: "tell me when it ships",
+        expiresAt: "2026-10-31T10:00:00Z",
+        repeating: false,
+      }) + "\n",
+    );
+    const { html } = await get(appOver(repo), "/view/node/P1-N003");
+    expect(all(html, "data-watch")).toEqual([
+      expect.stringContaining("WA-001"),
+    ]);
+    const section = html.slice(html.indexOf("data-watches"));
+    expect(section).toContain("WA-001");
+    expect(section).toContain("reaches done");
+    expect(section).toContain("tell me when it ships");
+    expect(section).toContain("session_abcdefghij123456");
+    expect(section).toContain("2026-10-31T10:00:00Z");
+    expect(section).toContain("majodali/project-orchestrator#149");
+  });
+
+  it("shows no watches section for a node with none", async () => {
+    const { html } = await get(appOver(sampleRepo()), "/view/node/P1-N003");
+    expect(html).not.toContain("data-watches");
+  });
+
   it("names what a node waits on and what waits on it, and its tasks with pull request links", async () => {
     const { html } = await get(appOver(sampleRepo()), "/view/node/P1-N002");
     const field = (name: string): string => fieldText(html, name);

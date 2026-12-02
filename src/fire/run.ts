@@ -573,16 +573,34 @@ export async function appendMergeWatchLines(
   }
 }
 
+/** What a merge watch's close tells a caller that cares about "checks
+ * finish", never about `merge-watch-unread` (not finished). Threaded
+ * through `onResolved` below rather than handled inside `closeWatch`
+ * itself, so the merge watch stays ignorant of the watch tier
+ * (P5-N043, "one of the node's pull requests merges, or its checks
+ * finish"). */
+export type MergeWatchOutcome = "passed" | "failed" | "none";
+
+function outcomeOf(event: string): MergeWatchOutcome | null {
+  if (event === "merge-watch-passed") return "passed";
+  if (event === "merge-watch-failed") return "failed";
+  if (event === "merge-watch-none") return "none";
+  return null;
+}
+
 /**
  * Runs one merge watch check against the store's current head
  * (P2-N080, C1). `session` is the session whose write this check
  * follows, recorded on any decision it opens — never the session a
- * rerun would go on to create.
+ * rerun would go on to create. `onResolved`, when given, is called
+ * for every watch that closes passed, failed or none (P5-N043): the
+ * `pull-request` condition's "or its checks finish" half.
  */
 export async function runMergeWatchCheck(
   store: StateStore,
   runtime: FireRuntime,
   trigger: { session: string | null },
+  onResolved?: (node: string, outcome: MergeWatchOutcome) => Promise<void>,
 ): Promise<void> {
   const read = await store.read();
   if (read.state === null) return;
@@ -631,6 +649,10 @@ export async function runMergeWatchCheck(
       getCommitReader,
       trigger.session,
     );
+    const outcome = outcomeOf(decided.close.event);
+    if (outcome !== null && onResolved !== undefined) {
+      await onResolved(decided.watch.node, outcome);
+    }
   }
 
   // The read cap leaves `overflow` unread; one left past the verdict

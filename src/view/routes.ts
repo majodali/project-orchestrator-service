@@ -145,6 +145,11 @@ import {
   type FailedWatch,
 } from "./mergeWatchFailures.js";
 import {
+  liveWatchesForNode,
+  parseWatchJournal,
+  type LiveWatch,
+} from "../watch/ledger.js";
+import {
   VIEW_APP_SCRIPT_PATH,
   VIEW_SECURITY_HEADERS,
   escapeHtml,
@@ -566,13 +571,10 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
    * neither month's file exists yet (nothing has failed yet) or
    * either cannot be read, so the page still renders without the
    * line, as `checksOf` above does for the header (criterion 5). */
-  async function failedWatchesOf(
+  async function readJournalTextOf(
     source: CommitReader,
     page: PageFiles,
-    state: State | null,
-  ): Promise<FailedWatch[]> {
-    if (state === null) return [];
-    let journalText: string;
+  ): Promise<string | null> {
     try {
       const previous = await readOptionalAtPageSha(
         source,
@@ -586,11 +588,39 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         page,
         journalPathFor(now()),
       );
-      journalText = (previous ?? "") + (current ?? "");
+      return (previous ?? "") + (current ?? "");
     } catch {
-      return [];
+      return null;
     }
+  }
+
+  function failedWatchesFrom(
+    journalText: string | null,
+    state: State | null,
+  ): FailedWatch[] {
+    if (state === null || journalText === null) return [];
     return openFailedWatches(journalText, state.decisions);
+  }
+
+  async function failedWatchesOf(
+    source: CommitReader,
+    page: PageFiles,
+    state: State | null,
+  ): Promise<FailedWatch[]> {
+    return failedWatchesFrom(await readJournalTextOf(source, page), state);
+  }
+
+  /** A node's own live watches (P5-N043, criterion 11), from the same
+   * journal text `failedWatchesOf` already read for this page (one
+   * read, not two, since `readJournalTextOf`'s own cache does not
+   * cover a 404'd previous-month file): nothing when `journalText` is
+   * null (the journal could not be read) or empty. */
+  function liveWatchesOf(
+    journalText: string | null,
+    nodeId: string,
+  ): LiveWatch[] {
+    if (journalText === null) return [];
+    return liveWatchesForNode(parseWatchJournal(journalText), nodeId, now());
   }
 
   // Headers first, so every `/view` response carries them, refusals
@@ -844,10 +874,12 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
           : `No node ${id} in ${STATE_PATH} at ${read.page.sha}.`,
       );
     }
+    const journalText = await readJournalTextOf(read.source, read.page);
     const failedWatches = failedWatchesForNode(
-      await failedWatchesOf(read.source, read.page, state),
+      failedWatchesFrom(journalText, state),
       id,
     );
+    const liveWatches = liveWatchesOf(journalText, id);
     return htmlResponse(
       c,
       renderNodePage(
@@ -856,6 +888,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         read.commit,
         committedQuery(c),
         failedWatches,
+        liveWatches,
       ),
       200,
     );

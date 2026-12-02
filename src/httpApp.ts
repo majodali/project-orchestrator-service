@@ -55,6 +55,8 @@ export interface CreateAppOptions {
   state?: CreateMcpServerOptions["state"];
   /** Test-only: the wake tools' mailbox comment client (src/wake/tool.ts). */
   wake?: CreateMcpServerOptions["wake"];
+  /** Test-only: the watch tools' store and runtime (src/watch/tools.ts). */
+  watch?: CreateMcpServerOptions["watch"];
   /** Test-only: the web view's reader and clock (src/view/routes.ts). */
   view?: ViewOptions;
 }
@@ -154,6 +156,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     const server = createMcpServer({
       state: options.state,
       wake: options.wake,
+      watch: options.watch,
       lambdaQualifier: invokedQualifier(c),
       project: resolved,
     });

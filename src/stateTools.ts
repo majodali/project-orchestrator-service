@@ -108,6 +108,14 @@ import {
   runMergeWatchCheck,
   type FireRuntime,
 } from "./fire/run.js";
+import { defaultWatchRuntime } from "./watch/default.js";
+import { registeredMailboxes, parseWatchJournal } from "./watch/ledger.js";
+import { diffForWatches } from "./watch/decide.js";
+import {
+  runPullRequestWatchCheck,
+  runWatchCheck,
+  type WatchRuntime,
+} from "./watch/run.js";
 
 /** What every enlisted session is told when it connects: the loop's
  * protocol, since nothing else reaches a session that was simply
@@ -157,6 +165,9 @@ export interface StateToolsOptions {
    * every existing test that supplies its own `store` with no
    * `project` keeps running with firing off, not failing. */
   fire?: FireRuntime;
+  /** Test-only: the watch check's runtime (P5-N043). Production
+   * builds one from `project`, the same way `fire` does. */
+  watch?: WatchRuntime;
 }
 
 type ToolResult = {
@@ -412,6 +423,58 @@ export function registerStateTools(
     options.fire ??
     (options.project ? defaultFireRuntime(options.project, now) : undefined);
 
+  const watchRuntime = (): WatchRuntime | undefined =>
+    options.watch ??
+    (options.project ? defaultWatchRuntime(options.project, now) : undefined);
+
+  /** Runs the watch check for one committing write (P5-N043, criteria
+   * 4 and 5): diffs the state just before and just after it — never
+   * on a timer or a poll — and fires whatever that touched. Never
+   * lets a watch-check failure turn a successful write into a tool
+   * error, the same guarantee `checkFire` gives the fire check. */
+  const checkWatches = async (result: WriteResult): Promise<void> => {
+    let runtime: WatchRuntime | undefined;
+    try {
+      runtime = watchRuntime();
+    } catch (err) {
+      console.error("watch check failed:", describeError(err));
+      return;
+    }
+    if (!runtime) return;
+    try {
+      const before = await store().readStateAt(result.parentSha);
+      const after = await store().readStateAt(result.sha);
+      if (before.state === null || after.state === null) return;
+      const diff = diffForWatches(before.state, after.state);
+      await runWatchCheck(store(), runtime, diff);
+    } catch (err) {
+      console.error("watch check failed:", describeError(err));
+    }
+  };
+
+  /** Fires the `pull-request` watches of a node whose pull request
+   * just merged (P5-N033, "the node reaches... its pull requests
+   * merge"): called right after `appendMergeWatchLines`, never a
+   * state-file write of its own. */
+  const checkPullRequestWatches = async (
+    nodeId: string,
+    cause: string,
+  ): Promise<void> => {
+    let runtime: WatchRuntime | undefined;
+    try {
+      runtime = watchRuntime();
+    } catch (err) {
+      console.error("watch check failed:", describeError(err));
+      return;
+    }
+    if (!runtime) return;
+    try {
+      await runPullRequestWatchCheck(store(), runtime, nodeId, cause);
+    } catch (err) {
+      console.error("watch check failed:", describeError(err));
+    }
+  };
+
   /** Runs the fire check after a write a tool call just committed
    * (P2-N048, design 1: after a write, and at no other time). Never
    * lets a fire-check failure turn a successful write into a tool
@@ -433,25 +496,34 @@ export function registerStateTools(
     }
     // The merge watch (P2-N080): its own export, run at this same
     // place, guarded on its own and never behind the fire settings'
-    // `enabled` (F7).
+    // `enabled` (F7). `onResolved` fires a node's `pull-request`
+    // watches when its checks finish (P5-N043, "...or its checks
+    // finish"), never on `merge-watch-unread`.
     try {
-      await runMergeWatchCheck(store(), runtime, {
-        session: session ?? null,
-      });
+      await runMergeWatchCheck(
+        store(),
+        runtime,
+        { session: session ?? null },
+        (node, outcome) =>
+          checkPullRequestWatches(node, `checks finished ${outcome}`),
+      );
     } catch (err) {
       console.error("merge watch check failed:", describeError(err));
     }
   };
 
-  /** `writeResult`, with the fire check run first. Every write tool
-   * but `task_cost` returns through this: a task's measured cost never
-   * moves a node's stage, so no step is ever newly offered by it. */
+  /** `writeResult`, with the fire check and the watch check run
+   * first. Every write tool but `task_cost` returns through this: a
+   * task's measured cost never moves a node's stage, so no step is
+   * ever newly offered by it and nothing it touches can make a watch
+   * come true either. */
   const afterWrite = async (
     result: WriteResult,
     extra: Record<string, unknown>,
     session?: string,
   ): Promise<ToolResult> => {
     await checkFire(session);
+    await checkWatches(result);
     return writeResult(result, extra);
   };
 
@@ -784,6 +856,7 @@ export function registerStateTools(
             input.session ?? null,
             now(),
           );
+          await checkPullRequestWatches(input.nodeId, "pull request merged");
         }
         return afterWrite(
           result,
@@ -1130,19 +1203,24 @@ export function registerStateTools(
         }
         let staleClosed: string[] = [];
         if (staleTasks(read.state, now()).length > 0) {
-          await store().write("stale tasks closed by task_next", (state) => {
-            staleClosed = closeStale(state, now(), timestamp(now));
-            return {
-              task: null,
-              node: null,
-              session: input.session ?? null,
-              note: `task_next closed ${staleClosed.join(", ")} as stale`,
-            };
-          });
+          const staleResult = await store().write(
+            "stale tasks closed by task_next",
+            (state) => {
+              staleClosed = closeStale(state, now(), timestamp(now));
+              return {
+                task: null,
+                node: null,
+                session: input.session ?? null,
+                note: `task_next closed ${staleClosed.join(", ")} as stale`,
+              };
+            },
+          );
           // A stale close can itself make a step newly offered (the
           // node's open task is gone), so it gets the same fire check
-          // every other write does.
+          // every other write does, and the same watch check: a
+          // `task` watch narrowed to `stale` matches it too.
           await checkFire(input.session);
+          await checkWatches(staleResult);
           read = await store().read();
           if (read.state === null) {
             return toolError(
@@ -1463,6 +1541,21 @@ export function registerStateTools(
           const there = atBase.state?.nodes.find((n) => n.id === openTask.node);
           if (there) scopeAtBase = scopeOf(there);
         }
+        // A mailbox is never a node's pull request (P5-N043,
+        // criterion 9): refused here, before anything else, rather
+        // than left to fail later at the merge (where it would in
+        // any case, since a mailbox is always a draft).
+        if (input.pr !== undefined) {
+          const registeredJournal = await store().readJournalAt(base.sha);
+          const mailboxes = registeredMailboxes(
+            parseWatchJournal(registeredJournal).mailboxRegistered,
+          );
+          if (mailboxes.has(input.pr)) {
+            return toolError(
+              `refused: ${input.pr} is a registered mailbox, never a node's pull request. Nothing was committed.`,
+            );
+          }
+        }
         // The pull request: opened here for a branch that has none,
         // and merged here when this close is the done decision. Both
         // run as `write`'s step, against the state the write itself
@@ -1565,6 +1658,7 @@ export function registerStateTools(
             input.session ?? null,
             now(),
           );
+          await checkPullRequestWatches(mergedNodeId!, "pull request merged");
         }
         return afterWrite(
           result,
