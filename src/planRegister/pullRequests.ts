@@ -99,6 +99,9 @@ export interface EnsureMergedResult {
    * order (P2-N080, F5): the merge watch is opened on these, never on
    * `already`, which this call did not merge. */
   mergeCommits: Array<{ ref: string; sha: string }>;
+  /** Closed and unmerged, each left out because `superseded` names
+   * the pull request that replaced it (P2-N146), with that name. */
+  leftOut: Array<{ ref: string; replacedBy: string }>;
 }
 
 /**
@@ -111,6 +114,11 @@ export interface EnsureMergedResult {
  * since is refused (owner, 2026-11-16): the commits after that close
  * belong to no task, so no task's cost covers them and no verification
  * was asked to read them.
+ *
+ * `superseded` names, for a pull request, the one a later closed
+ * execute task on the same node opened in its place (P2-N146). A
+ * closed, unmerged pull request named there is left out of the merge
+ * rather than refused; one not named there is refused as before.
  */
 export async function ensureMerged(
   client: () => PullRequests,
@@ -118,11 +126,13 @@ export async function ensureMerged(
   wait: (ms: number) => Promise<void> = (ms) =>
     new Promise((resolve) => setTimeout(resolve, ms)),
   expected: ReadonlyMap<string, ExpectedHead> = new Map(),
+  superseded: ReadonlyMap<string, string> = new Map(),
 ): Promise<EnsureMergedResult> {
   const result: EnsureMergedResult = {
     merged: [],
     already: [],
     mergeCommits: [],
+    leftOut: [],
   };
   if (refs.length === 0) return result;
   const prs = client();
@@ -132,8 +142,14 @@ export async function ensureMerged(
       result.already.push(ref);
       continue;
     }
-    if (!pr.open)
+    if (!pr.open) {
+      const replacedBy = superseded.get(ref);
+      if (replacedBy !== undefined) {
+        result.leftOut.push({ ref, replacedBy });
+        continue;
+      }
       throw new NotMergeableError(ref, "it was closed without merging");
+    }
     if (pr.draft) throw new NotMergeableError(ref, WHY_NOT.draft!);
     const want = expected.get(ref);
     if (want !== undefined && want.sha !== pr.headSha) {

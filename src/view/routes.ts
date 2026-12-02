@@ -105,7 +105,11 @@ import {
   ensureMerged,
   type PullRequests,
 } from "../planRegister/pullRequests.js";
-import { expectedHeads, pullRequestsOf } from "../model/loop.js";
+import {
+  expectedHeads,
+  pullRequestsOf,
+  supersededPullRequestsOf,
+} from "../model/loop.js";
 import { requirePendingDocs } from "../pendingDocs.js";
 import { defaultFireRuntime } from "../fire/default.js";
 import {
@@ -1105,6 +1109,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
                 pullRequestsOf(state, id),
                 undefined,
                 expectedHeads(state, id),
+                supersededPullRequestsOf(state, id),
               );
               merged = ensured.merged;
               mergeCommits = ensured.mergeCommits;
