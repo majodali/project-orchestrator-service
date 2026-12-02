@@ -83,6 +83,47 @@ describe("parseJournal", () => {
     );
     expect(fired[0]?.session).toBeNull();
   });
+
+  it("reads a merge-watch-failed close's failing checks when present (P2-N080, C2)", () => {
+    const line = JSON.stringify({
+      ts: "2026-11-27T11:22:31Z",
+      event: "merge-watch-failed",
+      repository: "majodali/project-orchestrator-service",
+      sha: "1".repeat(40),
+      decision: "D200",
+      failing: [
+        { name: "CI", detailsUrl: "https://github.com/x/y/actions/runs/1" },
+        { name: "lint", detailsUrl: null },
+      ],
+    });
+    const { mergeWatchCloses } = parseJournal(line);
+    expect(mergeWatchCloses).toEqual([
+      {
+        ts: "2026-11-27T11:22:31Z",
+        event: "merge-watch-failed",
+        repository: "majodali/project-orchestrator-service",
+        sha: "1".repeat(40),
+        decision: "D200",
+        failing: [
+          { name: "CI", detailsUrl: "https://github.com/x/y/actions/runs/1" },
+          { name: "lint", detailsUrl: null },
+        ],
+      },
+    ]);
+  });
+
+  it("omits failing from a close line where it is present but malformed", () => {
+    const line = JSON.stringify({
+      ts: "2026-11-27T11:22:31Z",
+      event: "merge-watch-failed",
+      repository: "majodali/project-orchestrator-service",
+      sha: "1".repeat(40),
+      decision: "D200",
+      failing: ["CI"],
+    });
+    const { mergeWatchCloses } = parseJournal(line);
+    expect(mergeWatchCloses[0]).not.toHaveProperty("failing");
+  });
 });
 
 /** The `decision_close` lines the fire check's recovery rule reads

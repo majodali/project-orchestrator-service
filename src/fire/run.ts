@@ -643,6 +643,7 @@ async function closeWatch(
         repository: watch.repository,
         sha: watch.sha,
         decision: decisionId,
+        failing: close.failing,
       }),
     );
     return;

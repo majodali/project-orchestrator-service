@@ -50,6 +50,7 @@ import {
   staleTasks,
   STEP_ROLES,
   type Candidate,
+  supersededPullRequestsOf,
   type CloseInput,
   type CloseResult,
   type OpenResult,
@@ -710,6 +711,7 @@ export function registerStateTools(
         let changes: string[] = [];
         let merged: string[] = [];
         let mergeCommits: Array<{ ref: string; sha: string }> = [];
+        let leftOut: Array<{ ref: string; replacedBy: string }> = [];
         const paths = [input.docs?.plan, input.docs?.spec].filter(
           (p): p is string => typeof p === "string",
         );
@@ -743,9 +745,11 @@ export function registerStateTools(
                   pullRequestsOf(state, input.nodeId),
                   undefined,
                   expectedHeads(state, input.nodeId),
+                  supersededPullRequestsOf(state, input.nodeId),
                 );
                 merged = ensured.merged;
                 mergeCommits = ensured.mergeCommits;
+                leftOut = ensured.leftOut;
               }
             : undefined;
         let result: WriteResult;
@@ -782,6 +786,7 @@ export function registerStateTools(
             nodeId: input.nodeId,
             changes,
             ...(merged.length > 0 ? { merged } : {}),
+            ...(leftOut.length > 0 ? { leftOut } : {}),
           },
           input.session,
         );
@@ -1445,6 +1450,7 @@ export function registerStateTools(
         let pr: string | undefined = input.pr;
         let merged: string[] = [];
         let mergeCommits: Array<{ ref: string; sha: string }> = [];
+        let leftOut: Array<{ ref: string; replacedBy: string }> = [];
         let mergedNodeId: string | undefined;
         let headAtClose: string | undefined;
         const step = async (state: State): Promise<void> => {
@@ -1476,9 +1482,13 @@ export function registerStateTools(
             toMerge,
             undefined,
             verified === null ? new Map() : expectedHeads(state, verified),
+            verified === null
+              ? new Map()
+              : supersededPullRequestsOf(state, verified),
           );
           merged = ensured.merged;
           mergeCommits = ensured.mergeCommits;
+          leftOut = ensured.leftOut;
           mergedNodeId = verified ?? headNode.id;
           // An execute step's pull request waits for its verification.
           // Its head at this close is recorded as the task's commit:
@@ -1508,6 +1518,11 @@ export function registerStateTools(
                 timestamp(now),
                 nextDecisionId,
               );
+              if (leftOut.length > 0) {
+                closed.event.note += `; left out ${leftOut
+                  .map((l) => `${l.ref} (superseded by ${l.replacedBy})`)
+                  .join(", ")}`;
+              }
               return closed.event;
             },
             step,
@@ -1538,6 +1553,7 @@ export function registerStateTools(
             nodeStage: done.node.stage,
             pr: done.task.pr,
             merged,
+            leftOut,
             moved: done.moved,
             decisionsOpened: done.decisions,
             stop: done.stop,
