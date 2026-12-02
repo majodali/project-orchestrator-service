@@ -24,13 +24,14 @@
 
 import { candidates, repositoryForStep } from "../model/loop.js";
 import type { Node, State, Step } from "../model/schema.js";
-import { answeredFires } from "./ledger.js";
-import type {
-  DecisionCloseLine,
-  Fire429Line,
-  FiredLine,
-  FiredSessionLine,
-  TaskOpenLine,
+import {
+  answeredFires,
+  lastCloseTimestamp,
+  type DecisionCloseLine,
+  type Fire429Line,
+  type FiredLine,
+  type FiredSessionLine,
+  type TaskOpenLine,
 } from "./ledger.js";
 import type { FireRole, FireSettings, FireTaskRef } from "./settings.js";
 
@@ -73,19 +74,6 @@ export interface FirePlan {
 }
 
 const NO_PLAN: FirePlan = { attempts: [], reports: [] };
-
-/** The timestamp of the node's last task close, or null when none of
- * its tasks has closed: the boundary "since its last close" (design
- * 3, criterion 3) counts fired lines from. Timestamps are fixed-width
- * ISO-8601 UTC, so lexical order is chronological order. */
-function lastCloseTimestamp(state: State, nodeId: string): string | null {
-  let latest: string | null = null;
-  for (const task of state.tasks) {
-    if (task.node !== nodeId || task.closed === null) continue;
-    if (latest === null || task.closed > latest) latest = task.closed;
-  }
-  return latest;
-}
 
 /**
  * The latest moment a closed too-many-attempts report on this node

@@ -128,6 +128,17 @@ function withAuthority(
   return { ...args, ownerInstruction: AS_OWNER };
 }
 
+/** A test's bare `task_open` stands for a session claiming directly,
+ * with no fired event behind it: it must name the way (P5-N010,
+ * criterion 2), and the tests here are not testing which. */
+function withTaken(
+  name: string,
+  args: Record<string, unknown>,
+): Record<string, unknown> {
+  if (name !== "task_open" || "taken" in args) return args;
+  return { ...args, taken: "assistant" };
+}
+
 async function call(
   app: ReturnType<typeof createApp>,
   name: string,
@@ -135,7 +146,7 @@ async function call(
 ) {
   const body = await rpc(app, "tools/call", {
     name,
-    arguments: withAuthority(name, args),
+    arguments: withAuthority(name, withTaken(name, args)),
   });
   return body.result as {
     isError?: boolean;
@@ -1311,6 +1322,7 @@ describe("a session's write needs a task", () => {
     const opened = await raw(app, "task_open", {
       nodeId: "P1-N002",
       step: "execute",
+      taken: "assistant",
     });
     expect(opened.isError).toBeUndefined();
     const cost = await raw(app, "task_cost", {

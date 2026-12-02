@@ -50,6 +50,14 @@ export const TASK_STATUSES = [
 ] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
+/** The three ways a task is taken (CLAUDE.md, Delegated tasks;
+ * docs/process/how-we-work.md, The three ways a task is taken):
+ * `"service"`, run by the service's own fire; `"assistant"`, worked
+ * by the attached assistant; `"delegated"`, a session the assistant
+ * started on a brief. */
+export const TAKEN_VALUES = ["service", "assistant", "delegated"] as const;
+export type Taken = (typeof TAKEN_VALUES)[number];
+
 /** Stages a node with children may hold (invariant 3). */
 export const INTERIOR_STAGES: ReadonlySet<Stage> = new Set([
   "broken-down",
@@ -199,6 +207,12 @@ export const taskSchema = z.object({
       }),
     )
     .optional(),
+  /** Which of the three ways took the task (P5-N010). Set at
+   * `task_open` and never after: given directly, or, when the call
+   * gives none, `"service"` when a `fired` or `fired-session` journal
+   * event for the node and step precedes the claim. Absent on a task
+   * opened before this field existed. */
+  taken: z.enum(TAKEN_VALUES).optional(),
 });
 export type Task = z.infer<typeof taskSchema>;
 
