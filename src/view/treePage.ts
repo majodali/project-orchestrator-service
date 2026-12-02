@@ -70,10 +70,12 @@ import {
 import {
   changedSinceBasePath,
   classBadge,
+  failedWatchesSection,
   nodeHref,
   nodePanelBasePath,
   treeSkeletonPath,
 } from "./parts.js";
+import type { FailedWatch } from "./mergeWatchFailures.js";
 import type { StateAtPage } from "./stateRead.js";
 import { STATE_PATH } from "./stateRead.js";
 
@@ -462,10 +464,12 @@ export function renderTreePage(
   commit: PageCommit,
   mode: OpenMode = "owner",
   committed?: string,
+  failedWatches: readonly FailedWatch[] = [],
 ): string {
   const title = read.state ? `Plan: ${read.state.project}` : "Plan";
   const body: string[] = [
     pageHeader(commit, "/view"),
+    failedWatchesSection(failedWatches, commit),
     sourceLine(commit, commit.sha),
     "<main>",
   ];

@@ -42,7 +42,7 @@ export function journalPathFor(date: Date): string {
 }
 
 /** The calendar month before `date`'s, in UTC. */
-function previousMonth(date: Date): Date {
+export function previousMonth(date: Date): Date {
   return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() - 1, 1));
 }
 

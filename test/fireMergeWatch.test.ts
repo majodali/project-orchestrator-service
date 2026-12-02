@@ -243,6 +243,31 @@ describe("runMergeWatchCheck", () => {
     expect(n.hold).toBeNull();
   });
 
+  it("records each failing check, named and linked, on the closing line (P2-N080, C2)", async () => {
+    const mergedAt = new Date(NOW.getTime() - 5 * 60_000).toISOString();
+    const repo = repoWith(baseState(), [mergeWatchLine({ ts: mergedAt })]);
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+    });
+    const { checks } = fakeChecks(FAILING);
+    const commitReader = fakeCommitReader({ ref: "main", sha: SHA_1 });
+
+    await runMergeWatchCheck(store, runtimeFor(repo, checks, commitReader), {
+      session: "s1",
+    });
+
+    const closes = parseJournal(journalAt(repo)).mergeWatchCloses;
+    expect(closes[0]!.failing).toEqual([
+      {
+        name: "CI",
+        detailsUrl:
+          "https://github.com/majodali/project-orchestrator-service/actions/runs/1",
+      },
+    ]);
+  });
+
   it("opens no second decision when a failed watch's closing line did not land (the second guard)", async () => {
     const mergedAt = new Date(NOW.getTime() - 5 * 60_000).toISOString();
     const state = baseState();
