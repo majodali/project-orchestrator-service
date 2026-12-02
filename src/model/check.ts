@@ -569,7 +569,10 @@ export function checkState(value: unknown): {
     }
   }
 
-  // 7. Decisions.
+  // 7. Decisions, and their replacement (P2-N129): `replaces` names an
+  // existing closed decision, `replacedBy` mirrors it, and no chain of
+  // replacement cycles back on itself.
+  const byDecisionId = new Map(state.decisions.map((d) => [d.id, d]));
   for (const d of state.decisions) {
     if (d.node !== null && !byId.has(d.node)) {
       find("violation", 7, d.id, `node ${d.node} is not a node`);
@@ -582,6 +585,68 @@ export function checkState(value: unknown): {
     } else if (d.decided === null) {
       find("violation", 7, d.id, "is closed and has no decision date");
     }
+    if (d.replaces) {
+      const old = byDecisionId.get(d.replaces);
+      if (!old) {
+        find(
+          "violation",
+          7,
+          d.id,
+          `replaces ${d.replaces}, which is not a decision`,
+        );
+      } else {
+        if (old.chosen === null) {
+          find(
+            "violation",
+            7,
+            d.id,
+            `replaces ${d.replaces}, which is still open`,
+          );
+        }
+        // The mirror is only complete once this decision itself has
+        // closed (`decision_close`, P2-N129): until then, `replaces`
+        // is set but the old one's `replacedBy` is not — the
+        // replacement has not happened yet.
+        if (d.chosen !== null && old.replacedBy !== d.id) {
+          find(
+            "violation",
+            7,
+            d.id,
+            `replaces ${d.replaces}, but its replacedBy is ${old.replacedBy ?? "unset"}, not ${d.id}`,
+          );
+        }
+      }
+    }
+    if (d.replacedBy) {
+      const by = byDecisionId.get(d.replacedBy);
+      if (!by) {
+        find(
+          "violation",
+          7,
+          d.id,
+          `replacedBy ${d.replacedBy}, which is not a decision`,
+        );
+      } else if (by.replaces !== d.id) {
+        find(
+          "violation",
+          7,
+          d.id,
+          `replacedBy ${d.replacedBy}, but its replaces is ${by.replaces ?? "unset"}, not ${d.id}`,
+        );
+      }
+    }
+  }
+  for (const cycle of findCycles(
+    state.decisions,
+    (d) => (d.replaces ? [d.replaces] : []),
+    byDecisionId,
+  )) {
+    find(
+      "violation",
+      7,
+      cycle[0] ?? null,
+      `replacement cycle: ${cycle.join(" -> ")}`,
+    );
   }
 
   // 10. Siblings follow the siblings they depend on.
@@ -599,10 +664,10 @@ export function checkState(value: unknown): {
   return { state, findings };
 }
 
-function findCycles(
-  nodes: Node[],
-  edges: (n: Node) => string[],
-  byId: Map<string, Node>,
+function findCycles<T extends { id: string }>(
+  nodes: T[],
+  edges: (n: T) => string[],
+  byId: Map<string, T>,
 ): string[][] {
   const WHITE = 0;
   const GREY = 1;

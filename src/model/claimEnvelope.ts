@@ -58,6 +58,9 @@ export interface EnvelopeDecision {
   source: string | null;
   chosen?: string;
   decided?: string | null;
+  /** Present only when this decision no longer governs (P2-N129):
+   * names the decision that does. */
+  replacedBy?: string;
 }
 
 export interface EnvelopeStanding {
@@ -104,6 +107,7 @@ function leanDecisions(state: State, nodeId: string): EnvelopeDecision[] {
       chosen: cut(d.chosen!, ANCESTOR_CHOSEN_CUT),
       decided: d.decided,
       source: d.source,
+      ...(d.replacedBy ? { replacedBy: d.replacedBy } : {}),
     }));
 }
 
@@ -178,6 +182,7 @@ export function buildEnvelope(
       node: d.node,
       question: d.question,
       source: d.source,
+      ...(d.replacedBy ? { replacedBy: d.replacedBy } : {}),
     }));
   }, "the ancestors' decisions: chosen text and decided date dropped; read them in full with plan_read on the node named");
   applyStage(() => {

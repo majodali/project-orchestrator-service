@@ -153,6 +153,43 @@ describe("plan_read", () => {
     expect(missing.content[0]!.text).toContain("no node P9-N999");
   });
 
+  it("names what replaced a decision, and what it replaces, on the node's own record (P2-N129)", async () => {
+    const state = sampleState();
+    state.decisions.push(
+      decision({
+        id: "D920",
+        node: "P1-N002",
+        question: "Old?",
+        chosen: "the old answer",
+        decided: "2026-11-01",
+        replacedBy: "D921",
+      }),
+      decision({
+        id: "D921",
+        node: "P1-N002",
+        question: "Old?",
+        chosen: "the new answer",
+        decided: "2026-12-01",
+        replaces: "D920",
+      }),
+    );
+    const repo = repoWith(state);
+    const app = appOver(repo);
+    const read = await call(app, "plan_read", { node: "P1-N002" });
+    const decisions = (
+      read.structuredContent!.node as {
+        decisions: Array<Record<string, unknown>>;
+      }
+    ).decisions;
+    expect(decisions.find((d) => d.id === "D920")).toMatchObject({
+      replacedBy: "D921",
+    });
+    expect(decisions.find((d) => d.id === "D921")).toMatchObject({
+      replaces: "D920",
+      replacedBy: null,
+    });
+  });
+
   it("answers the node index bare, and the ten fields with detail: true (P2-N103)", async () => {
     const app = appOver(repoWith(sampleState()));
     const bare = await call(app, "plan_read");
@@ -247,6 +284,37 @@ describe("open_decisions", () => {
     const missing = await call(app, "open_decisions", { node: "P9-N999" });
     expect(missing.isError).toBe(true);
     expect(missing.content[0]!.text).toContain("no node P9-N999");
+  });
+
+  it("names the closed decision an open one proposes to replace (P2-N129)", async () => {
+    const state = sampleState();
+    state.decisions.push(
+      decision({
+        id: "D930",
+        node: "P1-N002",
+        question: "Closed, soon to be proposed for replacement?",
+        chosen: "the old answer",
+        decided: "2026-11-01",
+      }),
+      decision({
+        id: "D931",
+        node: "P1-N002",
+        question: "Closed, soon to be proposed for replacement?",
+        default: "the new answer",
+        replaces: "D930",
+      }),
+    );
+    const repo = repoWith(state);
+    const app = appOver(repo);
+    const result = await call(app, "open_decisions");
+    const decisions = result.structuredContent!.decisions as Array<
+      Record<string, unknown>
+    >;
+    expect(decisions.find((d) => d.id === "D931")).toMatchObject({
+      replaces: "D930",
+    });
+    const unrelated = decisions.find((d) => d.id === "D001")!;
+    expect(Object.hasOwn(unrelated, "replaces")).toBe(false);
   });
 
   it("names the task and session that raised a decision, from the journal, both ways", async () => {
@@ -643,6 +711,139 @@ describe("tasks and decisions", () => {
     const d2 = stateAtHead(repo).decisions.find((x) => x.id === withoutWords)!;
     expect(d2.answeredBy).toBe("session_attached");
     expect(d2.ownerWords).toBeNull();
+  });
+
+  it("replaces a closed decision: node and question inherited, the link set only when the new one closes (P2-N129)", async () => {
+    const repo = repoWith(sampleState());
+    const app = appOver(repo);
+    const original = await call(app, "decision_open", {
+      nodeId: "P1-N003",
+      question: "Which way?",
+      default: "left",
+    });
+    const oldId = original.structuredContent!.decisionId as string;
+    await call(app, "decision_close", {
+      decisionId: oldId,
+      chosen: "left",
+    });
+
+    const replacement = await call(app, "decision_open", {
+      default: "right, after all",
+      replaces: oldId,
+    });
+    expect(replacement.isError).toBeUndefined();
+    const newId = replacement.structuredContent!.decisionId as string;
+    const afterOpen = stateAtHead(repo).decisions.find((x) => x.id === newId)!;
+    // Inherited from the old decision, and not yet linked back to it.
+    expect(afterOpen).toMatchObject({
+      node: "P1-N003",
+      question: "Which way?",
+      replaces: oldId,
+    });
+    expect(
+      stateAtHead(repo).decisions.find((x) => x.id === oldId)!.replacedBy,
+    ).toBeNull();
+
+    await call(app, "decision_close", {
+      decisionId: newId,
+      chosen: "right, after all",
+    });
+    const old = stateAtHead(repo).decisions.find((x) => x.id === oldId)!;
+    const replaced = stateAtHead(repo).decisions.find((x) => x.id === newId)!;
+    expect(old.replacedBy).toBe(newId);
+    // Neither the old decision's own answer, date or rationale moved.
+    expect(old).toMatchObject({ chosen: "left", question: "Which way?" });
+    expect(replaced).toMatchObject({
+      chosen: "right, after all",
+      replaces: oldId,
+    });
+  });
+
+  it("refuses to replace an open decision, or a decision already replaced", async () => {
+    const repo = repoWith(sampleState());
+    const app = appOver(repo);
+    const open = await call(app, "decision_open", {
+      nodeId: null,
+      question: "Still open?",
+      default: "yes",
+    });
+    const openId = open.structuredContent!.decisionId as string;
+    const refusedOpen = await call(app, "decision_open", {
+      default: "no",
+      replaces: openId,
+    });
+    expect(refusedOpen.isError).toBe(true);
+    expect(refusedOpen.content[0]!.text).toContain("is open");
+
+    const closed = await call(app, "decision_open", {
+      nodeId: null,
+      question: "Closed, then replaced twice?",
+      default: "A",
+    });
+    const closedId = closed.structuredContent!.decisionId as string;
+    await call(app, "decision_close", { decisionId: closedId, chosen: "A" });
+    const firstReplacement = await call(app, "decision_open", {
+      default: "B",
+      replaces: closedId,
+    });
+    const firstId = firstReplacement.structuredContent!.decisionId as string;
+    await call(app, "decision_close", { decisionId: firstId, chosen: "B" });
+
+    const secondReplacement = await call(app, "decision_open", {
+      default: "C",
+      replaces: closedId,
+    });
+    expect(secondReplacement.isError).toBe(true);
+    expect(secondReplacement.content[0]!.text).toContain(
+      `already replaced by ${firstId}`,
+    );
+  });
+
+  it("refuses the second close when two decisions were opened to replace the same one before either closed", async () => {
+    const repo = repoWith(sampleState());
+    const app = appOver(repo);
+    const closed = await call(app, "decision_open", {
+      nodeId: null,
+      question: "Replaced by a race?",
+      default: "A",
+    });
+    const closedId = closed.structuredContent!.decisionId as string;
+    await call(app, "decision_close", { decisionId: closedId, chosen: "A" });
+
+    // Both opened while the old decision is not yet replaced: neither
+    // open is refused.
+    const first = await call(app, "decision_open", {
+      default: "B",
+      replaces: closedId,
+    });
+    const firstId = first.structuredContent!.decisionId as string;
+    const second = await call(app, "decision_open", {
+      default: "C",
+      replaces: closedId,
+    });
+    const secondId = second.structuredContent!.decisionId as string;
+    expect(second.isError).toBeUndefined();
+
+    await call(app, "decision_close", { decisionId: firstId, chosen: "B" });
+
+    const secondClose = await call(app, "decision_close", {
+      decisionId: secondId,
+      chosen: "C",
+    });
+    expect(secondClose.isError).toBe(true);
+    expect(secondClose.content[0]!.text).toContain(
+      `already replaced by ${firstId}`,
+    );
+
+    // Refused cleanly: the old decision still points at the first
+    // replacement only, and the second stays open, not wedged in an
+    // invalid state.
+    const old = stateAtHead(repo).decisions.find((x) => x.id === closedId)!;
+    expect(old.replacedBy).toBe(firstId);
+    const secondDecision = stateAtHead(repo).decisions.find(
+      (x) => x.id === secondId,
+    )!;
+    expect(secondDecision.chosen).toBeNull();
   });
 });
 

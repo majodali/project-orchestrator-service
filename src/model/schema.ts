@@ -91,6 +91,9 @@ const timestamp = z
   .string()
   .regex(TIMESTAMP, "a UTC timestamp, YYYY-MM-DDThh:mm:ssZ");
 const nodeId = z.string().regex(NODE_ID, "a node identifier, P<plan>-N<seq>");
+const decisionId = z
+  .string()
+  .regex(DECISION_ID, "a decision identifier, Dnnn or RU-nnn");
 
 export const holdSchema = z.object({
   kind: z.enum(["gated", "blocked"]),
@@ -217,7 +220,7 @@ export const taskSchema = z.object({
 export type Task = z.infer<typeof taskSchema>;
 
 export const decisionSchema = z.object({
-  id: z.string().regex(DECISION_ID, "a decision identifier, Dnnn or RU-nnn"),
+  id: decisionId,
   /** The node the decision belongs to, or null for a project decision. */
   node: nodeId.nullable(),
   question: z.string().min(1),
@@ -240,6 +243,14 @@ export const decisionSchema = z.object({
   standing: z.boolean(),
   /** Where the full text is: a document and a location in it. */
   source: z.string().min(1).nullable(),
+  /** The closed decision this one supersedes, named at `decision_open`
+   * (P2-N129). Null, or absent on a decision closed before this field
+   * existed. */
+  replaces: decisionId.nullable().optional(),
+  /** Set on the replaced decision when the decision naming it in
+   * `replaces` closes (P2-N129): it no longer governs, and this names
+   * the one that does. Null, or absent before this field existed. */
+  replacedBy: decisionId.nullable().optional(),
 });
 export type Decision = z.infer<typeof decisionSchema>;
 

@@ -747,6 +747,47 @@ describe("the node page", () => {
     expect(legacyRow).not.toContain("the owner:");
   });
 
+  it("marks a replaced decision and the one that replaces it, each linking to the other (P2-N129)", async () => {
+    const state = sampleState();
+    state.decisions.push(
+      decision({
+        id: "D910",
+        node: "P1-N002",
+        question: "The old answer, later replaced?",
+        chosen: "the old way",
+        decided: "2026-11-01",
+        replacedBy: "D911",
+      }),
+      decision({
+        id: "D911",
+        node: "P1-N002",
+        question: "The old answer, later replaced?",
+        chosen: "the new way",
+        decided: "2026-12-01",
+        replaces: "D910",
+      }),
+    );
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { res, html } = await get(appOver(repo), "/view/node/P1-N002");
+    expect(res.status).toBe(200);
+
+    const oldRow = all(html, "data-decision").find((t) =>
+      t.includes("the old way"),
+    )!;
+    expect(oldRow).toContain("replaced by D911, which governs");
+
+    const newRow = all(html, "data-decision").find((t) =>
+      t.includes("the new way"),
+    )!;
+    expect(newRow).toContain("replaces D910");
+    expect(newRow).not.toContain("replaced by");
+
+    expect(html).toContain(`href="#D910"`);
+    expect(html).toContain(`id="D911"`);
+  });
+
   it("names an open merge-watch-failed report on the node it completed, beside the commit-check line (P2-N080, C2)", async () => {
     const repo = failedWatchRepo();
     const { html } = await get(appOver(repo), "/view/node/P1-N002");
