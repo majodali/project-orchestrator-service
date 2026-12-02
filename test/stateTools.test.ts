@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../src/httpApp.js";
-import { StateStore, WriteRefusedError } from "../src/model/store.js";
+import {
+  journalPathFor,
+  StateStore,
+  WriteRefusedError,
+} from "../src/model/store.js";
 import type { State } from "../src/model/schema.js";
 import { GitConflictError } from "../src/planRegister/gitWriter.js";
 import { decision, node, sampleState, stateJson } from "./support/states.js";
@@ -29,7 +33,7 @@ function repoWith(state: State): FakeRepository {
   repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
   repo.setFile(
     SHA_A,
-    "orchestration/journal.jsonl",
+    journalPathFor(NOW),
     '{"ts":"2026-10-01T00:00:00Z","event":"accepted","task":"T001"}\n',
   );
   return repo;
@@ -260,7 +264,7 @@ describe("open_decisions", () => {
     const repo = repoWith(state);
     repo.setFile(
       SHA_A,
-      "orchestration/journal.jsonl",
+      journalPathFor(NOW),
       [
         '{"ts":"2026-11-01T00:00:00Z","event":"state-written","task":"T040","node":"P1-N001","session":"session_opener","note":"decision_open D010: Opened directly: is this the right call?"}',
         '{"ts":"2026-11-02T00:00:00Z","event":"state-written","task":"T050","node":"P1-N004","session":"session_closer","note":"task_close T050 needs-judgment (P1-N004 waits for D011): which way"}',
@@ -315,7 +319,7 @@ describe("node_update", () => {
       "docs/backlog.md",
       "docs/plan-register.md",
       "docs/plan.md",
-      "orchestration/journal.jsonl",
+      journalPathFor(NOW),
       "orchestration/state.json",
     ]);
     expect(repo.heads.get("main")).toBe(content.sha);
@@ -325,10 +329,7 @@ describe("node_update", () => {
     expect(commit.files.get("docs/plan-register.md")).toContain(
       "- P1-N006 [executing] The part that is ready",
     );
-    const journal = commit.files
-      .get("orchestration/journal.jsonl")!
-      .trim()
-      .split("\n");
+    const journal = commit.files.get(journalPathFor(NOW))!.trim().split("\n");
     expect(journal).toHaveLength(2);
     expect(JSON.parse(journal[1]!)).toMatchObject({
       event: "state-written",
@@ -753,7 +754,7 @@ describe("task_next: firedFor", () => {
     const repo = repoWith(state);
     repo.setFile(
       SHA_A,
-      "orchestration/journal.jsonl",
+      journalPathFor(NOW),
       firedSessionLine(firedNode, step, "2026-10-30T10:00:00Z"),
     );
     return repo;
@@ -793,10 +794,14 @@ describe("task_next: firedFor", () => {
       (content.candidates as Array<{ id: string }>).map((c) => c.id),
     ).toEqual(["P1-N002", "P1-N001"]);
 
-    // The journal is read exactly once for this call.
+    // The journal is read exactly once for this call: the current
+    // month's file once, and the previous month's once (P2-N133).
     expect(
-      repo.readCalls.filter((c) => c.path === "orchestration/journal.jsonl"),
+      repo.readCalls.filter((c) => c.path === journalPathFor(NOW)),
     ).toHaveLength(1);
+    expect(
+      repo.readCalls.filter((c) => c.path.startsWith("orchestration/journal")),
+    ).toHaveLength(2);
   });
 
   it("answers claimed when an open task holds the node fired for", async () => {
@@ -875,7 +880,7 @@ describe("task_next: firedFor", () => {
     const result = await call(app, "task_next", { role: "implementer" });
     expect(result.structuredContent!.firedFor).toBeUndefined();
     expect(
-      repo.readCalls.filter((c) => c.path === "orchestration/journal.jsonl"),
+      repo.readCalls.filter((c) => c.path.startsWith("orchestration/journal")),
     ).toHaveLength(0);
   });
 
@@ -888,7 +893,7 @@ describe("task_next: firedFor", () => {
     });
     expect(result.structuredContent!.firedFor).toBeUndefined();
     expect(
-      repo.readCalls.filter((c) => c.path === "orchestration/journal.jsonl"),
+      repo.readCalls.filter((c) => c.path.startsWith("orchestration/journal")),
     ).toHaveLength(0);
   });
 

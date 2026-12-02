@@ -4,7 +4,7 @@ import { createApp } from "../src/httpApp.js";
 import { checkState, classifyAll } from "../src/model/check.js";
 import { candidates, offerOn } from "../src/model/loop.js";
 import { renderPlan } from "../src/model/render.js";
-import { StateStore } from "../src/model/store.js";
+import { journalPathFor, StateStore } from "../src/model/store.js";
 import { formatState, type State } from "../src/model/schema.js";
 import { summarizeCheckRuns } from "../src/planRegister/commitChecks.js";
 import {
@@ -264,9 +264,7 @@ describe("node_remove", () => {
       "P1-N003 removed: superseded by the rebuilt loop (no task: the owner's instruction)",
     );
     expect(
-      repo.files
-        .get(repo.heads.get("main")!)!
-        .get("orchestration/journal.jsonl"),
+      repo.files.get(repo.heads.get("main")!)!.get(journalPathFor(NOW)),
     ).toContain('node_remove P1-N003 \\"The part to plan\\"');
     const opened = await call(appOver(repo), "decision_open", {
       nodeId: null,
@@ -339,9 +337,7 @@ describe("node_remove", () => {
       "P2-N002",
     ]);
     expect(
-      repo.files
-        .get(repo.heads.get("main")!)!
-        .get("orchestration/journal.jsonl"),
+      repo.files.get(repo.heads.get("main")!)!.get(journalPathFor(NOW)),
     ).toContain(
       'removed P1-N001 \\"The line of work\\", P1-N002 \\"The part to build\\", P1-N003 \\"The part to plan\\"',
     );
@@ -518,7 +514,7 @@ describe("done needs the pull request merged", () => {
     );
     prs.set(PR, { mergeableState: "clean" });
     const accepted = await post();
-    expect(accepted.status).toBe(303);
+    expect(accepted.status).toBe(200);
     expect(prs.merges).toEqual([PR]);
     expect(stateAtHead(repo).nodes.find((n) => n.id === "P1-N002")!.stage).toBe(
       "done",
@@ -558,7 +554,11 @@ describe("done needs the pull request merged", () => {
         waits.push(ms);
       },
     );
-    expect(result).toEqual({ merged: [PR], already: [] });
+    expect(result).toEqual({
+      merged: [PR],
+      already: [],
+      mergeCommits: [{ ref: PR, sha: "m".repeat(40) }],
+    });
     expect(waits).toEqual([1000, 1000]);
     const closed = new FakePullRequests();
     closed.set(PR, { open: false });
@@ -575,7 +575,7 @@ describe("done needs the pull request merged", () => {
       ensureMerged(() => {
         throw new Error("not configured");
       }, []),
-    ).resolves.toEqual({ merged: [], already: [] });
+    ).resolves.toEqual({ merged: [], already: [], mergeCommits: [] });
   });
 });
 
@@ -707,8 +707,9 @@ describe("close validated before its pull request is merged (P4-N073)", () => {
       pr: "majodali/project-orchestrator#901",
       merged: ["majodali/project-orchestrator#901"],
     });
-    // The someone-else commit, then the real one.
-    expect(repo.commits).toHaveLength(commitsBefore + 2);
+    // The someone-else commit, then the real one, then the merge
+    // watch's own journal line (P2-N080).
+    expect(repo.commits).toHaveLength(commitsBefore + 3);
   });
 
   it("names the merged pull request in the refusal when a later attempt's trial finds a violation after the step ran", async () => {
@@ -976,9 +977,7 @@ describe("task_cost", () => {
     expect(t.model).toBe("recorded-model");
     expect(t.status).toBe("closed");
     expect(
-      repo.files
-        .get(repo.heads.get("main")!)!
-        .get("orchestration/journal.jsonl"),
+      repo.files.get(repo.heads.get("main")!)!.get(journalPathFor(NOW)),
     ).toContain(
       "task_cost T001: 1200 in, 300 out, 90000 cache read, 15000 cache write, recorded-model (transcript)",
     );
@@ -1090,7 +1089,7 @@ describe("a session's write needs a task", () => {
     expect(repo.commits.at(-1)!.message).toBe("P1-N002: node added (T001)");
     const events = repo.files
       .get(repo.heads.get("main")!)!
-      .get("orchestration/journal.jsonl")!
+      .get(journalPathFor(NOW))!
       .trim()
       .split("\n")
       .map((l) => JSON.parse(l) as { task: string | null; note: string });
@@ -1140,9 +1139,7 @@ describe("a session's write needs a task", () => {
       "P1-N003: held until the next milestone (no task: the owner's instruction)",
     );
     expect(
-      repo.files
-        .get(repo.heads.get("main")!)!
-        .get("orchestration/journal.jsonl"),
+      repo.files.get(repo.heads.get("main")!)!.get(journalPathFor(NOW)),
     ).toContain(
       '[no task; the owner\'s instruction: \\"Hold P1-N003 until the next milestone\\"]',
     );
@@ -1161,7 +1158,7 @@ describe("a session's write needs a task", () => {
       },
       body: "action=lift-hold",
     });
-    expect(lifted.status).toBe(303);
+    expect(lifted.status).toBe(200);
     const opened = await raw(app, "task_open", {
       nodeId: "P1-N002",
       step: "execute",

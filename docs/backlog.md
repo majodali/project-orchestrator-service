@@ -829,6 +829,65 @@ build`, `npm run lint`, `npm test`, `sam validate --lint`) and the
       Merged in majodali/project-orchestrator-service#25 and promoted to
       `live` on 2026-11-03. Moved here from Upcoming on 2026-11-03.
 
+- [x] **The view's browser checks in the pull-request checks** (node
+      P5-N031, task T430) — three hand-run checks of the view against
+      a real browser (`ownerActionsCheck.ts`, `selfUpdateCheck.ts`,
+      `dependencyHighlightCheck.ts`, all under `src/view/preview/`)
+      ran only by hand before this node; `npm test`'s fakes never
+      execute the DOM behaviour they check. A new `Browser checks` job
+      in `.github/workflows/checks.yml` now runs all three on every
+      pull request, through a new `npm run view:browser-checks`
+      (`src/view/preview/runBrowserChecks.ts`), which discovers them
+      by a stated rule — every file directly in `src/view/preview/`
+      named `*Check.ts` — so a new check named this way needs no
+      workflow edit (`test/browserChecksWorkflow.test.ts` checks the
+      rule against the real directory and the job's wiring). The job
+      carries the workflow's existing `permissions: contents: read`
+      with no OIDC addition. `playwright` is added as a dev-only
+      dependency (R14: CI has no pre-installed browser the way a
+      Claude Code session does) — `npm install` added only
+      `playwright` and `playwright-core`, both `"dev": true`; nothing
+      in `src/lambda.ts`'s import graph reaches `src/view/preview/` or
+      `playwright`, so nothing reaches the deployed bundle.
+      `docs/runbook.md`'s required-checks list gains the job, with the
+      same owner-timing caveat `Format`'s own addition carries (the
+      owner adds it to branch protection only once every open pull
+      request carries it). Criterion 3 (the job failing, and passing,
+      both runs named) was demonstrated on this pull request itself,
+      not simulated: a deliberate one-line disabling of
+      `appScript.ts`'s `highlightDependencies(id)` call, reverted the
+      next commit. Three real runs on
+      majodali/project-orchestrator-service#91: green (d3af3e9, cache
+      miss, 1m41s, run 46754684213 job 143026912671), red (c7810f1,
+      the deliberate break, cache hit, 53s, run 46755216500 job
+      143028789465), green again (d5bd465, the revert, cache hit,
+      3m01s, run 46755562940 job 143030025506) — each at
+      `https://github.com/majodali/project-orchestrator-service/actions/runs/<run>/job/<job>`.
+      The third run's 3m01s came almost entirely from one step,
+      `npx playwright install-deps chromium` (2m24s of it, against 11s
+      for the same step on the second run) — `actions/cache`'s browser
+      cache hit correctly skipped the download both times; the
+      variance is apt's package-index refresh on GitHub's shared
+      runners, not this job's own design, but it does cross the
+      criterion's "about three minutes" figure once in three runs.
+      Raised as an open decision rather than decided here (criterion 4
+      says a figure over budget is an ask): accept the variance, or
+      move the job onto a Playwright-maintained Docker image
+      (`mcr.microsoft.com/playwright`, which bundles Chromium and its
+      system libraries, removing the apt step and its variance
+      entirely) at the cost of a pinned container image to track.
+      Verified this session: `npm run build`, `npm run lint`,
+      `npm run format`, `npm test` (559/559, 9 new) all pass; all
+      three checks ran locally too, against a Chromium this session
+      installed for the purpose (`npx playwright install chromium`,
+      into this devDependency's own cache, not the session's
+      pre-installed copy). **Not verified**: `sam validate --lint` —
+      no `sam` CLI in this session; unaffected by this change (no
+      `template.yaml` edit), and it passed on all three of this pull
+      request's real runs. The owner's branch-protection addition
+      (criterion 6) is deliberately not done — it waits on every open
+      pull request carrying the job.
+
 ## Upcoming
 
 - [ ] **Web view UX refinement, iteration 3: task tables, gates and a

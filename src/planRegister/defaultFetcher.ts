@@ -28,7 +28,7 @@ import type { InstallationTokenProvider } from "./githubAppAuth.js";
 import { GithubAppGitWriter } from "./gitWriter.js";
 import type { GitWriter } from "./gitWriter.js";
 import { GithubAppCommitChecks } from "./commitChecks.js";
-import type { CommitChecks } from "./commitChecks.js";
+import type { CheckRunsReader, CommitChecks } from "./commitChecks.js";
 import { GithubAppPullRequests } from "./pullRequests.js";
 import type { PullRequests } from "./pullRequests.js";
 import { GithubAppPullRequestDetails } from "./pullRequestDetails.js";
@@ -80,12 +80,14 @@ function sharedTokenProvider(
 
 const checksCache = new Map<string, GithubAppCommitChecks>();
 
-/** The commit check reader for one repository: its own App token. */
+/** The commit check reader for one repository: its own App token. Also
+ * a `CheckRunsReader` (P2-N080, F8): the merge watch reads the same
+ * cached, per-repository client through that additive interface. */
 export function getDefaultCommitChecks(
   owner: string,
   repo: string,
   env: NodeJS.ProcessEnv = process.env,
-): CommitChecks {
+): CommitChecks & CheckRunsReader {
   const key = repoKey(owner, repo);
   const cachedChecks = checksCache.get(key);
   if (cachedChecks) return cachedChecks;

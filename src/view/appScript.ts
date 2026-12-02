@@ -10,13 +10,20 @@
  * - Polls `GET /view/version` every `POLL_MS` while the tab is
  *   visible, and once more when the tab becomes visible again.
  * - When the answered SHA differs from the page's own `data-sha`, it
- *   re-fetches the current page (same path and query) and replaces
- *   `<body>`'s content with the fetched page's, keeping the scroll
- *   position and which `<details>` the owner had open or closed.
+ *   fetches the skeleton (`data-tree-base`, node P5-N020, X3) rather
+ *   than the whole page and patches each existing row's badge, title,
+ *   stage, attention mark and below-counts flags, and D222's own
+ *   quasi-status flag, from it in place (node P5-N037). When a node
+ *   was added or removed since the rows were rendered — the one case
+ *   a patch cannot do —
+ *   it falls back to re-fetching the current page (same path and
+ *   query) and replacing `<body>`'s content with the fetched page's,
+ *   keeping the scroll position and which `<details>` the owner had
+ *   open or closed.
  * - Unless a text field on the page holds text the owner typed and
  *   has not sent: then it shows "The plan changed" with an "Update"
  *   button instead, and the owner's typed text is kept until they
- *   click it.
+ *   click it; "Update" always re-fetches the whole page.
  *
  * A page read at a named ref (`data-live="false"`) never polls: it
  * shows that commit (section 3, "A page read at a named ref does not
@@ -29,11 +36,15 @@
  * refuse a second click or submit while the first is still in
  * flight, and, on a refusal, an error or no answer within
  * `ACTION_TIMEOUT_MS`, say so in words and let the owner try again
- * without losing what they typed. On success the service's redirect
- * is followed and the fetched page's content replaces the body, as a
- * real navigation would have shown it; the address bar is updated to
- * match with `history.replaceState`, which never throws where it is
- * unsupported.
+ * without losing what they typed. On success (node P5-N021, X4 of the
+ * specification of P5-N003) the answer is JSON, not a page: the
+ * changed node's panel (`[data-node-panel]`, when it is open on that
+ * node) and its own page (`main[data-node-main]`, when this is it)
+ * are replaced in place, the tree's rows and counts are patched from
+ * the carried skeleton the same way a poll does, and a closed
+ * decision's own line is removed wherever `[data-open-decision]`
+ * names it. No whole page is fetched for a write that succeeds, and
+ * the address bar does not change.
  *
  * On a page that carries the node panel's container
  * (`[data-node-panel]`, today only `/view`; node P5-N017, X1): a
@@ -48,13 +59,15 @@
  *
  * `[data-next-attention]` (node P5-N019, X2): a click moves to the
  * next node that needs the owner, in tree order (the server marks
- * each with `data-attention` on its `li[data-node]`, ../treePage.ts).
+ * each with `data-attention` on its `li[data-node]`, ../treePage.ts;
+ * a background patch keeps it current with no reload, node P5-N037).
  * It opens every `<details>` ancestor of that node so its row is
  * visible, scrolls it into view, and selects it the same way a title
  * click does. From the node currently selected it moves to the next
  * one after it in document order, wrapping to the first; with no
  * selection, or none found, it starts from the first. A second click
- * past the last one wraps around, so the control cycles.
+ * past the last one wraps around, so the control cycles. Its own
+ * label and `disabled` state are kept current the same way.
  *
  * Nodes changed since the owner last looked (node P5-N019, X2; the
  * specification's "Nodes worked on unattended, and rework", D224): on
@@ -76,6 +89,17 @@
  * (`dep-required-by`, direct; `dep-required-by-indirect`,
  * transitive) by the shortest path from it either way. Closing the
  * panel clears the marks.
+ *
+ * The folds and the unfold mode survive a reload (node P5-N020, X3;
+ * D224): on load, with no `?open=` of its own, a fold state kept in
+ * `localStorage` for this deployment overlays the server's defaults
+ * (which `<details>` open, which `[data-open-mode]` reads as active),
+ * and every toggle of a node's own `<details>` saves the new state.
+ * Visiting a link that does carry `?open=` — the shareable link,
+ * D224 — instead remembers what that produced as the new preference.
+ * Nothing survives where `localStorage` is unavailable (private
+ * browsing, blocked storage): the page simply shows the server's
+ * defaults every time, never an error.
  *
  * Without this script a node's title is a plain `<a>` and navigates
  * to the node page; the panel itself is never fetched, so it and its
@@ -146,6 +170,106 @@ export const VIEW_APP_SCRIPT = `(function () {
         all[i].open = state[id];
       }
     }
+  }
+
+  /** The folds and the unfold mode survive a reload (D224; node
+   * P5-N020, X3): one \`localStorage\` key for this deployment, the
+   * same pattern as \`LAST_SEEN_SHA_KEY\` below. Which nodes are
+   * folded is the per-id state \`detailsState\` already reads; the
+   * mode is read from whichever \`[data-open-mode]\` element the
+   * server rendered as the active one. */
+  var FOLD_STATE_KEY = "view-fold-state";
+  var OPEN_MODES = ["owner", "active", "all", "roots"];
+
+  function loadFoldState() {
+    try {
+      var raw = window.localStorage.getItem(FOLD_STATE_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function saveFoldState(mode, folds) {
+    try {
+      window.localStorage.setItem(
+        FOLD_STATE_KEY,
+        JSON.stringify({ mode: mode, folds: folds }),
+      );
+    } catch (e) {
+      // No storage: folds simply do not survive a reload.
+    }
+  }
+
+  function currentMode() {
+    var active = document.querySelector("strong[data-open-mode]");
+    return active ? active.getAttribute("data-open-mode") : null;
+  }
+
+  function rememberFoldState() {
+    if (!document.querySelector("[data-tree]")) return;
+    var mode = currentMode();
+    if (!mode) return;
+    saveFoldState(mode, detailsState());
+  }
+
+  /** Swaps which \`[data-open-mode]\` element is the active one
+   * (a \`<strong>\`, no link) without a navigation, so a mode
+   * remembered from \`localStorage\` reads back as active after a
+   * plain reload that carried no \`?open=\` of its own. */
+  function setActiveMode(mode) {
+    if ((OPEN_MODES.indexOf(mode) === -1)) return;
+    var all = document.querySelectorAll("[data-open-mode]");
+    for (var i = 0; i < all.length; i++) {
+      var el = all[i];
+      var m = el.getAttribute("data-open-mode");
+      var isActive = el.tagName === "STRONG";
+      if (m === mode && !isActive) {
+        var strong = document.createElement("strong");
+        strong.setAttribute("data-open-mode", m);
+        strong.textContent = el.textContent;
+        el.parentNode.replaceChild(strong, el);
+      } else if (m !== mode && isActive) {
+        var a = document.createElement("a");
+        a.setAttribute("data-open-mode", m);
+        var params = new URLSearchParams(location.search);
+        params.delete("open");
+        if (m !== "owner") params.set("open", m);
+        var query = params.toString();
+        a.setAttribute("href", query ? "/view?" + query : "/view");
+        a.textContent = el.textContent;
+        el.parentNode.replaceChild(a, el);
+      }
+    }
+  }
+
+  /** Every node's own \`<details>\` remembers its fold state on toggle
+   * (node P5-N020, X3). Re-run after any replacement of the tree's
+   * markup, since a fresh \`<details>\` carries no listener of its
+   * own. */
+  function attachFoldListeners() {
+    var all = document.querySelectorAll("li[data-node] > details");
+    for (var i = 0; i < all.length; i++) {
+      all[i].addEventListener("toggle", rememberFoldState);
+    }
+  }
+
+  /** On load: a \`?open=\` in the URL is the shareable link (D224) and
+   * wins outright, remembered as the new preference; otherwise, with
+   * nothing of the owner's own typed yet, a remembered fold state
+   * overlays the server's defaults so a plain reload keeps what the
+   * owner had open. Nothing to restore on a first visit. */
+  function restoreFoldState() {
+    if (!document.querySelector("[data-tree]")) return;
+    var url = new URL(location.href);
+    if (url.searchParams.has("open")) {
+      rememberFoldState();
+      return;
+    }
+    var stored = loadFoldState();
+    if (!stored) return;
+    restoreDetailsState(stored.folds || {});
+    setActiveMode(stored.mode);
   }
 
   function showChangedBanner() {
@@ -454,11 +578,272 @@ export const VIEW_APP_SCRIPT = `(function () {
     selectNode(selector.getAttribute("data-select"));
   });
 
-  function replacePage(force) {
-    if (!force && hasTypedText()) {
-      showChangedBanner();
-      return;
+/** The tree's own \`[data-tree-base]\` (node P5-N020, X3): the
+   * skeleton's full path, with no id to append, unlike the node
+   * panel and changed-since bases. Null on a page carrying no tree. */
+  function treeBase() {
+    var el = document.querySelector("[data-tree]");
+    return el ? el.getAttribute("data-tree-base") : null;
+  }
+
+  var BADGE_TEXT = {
+    gated: "waiting on the owner",
+    blocked: "blocked",
+    "in-flight": "in flight",
+    "in-progress": "in progress",
+    waiting: "waiting on a dependency",
+    actionable: "ready",
+    paused: "paused above",
+    done: "done",
+    parked: "parked",
+  };
+  var CLASS_LABEL = {
+    gated: "waiting on the owner",
+    blocked: "blocked",
+    "in-flight": "in flight",
+    "in-progress": "in progress, its children carry the work",
+    waiting: "waiting on a dependency",
+    actionable: "ready, starts automatically",
+    paused: "paused by a hold or a park above",
+    done: "done",
+    parked: "parked",
+  };
+
+  /** The flags over what is below a row, in the order treePage.ts's
+   * \`flags()\` renders them: waiting on the owner, in flight, ready,
+   * recently finished — each the subtree's count minus this node's
+   * own (treePage.ts, \`flags\`, \`Below\`). */
+  var BELOW_FLAGS = [
+    {
+      attr: "data-below-owner",
+      cls: "f-owner",
+      count: function (below, own) {
+        return below.owner - own.owner + (below.decisions - own.decisions);
+      },
+      label: function (count) {
+        return count + " waiting on you below";
+      },
+    },
+    {
+      attr: "data-below-flight",
+      cls: "f-flight",
+      count: function (below, own) {
+        return below.inFlight - own.inFlight;
+      },
+      label: function (count) {
+        return count + " in flight below";
+      },
+    },
+    {
+      attr: "data-below-ready",
+      cls: "f-ready",
+      count: function (below, own) {
+        return below.actionable - own.actionable;
+      },
+      label: function (count) {
+        return count + " ready below";
+      },
+    },
+    {
+      attr: "data-below-quasi",
+      cls: "f-quasi",
+      count: function (below, own) {
+        return below.quasi - own.quasi;
+      },
+      label: function (count) {
+        return count + " recently finished below";
+      },
+    },
+  ];
+
+  /** The element the "needs the owner" highlight is painted on: the
+   * leaf's own \`div\`, or the row's own \`<summary>\` — always the
+   * \`<li>\`'s first element, before any nested row (treePage.ts,
+   * \`visit\`). Every other patch below scopes its lookups to this
+   * element too, not the \`<li>\` itself: a row with children nests its
+   * own content and its descendants' rows as siblings inside the same
+   * \`<details>\`, so \`row.querySelector\` would reach past this row's
+   * own (possibly absent) flag into a descendant's already-rendered
+   * one. */
+  function ownRowBody(row) {
+    var first = row.firstElementChild;
+    if (!first) return null;
+    return first.tagName === "DETAILS" ? first.firstElementChild : first;
+  }
+
+  /** Creates, updates or removes each below-count flag on a row, kept
+   * in the order they are rendered server-side, anchored right after
+   * \`.stage\` (treePage.ts, \`flags\`). */
+  function patchBelowFlags(row, n) {
+    var body = ownRowBody(row);
+    if (!body) return;
+    var anchor = body.querySelector(".stage");
+    for (var i = 0; i < BELOW_FLAGS.length; i++) {
+      var spec = BELOW_FLAGS[i];
+      var count = spec.count(n.below, n.own);
+      var existing = body.querySelector("[" + spec.attr + "]");
+      if (count > 0) {
+        if (!existing) {
+          existing = document.createElement("span");
+          existing.className = "flag " + spec.cls;
+          if (anchor) anchor.insertAdjacentElement("afterend", existing);
+          else body.appendChild(existing);
+        }
+        existing.setAttribute(spec.attr, String(count));
+        existing.textContent = spec.label(count);
+        anchor = existing;
+      } else if (existing) {
+        existing.parentNode.removeChild(existing);
+      }
     }
+  }
+
+  /** Creates, updates or removes this row's own "recently finished"
+   * flag (D222), right after its badge (treePage.ts, \`treeRow\`). */
+  function patchOwnQuasi(row, n) {
+    var body = ownRowBody(row);
+    if (!body) return;
+    var existing = body.querySelector("[data-quasi]");
+    if (n.own.quasi > 0) {
+      var strong = n.quasiKind === "questioned";
+      if (!existing) {
+        existing = document.createElement("span");
+        var badge = body.querySelector("[data-class]");
+        if (badge) badge.insertAdjacentElement("afterend", existing);
+        else body.appendChild(existing);
+      }
+      existing.className = "flag f-quasi" + (strong ? " f-quasi-strong" : "");
+      existing.setAttribute("data-quasi", "");
+      if (strong) existing.setAttribute("data-quasi-strong", "");
+      else existing.removeAttribute("data-quasi-strong");
+      existing.textContent = strong ? "needs a look" : "recently finished";
+    } else if (existing) {
+      existing.parentNode.removeChild(existing);
+    }
+  }
+
+  /** Marks or clears \`data-attention\` and its highlight (treePage.ts,
+   * \`needsAttention\`): the one thing \`attentionNodes\` reads to find
+   * the next node that needs the owner. */
+  function patchAttention(row, n) {
+    var needs = n.own.owner > 0 || n.own.decisions > 0;
+    if (needs) row.setAttribute("data-attention", "");
+    else row.removeAttribute("data-attention");
+    var body = ownRowBody(row);
+    if (body) body.classList.toggle("attention", needs);
+  }
+
+  /** Updates "Next node that needs you (N)" to the skeleton's own
+   * total (treePage.ts, \`nextAttentionControl\`): the button's label
+   * and \`disabled\` state. \`goToNextAttention\` itself reads
+   * \`data-attention\` on each row, patched by \`patchAttention\` above,
+   * so it finds a newly-attention node with no reload either way. */
+  function patchAttentionControl(nodes) {
+    var button = document.querySelector("[data-next-attention]");
+    if (!button) return;
+    var total = 0;
+    for (var i = 0; i < nodes.length; i++) {
+      var own = nodes[i].own;
+      if (own.owner > 0 || own.decisions > 0) total++;
+    }
+    button.textContent =
+      total > 0
+        ? "Next node that needs you (" + total + ")"
+        : "Nothing needs you";
+    button.disabled = total === 0;
+  }
+
+  /** Patches one row's always-present fields (badge, title, stage)
+   * from its skeleton entry, together with the marks the owner's
+   * attention and D222's quasi-status depend on: whether it needs the
+   * owner, its below-counts flags, and its own recently-finished flag
+   * (node P5-N037). What is left — the outcome, the hold's reason,
+   * open decisions — is "the tree without its prose" (the
+   * specification's "Terms introduced") and stays as it was until a
+   * real reload. */
+  function patchRow(row, n) {
+    var title = row.querySelector(".row-title");
+    if (title) title.textContent = n.title;
+    var badge = row.querySelector("[data-class]");
+    if (badge) {
+      badge.setAttribute("data-class", n.status);
+      badge.setAttribute("class", "badge c-" + n.status);
+      badge.setAttribute("title", CLASS_LABEL[n.status] || n.status);
+      badge.textContent = BADGE_TEXT[n.status] || n.status;
+    }
+    var stage = row.querySelector(".stage");
+    if (stage) {
+      stage.textContent = n.stage === "done" ? "done" : "[" + n.stage + "]";
+    }
+    patchOwnQuasi(row, n);
+    patchBelowFlags(row, n);
+    patchAttention(row, n);
+  }
+
+  /** Fetches the skeleton and patches the rendered rows against it in
+   * place, in lieu of fetching the whole page (node P5-N020, X3).
+   * Answers whether it could: false when there is no tree base, the
+   * fetch failed, or a node was added or removed since the rows were
+   * rendered — the one case this patch does not attempt, left to the
+   * whole-page fetch it falls back to. */
+  /** Patches the rendered rows against an already-fetched skeleton
+   * (node P5-N020, X3; also used in place by a write's own answer,
+   * node P5-N021, X4). False without patching anything: there is no
+   * tree on this page, the skeleton carries no \`nodes\`, or a node was
+   * added or removed since the rows were rendered — the one case this
+   * does not attempt. */
+  function patchRowsFrom(data) {
+    if (!data || !data.nodes) return false;
+    if (!document.querySelector("[data-tree]")) return false;
+    var rows = {};
+    var existing = document.querySelectorAll("li[data-node]");
+    for (var i = 0; i < existing.length; i++) {
+      rows[existing[i].getAttribute("data-node")] = existing[i];
+    }
+    var seen = {};
+    for (var j = 0; j < data.nodes.length; j++) {
+      var id = data.nodes[j].id;
+      seen[id] = true;
+      if (!rows[id]) return false; // a node added: fall back
+    }
+    for (var rowId in rows) {
+      if (Object.prototype.hasOwnProperty.call(rows, rowId) && !seen[rowId]) {
+        return false; // a node removed: fall back
+      }
+    }
+    for (var k = 0; k < data.nodes.length; k++) {
+      patchRow(rows[data.nodes[k].id], data.nodes[k]);
+    }
+    patchAttentionControl(data.nodes);
+    var shaEl = document.querySelector("[data-sha]");
+    if (shaEl && data.sha) shaEl.textContent = data.sha;
+    var fetchedEl = document.querySelector("[data-fetched]");
+    if (fetchedEl && data.fetchedAt) fetchedEl.textContent = data.fetchedAt;
+    rememberFoldState();
+    return true;
+  }
+
+  /** Fetches the skeleton and patches the rendered rows against it in
+   * place, in lieu of fetching the whole page (node P5-N020, X3). */
+  function patchFromSkeleton() {
+    var base = treeBase();
+    if (!base) return Promise.resolve(false);
+    return fetch(base, { credentials: "same-origin" })
+      .then(function (res) {
+        return res.ok ? res.json() : null;
+      })
+      .then(function (data) {
+        return patchRowsFrom(data);
+      })
+      .catch(function () {
+        return false;
+      });
+  }
+
+  /** The whole-page fetch (section 3's original behaviour): every
+   * poll-triggered "Update" click (\`force\`), and the fallback from
+   * \`patchFromSkeleton\` when the node set itself changed. */
+  function replaceWholePage() {
     var scrollX = window.scrollX;
     var scrollY = window.scrollY;
     var folds = detailsState();
@@ -476,6 +861,7 @@ export const VIEW_APP_SCRIPT = `(function () {
         document.title = doc.title;
         document.body.innerHTML = doc.body.innerHTML;
         restoreDetailsState(folds);
+        attachFoldListeners();
         window.scrollTo(scrollX, scrollY);
         if (selected) selectNode(selected);
         checkChangedSince();
@@ -483,6 +869,20 @@ export const VIEW_APP_SCRIPT = `(function () {
       .catch(function () {
         // Left as it was; the next poll tries again.
       });
+  }
+
+  function replacePage(force) {
+    if (!force && hasTypedText()) {
+      showChangedBanner();
+      return;
+    }
+    if (force) {
+      replaceWholePage();
+      return;
+    }
+    patchFromSkeleton().then(function (applied) {
+      if (!applied) replaceWholePage();
+    });
   }
 
   function poll() {
@@ -512,6 +912,8 @@ export const VIEW_APP_SCRIPT = `(function () {
   }
 
   checkChangedSince();
+  restoreFoldState();
+  attachFoldListeners();
 
   // The owner's actions (criteria 7-10): one click of a decision's or
   // a node's action form takes over the submit, shows at once that it
@@ -585,6 +987,54 @@ export const VIEW_APP_SCRIPT = `(function () {
     return data;
   }
 
+  /** The \`main\` carrying one node's own page, tagged with its id
+   * (../view/nodePage.ts, \`renderNodePage\`), or null off that page. */
+  function nodeMainFor(id) {
+    var all = document.querySelectorAll("main[data-node-main]");
+    for (var i = 0; i < all.length; i++) {
+      if (all[i].getAttribute("data-node-main") === id) return all[i];
+    }
+    return null;
+  }
+
+  /** Every element naming \`id\` as an open decision, removed: the
+   * tree's own per-node and project-decision lists are the one place
+   * closing a decision does not already refresh by replacing a panel
+   * or a node page whole (below). */
+  function removeOpenDecision(id) {
+    var all = document.querySelectorAll("[data-open-decision]");
+    for (var i = 0; i < all.length; i++) {
+      if (
+        all[i].getAttribute("data-open-decision") === id &&
+        all[i].parentNode
+      ) {
+        all[i].parentNode.removeChild(all[i]);
+      }
+    }
+  }
+
+  /** A write's own answer (node P5-N021, X4 of the specification of
+   * P5-N003): the changed node's panel and page, and the tree's
+   * counts, patched in place wherever this page carries them. No
+   * whole page is fetched for a write that succeeds. */
+  function applyWriteAnswer(data) {
+    patchRowsFrom(data.tree);
+    if (data.decisionClosed) removeOpenDecision(data.decisionClosed);
+    var panel = panelContainer();
+    if (
+      data.node &&
+      data.panel &&
+      panel &&
+      panel.getAttribute("data-selected") === data.node
+    ) {
+      panel.innerHTML = data.panel;
+    }
+    if (data.node && data.main) {
+      var main = nodeMainFor(data.node);
+      if (main) main.innerHTML = data.main;
+    }
+  }
+
   document.addEventListener("submit", function (ev) {
     var form = ev.target;
     if (!form || typeof form.matches !== "function") return;
@@ -619,20 +1069,12 @@ export const VIEW_APP_SCRIPT = `(function () {
             return Promise.reject({ html: html });
           });
         }
-        return res.text().then(function (html) {
-          return { url: res.url, html: html };
-        });
+        return res.json();
       })
-      .then(function (success) {
+      .then(function (data) {
         pending = false;
-        var doc = new DOMParser().parseFromString(success.html, "text/html");
-        document.title = doc.title;
-        document.body.innerHTML = doc.body.innerHTML;
-        try {
-          window.history.replaceState(null, doc.title, success.url);
-        } catch (e) {
-          // No history support: the address bar simply stays as it was.
-        }
+        setFormsDisabled(false);
+        applyWriteAnswer(data);
       })
       .catch(function (err) {
         window.clearTimeout(timer);
