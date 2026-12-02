@@ -155,6 +155,28 @@ describe("runFireCheck", () => {
     });
   });
 
+  it("fires with text naming the node, the step and the step's repository, and no commit (P2-N145)", async () => {
+    const repo = repoWith(baseState(), ENABLED_SETTINGS);
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+    });
+    let text: string | undefined;
+    await runFireCheck(
+      store,
+      fakeRuntime(repo, async (_trigId, _token, firedText) => {
+        text = firedText;
+        return OK_RESPONSE;
+      }),
+      { session: "session_x" },
+    );
+
+    expect(text).toBe(
+      `Node P2-N001, step execute, repository ${SERVICE_REPO}.`,
+    );
+  });
+
   it("writes no fired-session line when the call fails", async () => {
     const repo = repoWith(baseState(), ENABLED_SETTINGS);
     const store = new StateStore({
