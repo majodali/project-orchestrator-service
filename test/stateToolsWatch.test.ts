@@ -144,6 +144,58 @@ describe("the watch check behind the ordinary state tools", () => {
     ]);
   });
 
+  it("task_open's answer for a node carrying three live watches is byte-identical to the same answer with none, once the write's own fresh commit sha is set aside (criterion 7)", async () => {
+    const watchesRepo = repoWith(sampleState());
+    watchesRepo.setFile(
+      SHA_A,
+      journalPathFor(NOW),
+      [
+        watchSetLine({ id: "WA-001", condition: { type: "decision" } }),
+        watchSetLine({
+          id: "WA-002",
+          condition: { type: "task", status: "blocked" },
+        }),
+        watchSetLine({
+          id: "WA-003",
+          condition: { type: "task", status: "needs-judgment" },
+        }),
+      ].join("\n") + "\n",
+    );
+    const { app: appWithWatches } = appOver(
+      watchesRepo,
+      new FakeMailboxComments(),
+    );
+    const withWatches = await call(appWithWatches, "task_open", {
+      nodeId: "P1-N006",
+      step: "execute",
+      session: "session_implementer",
+    });
+    expect(withWatches.isError).toBeUndefined();
+
+    const bareRepo = repoWith(sampleState());
+    const { app: appBare } = appOver(bareRepo, new FakeMailboxComments());
+    const withoutWatches = await call(appBare, "task_open", {
+      nodeId: "P1-N006",
+      step: "execute",
+      session: "session_implementer",
+    });
+    expect(withoutWatches.isError).toBeUndefined();
+
+    // The two answers differ only in the write's own fresh commit sha
+    // (the journal each commits onto differs by the three watch-set
+    // lines, so the new commit hashes differently) — never in the
+    // node's record or the claim's envelope, which the watch tier does
+    // not touch. Redacting each answer's own sha before comparing
+    // proves that: the live watches add not one byte elsewhere.
+    const shaOf = (result: { structuredContent?: Record<string, unknown> }) =>
+      result.structuredContent!.sha as string;
+    const redact = (text: string, sha: string): string =>
+      text.split(sha).join("<SHA>");
+    expect(redact(withWatches.content[0]!.text, shaOf(withWatches))).toBe(
+      redact(withoutWatches.content[0]!.text, shaOf(withoutWatches)),
+    );
+  });
+
   it("fires a decision watch when decision_open opens a decision on the node", async () => {
     const repo = repoWith(sampleState());
     repo.setFile(

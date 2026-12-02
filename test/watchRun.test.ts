@@ -112,6 +112,70 @@ describe("runWatchCheck", () => {
     expect(parsed.watchUnanswered).toEqual([]);
   });
 
+  it("writes watch-fired before calling GitHub, not after (criterion 5)", async () => {
+    const repo = repoWith(WATCH_SET_LINE);
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+    });
+    let firedLineSeenBeforeCall = false;
+    const orderCheckingMailboxComments: MailboxComments = {
+      async post(ref: string, body: string) {
+        const parsed = parseWatchJournal(
+          await store.readJournalAt(await store.headSha()),
+        );
+        firedLineSeenBeforeCall = parsed.watchFired.some((f) => f.id === body);
+        return { id: 1, htmlUrl: `https://github.com/${ref}#issuecomment-1` };
+      },
+      async checkOpenDraft() {},
+    };
+    const diff: WriteDiff = {
+      ...EMPTY_DIFF,
+      stageChanges: [{ node: "P1-N001", from: "executing", to: "done" }],
+    };
+    await runWatchCheck(
+      store,
+      runtimeOver(repo, orderCheckingMailboxComments),
+      diff,
+    );
+
+    expect(firedLineSeenBeforeCall).toBe(true);
+  });
+
+  it("a crash between the watch-fired line and the GitHub call loses the wake rather than posting twice: the next check never retries it (criterion 5)", async () => {
+    const firedButUncalled = JSON.stringify({
+      ts: "2026-12-01T23:00:00Z",
+      event: "watch-fired",
+      id: "WA-001",
+      node: "P1-N001",
+      mailbox: "majodali/project-orchestrator#149",
+      cause: "stage reached done",
+    });
+    // As if the process had already appended watch-fired and then
+    // crashed before the GitHub call ever ran (or before its result
+    // was recorded): no watch-unanswered line follows.
+    const repo = repoWith([WATCH_SET_LINE, firedButUncalled].join("\n"));
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+    });
+    const mailboxComments = new FakeMailboxComments();
+    const diff: WriteDiff = {
+      ...EMPTY_DIFF,
+      stageChanges: [{ node: "P1-N001", from: "executing", to: "done" }],
+    };
+    await runWatchCheck(store, runtimeOver(repo, mailboxComments), diff);
+
+    expect(mailboxComments.calls).toEqual([]);
+    const parsed = parseWatchJournal(
+      await store.readJournalAt(await store.headSha()),
+    );
+    expect(parsed.watchFired).toHaveLength(1);
+    expect(parsed.watchUnanswered).toEqual([]);
+  });
+
   it("still writes watch-fired, and records unanswered, when GitHub refuses the post (criterion 5)", async () => {
     const repo = repoWith(WATCH_SET_LINE);
     const store = new StateStore({
