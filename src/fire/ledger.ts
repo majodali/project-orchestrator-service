@@ -28,6 +28,26 @@ export interface Fire429Line {
   readonly retryAfter: string;
 }
 
+/** Written for a fire whose `fired` line went on to answer no session
+ * at all (P2-N154, criterion 1): the call failed with something other
+ * than the 429 `Fire429Line` already covers, or it answered 2xx with
+ * no session identifier. Tied to its `fired` line the same way
+ * `FiredSessionLine` is, by `ts`, `node`, `step` and `task` — the two
+ * lines are mutually exclusive outcomes of the same fire. */
+export interface FireNoSessionLine {
+  readonly ts: string;
+  readonly node: string;
+  readonly step: string;
+  readonly task: string;
+  readonly reason: "call-failed" | "no-session-id";
+  /** The call's HTTP status, when the failure was one; null for
+   * `no-session-id`, whose call answered 2xx. */
+  readonly status: number | null;
+  /** Bounded the same way `src/fire/client.ts`'s `safeText` bounds a
+   * response body: never the full body, never a token. */
+  readonly detail: string;
+}
+
 /** Written after a successful fire call, tied to the `fired` line
  * that preceded it by matching `ts`, `node`, `step` and `task`: the
  * provenance gap D127 and P2-N047's record named — which session a
@@ -87,6 +107,7 @@ export interface ParsedJournal {
   readonly fired: readonly FiredLine[];
   readonly fire429: readonly Fire429Line[];
   readonly firedSession: readonly FiredSessionLine[];
+  readonly fireNoSession: readonly FireNoSessionLine[];
   readonly mergeWatchOpens: readonly MergeWatchLine[];
   readonly mergeWatchCloses: readonly MergeWatchCloseLine[];
 }
@@ -256,6 +277,7 @@ export function parseJournal(text: string): ParsedJournal {
   const fired: FiredLine[] = [];
   const fire429: Fire429Line[] = [];
   const firedSession: FiredSessionLine[] = [];
+  const fireNoSession: FireNoSessionLine[] = [];
   const mergeWatchOpens: MergeWatchLine[] = [];
   const mergeWatchCloses: MergeWatchCloseLine[] = [];
   for (const rawLine of text.split("\n")) {
@@ -308,6 +330,25 @@ export function parseJournal(text: string): ParsedJournal {
         sessionUrl: obj.sessionUrl,
       });
     } else if (
+      obj.event === "fire-no-session" &&
+      isString(obj.ts) &&
+      isString(obj.node) &&
+      isString(obj.step) &&
+      isString(obj.task) &&
+      (obj.reason === "call-failed" || obj.reason === "no-session-id") &&
+      (obj.status === null || typeof obj.status === "number") &&
+      isString(obj.detail)
+    ) {
+      fireNoSession.push({
+        ts: obj.ts,
+        node: obj.node,
+        step: obj.step,
+        task: obj.task,
+        reason: obj.reason,
+        status: obj.status,
+        detail: obj.detail,
+      });
+    } else if (
       obj.event === "merge-watch" &&
       isString(obj.ts) &&
       isString(obj.repository) &&
@@ -343,7 +384,14 @@ export function parseJournal(text: string): ParsedJournal {
       });
     }
   }
-  return { fired, fire429, firedSession, mergeWatchOpens, mergeWatchCloses };
+  return {
+    fired,
+    fire429,
+    firedSession,
+    fireNoSession,
+    mergeWatchOpens,
+    mergeWatchCloses,
+  };
 }
 
 /** Every `state-written` line whose `note` begins `task_open `

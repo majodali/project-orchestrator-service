@@ -221,12 +221,21 @@ describe("the fire check after the view's own writes", () => {
     });
 
     expect(res.status).toBe(200);
-    // The hold-lift itself committed, and the fired line committed
-    // before the token read failed (criterion 2): a lost fire, not a
-    // reason to fail or undo the write.
-    expect(repo.commits).toHaveLength(2);
-    const fired = journalAtHead(repo).filter((l) => l.event === "fired");
+    // The hold-lift itself committed, the fired line committed before
+    // the token read failed (criterion 2), and the token failure is
+    // itself recorded as a fire-no-session line (P2-N154, criterion
+    // 1): a lost fire, not a reason to fail or undo the write.
+    expect(repo.commits).toHaveLength(3);
+    const journal = journalAtHead(repo);
+    const fired = journal.filter((l) => l.event === "fired");
     expect(fired).toHaveLength(1);
+    const fireNoSession = journal.filter((l) => l.event === "fire-no-session");
+    expect(fireNoSession).toHaveLength(1);
+    expect(fireNoSession[0]).toMatchObject({
+      reason: "call-failed",
+      status: null,
+      detail: "secrets manager unreachable",
+    });
   });
 
   it("does not fire when no fire runtime resolves (no fire option, project unreachable in tests)", async () => {

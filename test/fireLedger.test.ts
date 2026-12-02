@@ -65,9 +65,83 @@ describe("parseJournal", () => {
       fired: [],
       fire429: [],
       firedSession: [],
+      fireNoSession: [],
       mergeWatchOpens: [],
       mergeWatchCloses: [],
     });
+  });
+
+  it("reads a fire-no-session line, call-failed and no-session-id alike (P2-N154)", () => {
+    const text = [
+      JSON.stringify({
+        ts: "2026-12-02T05:29:26Z",
+        event: "fire-no-session",
+        node: "P2-N152",
+        step: "verify",
+        task: "trig_impl",
+        reason: "call-failed",
+        status: 503,
+        detail: "Service Unavailable",
+      }),
+      JSON.stringify({
+        ts: "2026-12-02T06:00:00Z",
+        event: "fire-no-session",
+        node: "P2-N153",
+        step: "execute",
+        task: "trig_impl",
+        reason: "no-session-id",
+        status: null,
+        detail: "the endpoint answered with no session identifier",
+      }),
+    ].join("\n");
+
+    const { fireNoSession } = parseJournal(text);
+    expect(fireNoSession).toEqual([
+      {
+        ts: "2026-12-02T05:29:26Z",
+        node: "P2-N152",
+        step: "verify",
+        task: "trig_impl",
+        reason: "call-failed",
+        status: 503,
+        detail: "Service Unavailable",
+      },
+      {
+        ts: "2026-12-02T06:00:00Z",
+        node: "P2-N153",
+        step: "execute",
+        task: "trig_impl",
+        reason: "no-session-id",
+        status: null,
+        detail: "the endpoint answered with no session identifier",
+      },
+    ]);
+  });
+
+  it("skips a fire-no-session line with a malformed reason or status", () => {
+    const text = [
+      JSON.stringify({
+        ts: "2026-12-02T05:29:26Z",
+        event: "fire-no-session",
+        node: "P2-N152",
+        step: "verify",
+        task: "trig_impl",
+        reason: "something-else",
+        status: null,
+        detail: "x",
+      }),
+      JSON.stringify({
+        ts: "2026-12-02T05:29:26Z",
+        event: "fire-no-session",
+        node: "P2-N152",
+        step: "verify",
+        task: "trig_impl",
+        reason: "call-failed",
+        status: "503",
+        detail: "x",
+      }),
+    ].join("\n");
+    expect(parseJournal(text).fireNoSession).toEqual([]);
   });
 
   it("skips a fired-session line missing a field either shape needs", () => {
