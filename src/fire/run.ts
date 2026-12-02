@@ -93,8 +93,13 @@ async function readSettingsAt(reader: CommitReader, sha: string) {
   }
 }
 
-function fireText(attempt: FireAttempt, sha: string): string {
-  return `Node ${attempt.node.id}, step ${attempt.step}, repository ${attempt.repository}, commit ${sha}.`;
+/** The text a fire carries (P2-N145): the node, the step and the
+ * step's repository, and no commit — a fired session verifies a pull
+ * request at its head, so the coordinating repository's state commit
+ * served nothing and read, to a session in the step's own repository,
+ * as a commit there. */
+function fireText(attempt: FireAttempt): string {
+  return `Node ${attempt.node.id}, step ${attempt.step}, repository ${attempt.repository}.`;
 }
 
 function isoNoMillis(date: Date): string {
@@ -216,7 +221,7 @@ export async function runFireCheck(
       const response = await runtime.fire(
         attempt.ref.trig,
         token,
-        fireText(attempt, read.sha),
+        fireText(attempt),
       );
       // Tied to the `fired` line just written by matching `ts`,
       // `node`, `step` and `task`: the session a fire started
