@@ -22,6 +22,7 @@ import {
   STAGES,
   STEPS,
   TASK_STATUSES,
+  TAKEN_VALUES,
   holdSchema,
   type Decision,
   type Node,
@@ -285,6 +286,9 @@ function authorize(
 const nodeId = z
   .string()
   .regex(/^P\d+-N\d+$/, "a node identifier, P<plan>-N<seq>");
+const decisionIdField = z
+  .string()
+  .regex(/^(?:D\d{3,}|RU-\d{3,})$/, "a decision identifier, Dnnn or RU-nnn");
 const sessionField = z
   .string()
   .optional()
@@ -700,6 +704,7 @@ export function registerStateTools(
               rationale: d.rationale,
               task: origin.task,
               session: origin.session,
+              ...(d.replaces ? { replaces: d.replaces } : {}),
             };
           }),
         });
@@ -1353,11 +1358,26 @@ export function registerStateTools(
           .describe(
             "The repository this claim is for: refused when the node resolves to another, naming which.",
           ),
+        taken: z
+          .enum(TAKEN_VALUES)
+          .optional()
+          .describe(
+            'Which of the three ways took the task. Left out, it is read as "service" from a fired or fired-session journal event for this node and step; without one, the call must name it.',
+          ),
         session: sessionField,
       },
     },
     async (input) =>
       run(async () => {
+        const preRead = await store().read();
+        if (preRead.state === null) {
+          return toolError(
+            `orchestration/state.json at ${preRead.sha} does not validate:\n${findingsText(preRead.findings)}`,
+          );
+        }
+        const { fired, firedSession } = parseJournal(
+          await store().readJournalAt(preRead.sha),
+        );
         let opened: OpenResult | null = null;
         let after: State | null = null;
         const result = await store().write(
@@ -1369,6 +1389,8 @@ export function registerStateTools(
               nextTaskId(state),
               timestamp(now),
               baseSha,
+              fired,
+              firedSession,
             );
             after = state;
             return opened.event;
@@ -1817,14 +1839,33 @@ export function registerStateTools(
       description:
         "Records a question for the owner on a node, or on the project, with its " +
         "options and default, and commits. The view shows it under its node. " +
+        "With `replaces`, the identifier of one closed decision, this one is " +
+        "opened on that decision's own node unless `nodeId` is given, and carries " +
+        "its question unless `question` is given; refused if that decision is " +
+        "still open or is already replaced, naming the one that governs. Neither " +
+        "decision's other fields change now — the old one is marked `replacedBy` " +
+        "only when this one closes (P2-N129). Nothing here computes what depended " +
+        "on the old decision's answer — which nodes, tasks or other decisions " +
+        "cited it; that is P3-N028's work, not this tool's. " +
         WARNINGS_NOTE +
         " On a project decision (`nodeId` null), every warning is counted: there " +
         "is no node to answer in full.",
       inputSchema: {
         nodeId: nodeId
           .nullable()
-          .describe("The node, or null for a project decision."),
-        question: z.string().min(1),
+          .optional()
+          .describe(
+            "The node, or null for a project decision. Defaults to the " +
+              "replaced decision's own node when `replaces` is given.",
+          ),
+        question: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            "Required unless `replaces` is given, whose question this " +
+              "inherits by default.",
+          ),
         options: z.array(z.string().min(1)).optional(),
         default: z
           .string()
@@ -1832,6 +1873,12 @@ export function registerStateTools(
           .describe("The recommended answer; required for an open decision."),
         rationale: z.string().optional(),
         source: z.string().optional().describe("Where the full text is."),
+        replaces: decisionIdField
+          .optional()
+          .describe(
+            "The identifier of one closed decision this one replaces. " +
+              "Defaults this decision's node and question from it.",
+          ),
         ...authorityFields,
         session: sessionField,
       },
@@ -1843,17 +1890,42 @@ export function registerStateTools(
           input,
           `${input.nodeId ?? "project"}: decision opened`,
           (state) => {
+            let old: Decision | undefined;
+            if (input.replaces !== undefined) {
+              old = state.decisions.find((x) => x.id === input.replaces);
+              if (!old)
+                throw new NotFoundError(`no decision ${input.replaces}`);
+              if (old.chosen === null) {
+                throw new NotFoundError(
+                  `refused: ${input.replaces} is open; only a closed decision can be replaced`,
+                );
+              }
+              if (old.replacedBy) {
+                throw new NotFoundError(
+                  `refused: ${input.replaces} is already replaced by ${old.replacedBy}, which governs`,
+                );
+              }
+            }
+            const resolvedNode =
+              input.nodeId !== undefined ? input.nodeId : (old?.node ?? null);
             if (
-              input.nodeId !== null &&
-              !state.nodes.some((x) => x.id === input.nodeId)
+              resolvedNode !== null &&
+              !state.nodes.some((x) => x.id === resolvedNode)
             ) {
-              throw new NotFoundError(`no node ${input.nodeId}`);
+              throw new NotFoundError(`no node ${resolvedNode}`);
+            }
+            const question =
+              input.question !== undefined ? input.question : old?.question;
+            if (question === undefined) {
+              throw new NotFoundError(
+                "refused: question is required unless `replaces` names a decision to inherit it from",
+              );
             }
             id = nextDecisionId(state);
             const decision: Decision = {
               id,
-              node: input.nodeId,
-              question: input.question,
+              node: resolvedNode,
+              question,
               options: input.options ?? [],
               default: input.default,
               chosen: null,
@@ -1863,13 +1935,15 @@ export function registerStateTools(
               ownerWords: null,
               standing: false,
               source: input.source ?? null,
+              replaces: input.replaces ?? null,
+              replacedBy: null,
             };
             state.decisions.push(decision);
             return {
               task: null,
-              node: input.nodeId,
+              node: resolvedNode,
               session: input.session ?? null,
-              note: `decision_open ${id}: ${input.question}`,
+              note: `decision_open ${id}: ${question}${input.replaces ? `, replacing ${input.replaces}` : ""}`,
             };
           },
         );
@@ -1887,7 +1961,7 @@ export function registerStateTools(
         " On a project decision (its own node null), every warning is " +
         "counted: there is no node to answer in full.",
       inputSchema: {
-        decisionId: z.string().regex(/^(?:D\d{3,}|RU-\d{3,})$/),
+        decisionId: decisionIdField,
         chosen: z.string().min(1),
         rationale: z.string().optional(),
         standing: z

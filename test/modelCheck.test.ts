@@ -376,6 +376,97 @@ describe("checkState", () => {
       expect.stringContaining("7 D003 is open and carries a decision date"),
     );
   });
+
+  it("checks decision replacement (P2-N129): the target exists and is closed, replacedBy mirrors it, no cycle", () => {
+    const s = state();
+    s.decisions.push(
+      decision({
+        id: "D010",
+        question: "Replaces a decision that does not exist?",
+        chosen: "yes",
+        decided: "2026-12-01",
+        replaces: "D999",
+      }),
+      decision({
+        id: "D020",
+        question: "Still open?",
+        chosen: null,
+        decided: null,
+        default: "yes",
+      }),
+      decision({
+        id: "D021",
+        question: "Replaces the still-open D020?",
+        chosen: "yes",
+        decided: "2026-12-01",
+        replaces: "D020",
+      }),
+      decision({
+        id: "D030",
+        question: "Closed, with no mirroring replacedBy?",
+        chosen: "yes",
+        decided: "2026-11-01",
+      }),
+      decision({
+        id: "D031",
+        question: "Replaces D030, but D030 was not updated?",
+        chosen: "yes",
+        decided: "2026-12-01",
+        replaces: "D030",
+        // D030.replacedBy is left unset, so the pair does not mirror.
+      }),
+      decision({
+        id: "D040",
+        question: "The first half of a replacement cycle?",
+        chosen: "yes",
+        decided: "2026-12-01",
+        replaces: "D041",
+        replacedBy: "D041",
+      }),
+      decision({
+        id: "D041",
+        question: "The second half, replacing D040 back?",
+        chosen: "yes",
+        decided: "2026-12-01",
+        replaces: "D040",
+        replacedBy: "D040",
+      }),
+    );
+    const found = messages(checkState(s).findings, "violation");
+    expect(found).toContainEqual(
+      expect.stringContaining("7 D010 replaces D999, which is not a decision"),
+    );
+    expect(found).toContainEqual(
+      expect.stringContaining("7 D021 replaces D020, which is still open"),
+    );
+    expect(found).toContainEqual(
+      expect.stringContaining(
+        "7 D031 replaces D030, but its replacedBy is unset, not D031",
+      ),
+    );
+    expect(found.some((m) => m.includes("replacement cycle"))).toBe(true);
+  });
+
+  it("accepts a decision that replaces another closed one, with the pair mirrored", () => {
+    const s = state();
+    s.decisions.push(
+      decision({
+        id: "D050",
+        question: "The old answer?",
+        chosen: "the old way",
+        decided: "2026-11-01",
+        replacedBy: "D051",
+      }),
+      decision({
+        id: "D051",
+        question: "The old answer?",
+        chosen: "the new way",
+        decided: "2026-12-01",
+        replaces: "D050",
+      }),
+    );
+    expect(checkState(s).findings).toEqual([]);
+  });
 });
 
 describe("recentlyFinished (D222's quasi-status)", () => {

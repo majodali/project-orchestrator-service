@@ -161,6 +161,7 @@ describe("a cost write drops no field the schema declares", () => {
       pr: "majodali/project-orchestrator-service#1",
       notes: "Imported narrative.",
       docsOnMerge: [{ node: "P1-N001", plan: "docs/plans/first.md" }],
+      taken: "service",
       undeclared: "kept, after the declared fields",
     } as Task;
     const declared = Object.keys(taskSchema.shape).filter(

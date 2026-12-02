@@ -6,6 +6,11 @@ import { parseJournal } from "../src/fire/ledger.js";
 import { runFireCheck, type FireRuntime } from "../src/fire/run.js";
 import { journalPathFor, StateStore } from "../src/model/store.js";
 import type { State } from "../src/model/schema.js";
+import type {
+  CommitRequest,
+  CommitResult,
+  GitWriter,
+} from "../src/planRegister/gitWriter.js";
 import { FakeRepository, NOW, SHA_A } from "./support/view.js";
 import { decision, node, stateJson } from "./support/states.js";
 
@@ -554,5 +559,169 @@ describe("runFireCheck", () => {
     // The fired line was still written before the failed call.
     const { fired } = parseJournal(journalAt(repo));
     expect(fired).toHaveLength(1);
+  });
+
+  it("writes a fire-no-session line (reason call-failed) when the call fails with something other than 429 (P2-N154, criterion 1)", async () => {
+    const repo = repoWith(baseState(), ENABLED_SETTINGS);
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+    });
+    await runFireCheck(
+      store,
+      fakeRuntime(repo, async () => {
+        throw new FireHttpError(
+          "fire trig_impl failed with HTTP 503",
+          503,
+          null,
+          "Service Unavailable",
+        );
+      }),
+      { session: "session_x" },
+    );
+    const { fired, fireNoSession } = parseJournal(journalAt(repo));
+    expect(fired).toHaveLength(1);
+    expect(fireNoSession).toHaveLength(1);
+    expect(fireNoSession[0]).toMatchObject({
+      ts: fired[0]?.ts,
+      node: "P2-N001",
+      step: "execute",
+      task: "trig_impl",
+      reason: "call-failed",
+      status: 503,
+      detail: "Service Unavailable",
+    });
+  });
+
+  it("bounds a call failure's detail and carries no token (P2-N154, criterion 1)", async () => {
+    const repo = repoWith(baseState(), ENABLED_SETTINGS);
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+    });
+    const longBody = "x".repeat(1000);
+    await runFireCheck(
+      store,
+      fakeRuntime(repo, async () => {
+        throw new FireHttpError("fire failed", 500, null, longBody);
+      }),
+      { session: null },
+    );
+    const { fireNoSession } = parseJournal(journalAt(repo));
+    expect(fireNoSession[0]?.detail.length).toBeLessThanOrEqual(500);
+    expect(fireNoSession[0]?.detail).not.toContain("sk-ant-oat01");
+  });
+
+  it("writes a fire-no-session line (reason no-session-id) when the call answers with no session identifier (P2-N154, criterion 1)", async () => {
+    const repo = repoWith(baseState(), ENABLED_SETTINGS);
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+    });
+    await runFireCheck(
+      store,
+      fakeRuntime(repo, async () => ({
+        type: "routine_fire",
+        claudeCodeSessionId: "",
+        claudeCodeSessionUrl: "",
+      })),
+      { session: null },
+    );
+    const { fired, firedSession, fireNoSession } = parseJournal(
+      journalAt(repo),
+    );
+    expect(fired).toHaveLength(1);
+    expect(firedSession).toHaveLength(0);
+    expect(fireNoSession).toHaveLength(1);
+    expect(fireNoSession[0]).toMatchObject({
+      node: "P2-N001",
+      step: "execute",
+      task: "trig_impl",
+      reason: "no-session-id",
+      status: null,
+    });
+  });
+
+  /** A `GitWriter` whose `commitFiles` fails the first `failTimes`
+   * calls matching `shouldFail`, then delegates to `repo` as normal —
+   * used to exercise the fired-session append's own retry (P2-N154,
+   * criterion 2), independent of `appendJournalLine`'s existing
+   * `GitConflictError` retry. */
+  function writerFailingOn(
+    repo: FakeRepository,
+    shouldFail: (request: CommitRequest) => boolean,
+    failTimes: number,
+  ): GitWriter {
+    let remaining = failTimes;
+    return {
+      commitFiles: async (request: CommitRequest): Promise<CommitResult> => {
+        if (remaining > 0 && shouldFail(request)) {
+          remaining -= 1;
+          throw new Error("transient write failure");
+        }
+        return repo.commitFiles(request);
+      },
+    };
+  }
+
+  const isFiredSessionWrite = (request: CommitRequest): boolean =>
+    request.message.startsWith("fire-session ");
+
+  it("retries the fired-session append once and succeeds (P2-N154, criterion 2)", async () => {
+    const repo = repoWith(baseState(), ENABLED_SETTINGS);
+    const store = new StateStore({
+      reader: repo,
+      writer: writerFailingOn(repo, isFiredSessionWrite, 1),
+      now: () => NOW,
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await runFireCheck(
+      store,
+      fakeRuntime(repo, async () => OK_RESPONSE),
+      { session: null },
+    );
+
+    expect(errorSpy).not.toHaveBeenCalled();
+    errorSpy.mockRestore();
+    const { fired, firedSession, fireNoSession } = parseJournal(
+      journalAt(repo),
+    );
+    expect(fired).toHaveLength(1);
+    expect(firedSession).toHaveLength(1);
+    expect(fireNoSession).toHaveLength(0);
+  });
+
+  it("logs the session identifier when the fired-session append fails twice, without throwing or writing fire-no-session (P2-N154, criterion 2)", async () => {
+    const repo = repoWith(baseState(), ENABLED_SETTINGS);
+    const store = new StateStore({
+      reader: repo,
+      writer: writerFailingOn(repo, isFiredSessionWrite, 2),
+      now: () => NOW,
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await expect(
+      runFireCheck(
+        store,
+        fakeRuntime(repo, async () => OK_RESPONSE),
+        {
+          session: null,
+        },
+      ),
+    ).resolves.toBeUndefined();
+
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(String(errorSpy.mock.calls[0]?.[0])).toContain("session_fired");
+    errorSpy.mockRestore();
+    const { fired, firedSession, fireNoSession } = parseJournal(
+      journalAt(repo),
+    );
+    expect(fired).toHaveLength(1);
+    expect(firedSession).toHaveLength(0);
+    expect(fireNoSession).toHaveLength(0);
   });
 });

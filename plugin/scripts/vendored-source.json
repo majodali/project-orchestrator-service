@@ -1,0 +1,8 @@
+{
+  "repository": "majodali/project-orchestrator",
+  "commit": "0567b6a5693dc4aa2073a9067e205dde635a6bc3",
+  "files": [
+    "plugin/scripts/task_cost_hook.ts",
+    "plugin/scripts/lib/task-cost.ts"
+  ]
+}

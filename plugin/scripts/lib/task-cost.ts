@@ -1,18 +1,28 @@
 // Generated from plugin/scripts/lib/task-cost.ts in majodali/project-orchestrator by vendor_cost_hook.ts (RU-012) - do not edit here; edit the source and re-run.
 /**
  * Measures what a task cost from a Claude Code session transcript (the
- * rebuild plan, "Cost capture"; owner, 2026-11-11): the tokens by type
- * and the model, from the close of the session's previous task, or
- * from the start of the session when there is none, to the end of the
- * transcript.
+ * rebuild plan, "Cost capture"; owner, 2026-11-11), over one of two
+ * windows, both running to the end of the transcript (D229): from the
+ * task's own claim (`task_open`) for a task taken "assistant", and
+ * otherwise from the close of the session's previous task, or from the
+ * start of the session when there is none — the window of 2026-11-16,
+ * below.
  *
- * Not from the task's claim (owner, 2026-11-16). A session reads the
- * plan, the node's documents and the pull request before it claims,
- * and a verification's claim came seconds before its close: counting
- * from the claim left that work in no task's cost. Counting from the
- * previous close puts every token of a session in exactly one task. A
- * task opened inside another (a trial on a scratch node) takes what
- * came before its close, and the outer task the rest.
+ * Not from the task's claim, by default (owner, 2026-11-16). A session
+ * reads the plan, the node's documents and the pull request before it
+ * claims, and a verification's claim came seconds before its close:
+ * counting from the claim left that work in no task's cost. Counting
+ * from the previous close puts every token of a session in exactly one
+ * task. A task opened inside another (a trial on a scratch node) takes
+ * what came before its close, and the outer task the rest.
+ *
+ * An attached assistant session reads those same things before an
+ * earlier task's claim, not this one's: it is already open, working
+ * through its own backlog, when it claims the next task. Counting from
+ * this task's own claim (D229) does not lose that reading — the
+ * previous task's window already holds it — and keeps what the
+ * session spent choosing and claiming out of every task after the
+ * first.
  *
  * The transcript's format is internal to Claude Code and undocumented,
  * so everything here is tolerant: a line that does not parse or lacks
@@ -39,6 +49,14 @@ export interface TaskCost {
   model: string | null;
   /** How many model messages were counted. */
   messages: number;
+}
+
+/** The three ways a task is taken (CLAUDE.md, Delegated tasks;
+ * docs/process/how-we-work.md, The three ways a task is taken). */
+export type Taken = "service" | "assistant" | "delegated";
+
+function isTaken(value: unknown): value is Taken {
+  return value === "service" || value === "assistant" || value === "delegated";
 }
 
 type Entry = Record<string, unknown>;
@@ -85,17 +103,24 @@ function resultText(block: Entry): string {
   return JSON.stringify(content ?? "");
 }
 
+export interface Claim {
+  index: number;
+  timestamp: string | null;
+  /** What the call itself gave as `taken`, read from the `task_open`
+   * call's own input: null when it gave none (a `"service"` claim
+   * needs none, criterion 2). */
+  taken: Taken | null;
+}
+
 /**
  * Where the task was claimed: the index and time of the `task_open`
- * call whose result names the task, the last one if several do.
+ * call whose result names the task, the last one if several do, and
+ * what that call gave as `taken`.
  */
-export function findClaim(
-  entries: Entry[],
-  taskId: string,
-): { index: number; timestamp: string | null } | null {
-  const opens = new Map<string, number>();
+export function findClaim(entries: Entry[], taskId: string): Claim | null {
+  const opens = new Map<string, { index: number; taken: Taken | null }>();
   const names = new RegExp(`"taskId"\\s*:\\s*"${taskId}"`);
-  let found: { index: number; timestamp: string | null } | null = null;
+  let found: Claim | null = null;
   entries.forEach((entry, index) => {
     for (const block of blocks(entry)) {
       if (
@@ -104,7 +129,11 @@ export function findClaim(
         /(^|__)task_open$/.test(block.name) &&
         typeof block.id === "string"
       ) {
-        opens.set(block.id, index);
+        const input = block.input as Entry | undefined;
+        opens.set(block.id, {
+          index,
+          taken: isTaken(input?.taken) ? input.taken : null,
+        });
       }
       if (
         block.type === "tool_result" &&
@@ -113,8 +142,12 @@ export function findClaim(
         names.test(resultText(block))
       ) {
         const at = opens.get(block.tool_use_id)!;
-        const ts = entries[at]!.timestamp;
-        found = { index: at, timestamp: typeof ts === "string" ? ts : null };
+        const ts = entries[at.index]!.timestamp;
+        found = {
+          index: at.index,
+          timestamp: typeof ts === "string" ? ts : null,
+          taken: at.taken,
+        };
       }
     }
   });
@@ -188,19 +221,24 @@ function addUsage(
 }
 
 /**
- * The cost of a task: the main transcript from the close of the
- * previous task on, or from its start, and the subagent transcripts'
- * entries from that time on. Null when the task's claim is not in the
- * transcript: the task was opened by another session, and this one
- * cannot say what it cost.
+ * The cost of a task: the main transcript from its own claim on, for
+ * a task taken "assistant" (D229), or otherwise from the close of the
+ * previous task, or from its start — and the subagent transcripts'
+ * entries from that same time on. Null when the task's claim is not
+ * in the transcript: the task was opened by another session, and this
+ * one cannot say what it cost.
  */
 export function measureTask(
   main: Entry[],
   taskId: string,
   subagents: Entry[][] = [],
 ): TaskCost | null {
-  if (findClaim(main, taskId) === null) return null;
-  const start = findWindowStart(main, taskId);
+  const claim = findClaim(main, taskId);
+  if (claim === null) return null;
+  const start =
+    claim.taken === "assistant"
+      ? { index: claim.index, timestamp: claim.timestamp }
+      : findWindowStart(main, taskId);
   const seen = new Map<string, { usage: Entry; model: string | null }>();
   addUsage(main.slice(start.index), seen);
   for (const entries of subagents) {
