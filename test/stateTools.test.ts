@@ -8,7 +8,7 @@ import {
 } from "../src/model/store.js";
 import type { State } from "../src/model/schema.js";
 import { GitConflictError } from "../src/planRegister/gitWriter.js";
-import { decision, sampleState, stateJson } from "./support/states.js";
+import { decision, node, sampleState, stateJson } from "./support/states.js";
 import {
   FAKE_MCP_TOKEN,
   FakePullRequests,
@@ -714,5 +714,199 @@ describe("the store", () => {
       }),
     ).rejects.toBeInstanceOf(WriteRefusedError);
     expect(good.commits).toHaveLength(0);
+  });
+});
+
+/** `task_next`'s `firedFor` (P2-N122): the node and step a fired
+ * session was fired for, matched on its own session identifier
+ * against the journal's `fired-session` lines, answered first while
+ * it is on offer.
+ *
+ * Criterion 13's matched case cannot be proven against the pull
+ * request's real preview deployment: the preview's own fixture
+ * project, majodali/orchestrator-preview, carries no
+ * `orchestration/journal.jsonl` at all, so no `fired-session` line is
+ * there to match (D325). D325's default (option B) is taken absent an
+ * owner answer: the first test below, exercising the real app over
+ * `createApp` with a fake repository, stands as the matched case's
+ * evidence instead of a live preview call; `scripts/preview-firedfor-check.sh`
+ * proves the unmatched case against the real deployment, where the
+ * empty fixture journal is exactly what the check needs. */
+describe("task_next: firedFor", () => {
+  const SESSION = "session_015Vm2MtBkbHdt6MRTLXRD9J";
+  const SESSION_BODY = "015Vm2MtBkbHdt6MRTLXRD9J";
+
+  function firedSessionLine(node: string, step: string, ts: string): string {
+    return JSON.stringify({
+      ts,
+      event: "fired-session",
+      node,
+      step,
+      task: "trig_impl",
+      sessionId: `cse_${SESSION_BODY}`,
+      sessionUrl: `https://claude.ai/code/${SESSION}`,
+    });
+  }
+
+  /** `repoWith`, plus one `fired-session` line in the journal, well
+   * within the six-hour window of `NOW` (2026-10-30T12:00:00Z). */
+  function repoFiredFor(state: State, firedNode: string, step: string) {
+    const repo = repoWith(state);
+    repo.setFile(
+      SHA_A,
+      journalPathFor(NOW),
+      firedSessionLine(firedNode, step, "2026-10-30T10:00:00Z"),
+    );
+    return repo;
+  }
+
+  it("answers offered, and promotes the fired node and step ahead of tree order, when it is on offer", async () => {
+    const state: State = {
+      schema: 0,
+      project: "majodali/project-orchestrator",
+      nodes: [
+        node({
+          id: "P1-N001",
+          title: "First in tree order",
+          stage: "specified",
+        }),
+        node({ id: "P1-N002", title: "Fired for", stage: "specified" }),
+      ],
+      tasks: [],
+      decisions: [],
+    };
+    const repo = repoFiredFor(state, "P1-N002", "execute");
+    const app = appOver(repo);
+    const result = await call(app, "task_next", {
+      role: "implementer",
+      session: SESSION,
+    });
+    expect(result.isError).toBeUndefined();
+    const content = result.structuredContent!;
+    expect(content.firedFor).toEqual({
+      node: "P1-N002",
+      step: "execute",
+      firedAt: "2026-10-30T10:00:00Z",
+      status: "offered",
+    });
+    expect((content.next as { node: { id: string } }).node.id).toBe("P1-N002");
+    expect(
+      (content.candidates as Array<{ id: string }>).map((c) => c.id),
+    ).toEqual(["P1-N002", "P1-N001"]);
+
+    // The journal is read exactly once for this call: the current
+    // month's file once, and the previous month's once (P2-N133).
+    expect(
+      repo.readCalls.filter((c) => c.path === journalPathFor(NOW)),
+    ).toHaveLength(1);
+    expect(
+      repo.readCalls.filter((c) => c.path.startsWith("orchestration/journal")),
+    ).toHaveLength(2);
+  });
+
+  it("answers claimed when an open task holds the node fired for", async () => {
+    const repo = repoFiredFor(sampleState(), "P1-N004", "execute");
+    const app = appOver(repo);
+    const result = await call(app, "task_next", {
+      role: "implementer",
+      session: SESSION,
+    });
+    expect(result.structuredContent!.firedFor).toEqual({
+      node: "P1-N004",
+      step: "execute",
+      firedAt: "2026-10-30T10:00:00Z",
+      status: "claimed",
+      detail: "task T002 is open on it",
+    });
+    // Not promoted: P1-N006 is still the one candidate offered.
+    expect(
+      (result.structuredContent!.next as { node: { id: string } }).node.id,
+    ).toBe("P1-N006");
+  });
+
+  it("answers not-offered naming the step the node offers instead, when fired for the wrong step", async () => {
+    const repo = repoFiredFor(sampleState(), "P1-N006", "break down");
+    const app = appOver(repo);
+    const result = await call(app, "task_next", {
+      role: "implementer",
+      session: SESSION,
+    });
+    expect(result.structuredContent!.firedFor).toEqual({
+      node: "P1-N006",
+      step: "break down",
+      firedAt: "2026-10-30T10:00:00Z",
+      status: "not-offered",
+      detail: "P1-N006 offers execute, not break down",
+    });
+  });
+
+  it("answers not-offered naming the role that filtered the node", async () => {
+    const repo = repoFiredFor(sampleState(), "P1-N006", "execute");
+    const app = appOver(repo);
+    const result = await call(app, "task_next", {
+      role: "reviewer",
+      session: SESSION,
+    });
+    expect(result.structuredContent!.firedFor).toEqual({
+      node: "P1-N006",
+      step: "execute",
+      firedAt: "2026-10-30T10:00:00Z",
+      status: "not-offered",
+      detail: "P1-N006's step is implementer's, not reviewer's",
+    });
+  });
+
+  it("answers not-offered naming the repository that filtered the node", async () => {
+    const repo = repoFiredFor(sampleState(), "P1-N006", "execute");
+    const app = appOver(repo);
+    const result = await call(app, "task_next", {
+      role: "implementer",
+      repository: "majodali/project-orchestrator-service",
+      session: SESSION,
+    });
+    expect(result.structuredContent!.firedFor).toEqual({
+      node: "P1-N006",
+      step: "execute",
+      firedAt: "2026-10-30T10:00:00Z",
+      status: "not-offered",
+      detail:
+        "P1-N006's repository is majodali/project-orchestrator, not majodali/project-orchestrator-service",
+    });
+  });
+
+  it("omits firedFor, and reads no journal, for a call that passes no session", async () => {
+    const repo = repoFiredFor(sampleState(), "P1-N006", "execute");
+    const app = appOver(repo);
+    const result = await call(app, "task_next", { role: "implementer" });
+    expect(result.structuredContent!.firedFor).toBeUndefined();
+    expect(
+      repo.readCalls.filter((c) => c.path.startsWith("orchestration/journal")),
+    ).toHaveLength(0);
+  });
+
+  it("omits firedFor, and reads no journal, for a session that parses no body (a label)", async () => {
+    const repo = repoFiredFor(sampleState(), "P1-N006", "execute");
+    const app = appOver(repo);
+    const result = await call(app, "task_next", {
+      role: "implementer",
+      session: "scheduled-implementer-P2-N104",
+    });
+    expect(result.structuredContent!.firedFor).toBeUndefined();
+    expect(
+      repo.readCalls.filter((c) => c.path.startsWith("orchestration/journal")),
+    ).toHaveLength(0);
+  });
+
+  it("omits firedFor for a session that matches no fired-session line", async () => {
+    const repo = repoFiredFor(sampleState(), "P1-N006", "execute");
+    const app = appOver(repo);
+    const result = await call(app, "task_next", {
+      role: "implementer",
+      session: "session_someUnrelatedBody0000",
+    });
+    expect(result.structuredContent!.firedFor).toBeUndefined();
+    expect(
+      (result.structuredContent!.next as { node: { id: string } }).node.id,
+    ).toBe("P1-N006");
   });
 });
