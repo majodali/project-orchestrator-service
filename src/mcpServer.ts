@@ -1,9 +1,9 @@
 /**
- * The MCP server: `service_identity`, and the state tools of
+ * The MCP server: `service_identity`, the state tools of
  * src/stateTools.ts, which read and write orchestration/state.json of
  * the coordinating repository through the installed GitHub App (the
- * rebuild plan, milestone 3). Nothing else holds state: no lease, no
- * table.
+ * rebuild plan, milestone 3), and the wake tools of src/wake/tool.ts
+ * (P5-N043). Nothing else holds state: no lease, no table.
  */
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -13,6 +13,8 @@ import { getServiceIdentity } from "./serviceInfo.js";
 import type { InvokedQualifierInfo } from "./serviceInfo.js";
 import { SERVER_INSTRUCTIONS, registerStateTools } from "./stateTools.js";
 import type { StateToolsOptions } from "./stateTools.js";
+import { registerWakeTools } from "./wake/tool.js";
+import type { WakeToolOptions } from "./wake/tool.js";
 
 const identityOutputShape = {
   service: z.string().describe("The service's own name."),
@@ -41,6 +43,8 @@ const identityOutputSchema = z.object(identityOutputShape);
 export interface CreateMcpServerOptions {
   /** Test-only: the state tools' store and clock. */
   state?: StateToolsOptions;
+  /** Test-only: the wake tools' mailbox comment client (P5-N043). */
+  wake?: WakeToolOptions;
   /** The invoked Lambda qualifier, forwarded into `service_identity`;
    * undefined outside Lambda. */
   lambdaQualifier?: InvokedQualifierInfo;
@@ -65,6 +69,7 @@ export const TOOL_NAMES = [
   "task_cost",
   "decision_open",
   "decision_close",
+  "wake_mailbox_probe",
 ] as const;
 
 export function createMcpServer(
@@ -111,6 +116,8 @@ export function createMcpServer(
     ...options.state,
     project: options.state?.project ?? options.project,
   });
+
+  registerWakeTools(server, options.wake);
 
   return server;
 }
