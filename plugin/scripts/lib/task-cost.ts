@@ -282,4 +282,3 @@ export function measureTask(
   }
   return cost;
 }
-// deliberate drift for P2-N156 criterion 2's demonstration; reverted next commit.
