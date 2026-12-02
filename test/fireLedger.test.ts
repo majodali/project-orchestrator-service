@@ -60,6 +60,14 @@ describe("parseJournal", () => {
     ]);
   });
 
+  it("never counts a watch-fired line a bare fire attempt (P5-N043, criterion 10)", () => {
+    const text = [
+      '{"ts":"2026-12-02T00:00:00Z","event":"watch-fired","id":"WA-001","node":"P5-N001","mailbox":"m#1","cause":"x"}',
+      '{"ts":"2026-12-02T00:05:00Z","event":"watch-fired","id":"WA-002","node":"P5-N001","mailbox":"m#1","cause":"y"}',
+    ].join("\n");
+    expect(parseJournal(text).fired).toEqual([]);
+  });
+
   it("reads an empty journal as nothing fired", () => {
     expect(parseJournal("")).toEqual({
       fired: [],

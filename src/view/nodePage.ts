@@ -33,12 +33,14 @@ import {
   claudeSessionUrl,
   classBadge,
   failedWatchesSection,
+  liveWatchesSection,
   nodeHref,
   nodePagePath,
   pullRequestUrl,
   taskPagePath,
 } from "./parts.js";
 import type { FailedWatch } from "./mergeWatchFailures.js";
+import type { LiveWatch } from "../watch/ledger.js";
 
 function field(name: string, heading: string, body: string): string {
   return `<dt>${escapeHtml(heading)}</dt><dd data-field="${name}">${body}</dd>`;
@@ -203,6 +205,7 @@ export function renderNodeMain(
   node: Node,
   commit: PageCommit,
   committed?: string,
+  liveWatches: readonly LiveWatch[] = [],
 ): string {
   const byId = nodesById(state);
   const classes = classifyAll(state);
@@ -302,6 +305,7 @@ export function renderNodeMain(
     nodeActionsSection(node, state),
     decisionsSection(node, state),
     tasksSection(node, state, commit),
+    liveWatchesSection(liveWatches),
   ].join("\n");
 }
 
@@ -315,13 +319,14 @@ export function renderNodePage(
   commit: PageCommit,
   committed?: string,
   failedWatches: readonly FailedWatch[] = [],
+  liveWatches: readonly LiveWatch[] = [],
 ): string {
   const body = [
     pageHeader(commit, nodePagePath(node.id)),
     failedWatchesSection(failedWatches, commit),
     sourceLine(commit, commit.sha),
     `<main data-node-main="${escapeHtml(node.id)}">`,
-    renderNodeMain(state, node, commit, committed),
+    renderNodeMain(state, node, commit, committed, liveWatches),
     "</main>",
   ].join("\n");
   return pageShell(`${node.title} (${node.id})`, body, { script: true });

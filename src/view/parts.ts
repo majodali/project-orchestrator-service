@@ -5,6 +5,8 @@
  */
 
 import { NODE_CLASS_LABELS, type NodeClass } from "../model/check.js";
+import type { LiveWatch } from "../watch/ledger.js";
+import { describeCondition } from "../watch/schema.js";
 import { escapeHtml, viewLink, type PageCommit } from "./html.js";
 import type { FailedWatch } from "./mergeWatchFailures.js";
 
@@ -107,6 +109,27 @@ export function failedWatchesSection(
     "<h2>Failed post-merge checks</h2>",
     '<ul class="plain">',
     ...watches.map((w) => failedWatchLine(w, commit)),
+    "</ul>",
+    "</section>",
+  ].join("\n");
+}
+
+/** One live watch, as a node's page lists it (P5-N043, criterion 11):
+ * who set it, when, why, when it expires and the mailbox it would
+ * wake. */
+function liveWatchLine(w: LiveWatch): string {
+  return `<li data-watch="${escapeHtml(w.id)}"><code>${escapeHtml(w.id)}</code> ${escapeHtml(describeCondition(w.condition))} — ${escapeHtml(w.reason)} (set ${escapeHtml(w.setAt)} by ${escapeHtml(w.session)}, expires ${escapeHtml(w.expiresAt)}, wakes <code>${escapeHtml(w.mailbox)}</code>)</li>`;
+}
+
+/** A node's own live watches (P5-N043, criterion 11): nothing when
+ * there is none. */
+export function liveWatchesSection(watches: readonly LiveWatch[]): string {
+  if (watches.length === 0) return "";
+  return [
+    '<section class="watches" data-watches>',
+    "<h2>Watches</h2>",
+    '<ul class="plain">',
+    ...watches.map((w) => liveWatchLine(w)),
     "</ul>",
     "</section>",
   ].join("\n");

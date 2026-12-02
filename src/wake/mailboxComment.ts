@@ -56,6 +56,11 @@ export interface MailboxComments {
    * `NotAMailboxError` for one that is not, `MailboxCommentError` for
    * anything GitHub itself refused. */
   post(ref: string, body: string): Promise<PostedComment>;
+  /** Confirms `ref` is open and a draft, without posting anything:
+   * `watch_set`'s own validation (P5-N043, criterion 2), the same
+   * check `post` makes before it comments. Throws the same two
+   * errors `post` does. */
+  checkOpenDraft(ref: string): Promise<void>;
 }
 
 async function safeText(res: Response): Promise<string> {
@@ -97,12 +102,10 @@ export class GithubAppMailboxComments implements MailboxComments {
     });
   }
 
-  async post(ref: string, body: string): Promise<PostedComment> {
-    const p = parsePullRequestRef(ref);
-    if (!p) {
-      throw new MailboxCommentError(`${ref} is not owner/repo#number`, 400, "");
-    }
-
+  private async checkOpenDraftParsed(
+    ref: string,
+    p: { owner: string; repo: string; number: number },
+  ): Promise<void> {
     const prRes = await this.call(
       "GET",
       `/repos/${p.owner}/${p.repo}/pulls/${p.number}`,
@@ -121,6 +124,22 @@ export class GithubAppMailboxComments implements MailboxComments {
     const pr = (await prRes.json()) as { state: string; draft?: boolean };
     if (pr.state !== "open") throw new NotAMailboxError(ref, "it is not open");
     if (pr.draft !== true) throw new NotAMailboxError(ref, "it is not a draft");
+  }
+
+  async checkOpenDraft(ref: string): Promise<void> {
+    const p = parsePullRequestRef(ref);
+    if (!p) {
+      throw new MailboxCommentError(`${ref} is not owner/repo#number`, 400, "");
+    }
+    await this.checkOpenDraftParsed(ref, p);
+  }
+
+  async post(ref: string, body: string): Promise<PostedComment> {
+    const p = parsePullRequestRef(ref);
+    if (!p) {
+      throw new MailboxCommentError(`${ref} is not owner/repo#number`, 400, "");
+    }
+    await this.checkOpenDraftParsed(ref, p);
 
     const commentRes = await this.call(
       "POST",
