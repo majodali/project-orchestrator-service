@@ -1250,10 +1250,10 @@ for the next write-triggered fire.
   `fired-session` line next to it (P2-N154): either the call itself
   failed with something other than a 429 (`reason: "call-failed"`,
   with the HTTP `status` when there was one and a bounded `detail`),
-  or it answered 2xx with no session identifier at all (`reason:
-  "no-session-id"`). No owner action is needed — the node stays on
-  offer and the next write's fire check tries it again, the same as
-  any other bare attempt (design 3 still counts it as one). The line
+  or it answered 2xx with no session identifier at all
+  (`reason: "no-session-id"`). No owner action is needed — the node
+  stays on offer and the next write's fire check tries it again, the
+  same as any other bare attempt (design 3 still counts it as one). The line
   only tells this gap apart from one the record could not otherwise
   explain (P2-N113's M1): read its `detail` for why the call failed,
   or its `reason` to see the call succeeded and the answer was simply
