@@ -40,7 +40,12 @@
  *   GET  /view/<owner>/<repo>/version  that project's default branch's
  *        SHA, for a live page's script to poll (P2-N057; the interval,
  *        P5-N002, criterion 1); answered from a short per-project
- *        memory (VERSION_CACHE_MS, below)
+ *        memory (VERSION_CACHE_MS, below), or, for the safety poll's
+ *        own slower and independent `?poll=safety` request (node
+ *        P2-N025, C3), from a separate per-project memory fresh for
+ *        `SAFETY_POLL_MS` instead — one cache every open tab's own
+ *        timer reads, so the route's GitHub calls stay flat whatever
+ *        the number of tabs (criterion 6)
  *   GET  /view/app.js  the view's one first-party script
  *        (src/view/appScript.ts), served with a script content type
  *   GET  /view/go  the project select's own target (node P5-N048,
@@ -105,7 +110,7 @@
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import { getCookie } from "hono/cookie";
 
-import { VIEW_APP_SCRIPT } from "./appScript.js";
+import { SAFETY_POLL_MS, VIEW_APP_SCRIPT } from "./appScript.js";
 import { changedNodesSince } from "../model/check.js";
 import {
   NODE_ACTIONS,
@@ -141,6 +146,11 @@ import {
 } from "../fire/checkSkip.js";
 import { findProject, loadProjectList, parseProjectId } from "../projects.js";
 import type { Project } from "../projects.js";
+import {
+  defaultMarkerOrigin,
+  getDefaultVersionMarker,
+} from "../marker/default.js";
+import type { VersionMarker } from "../marker/default.js";
 import { GitConflictError, GitWriteError } from "../planRegister/gitWriter.js";
 import type { CommitReader } from "../planRegister/registerFetcher.js";
 import {
@@ -211,13 +221,13 @@ import type { MailboxComments } from "../wake/mailboxComment.js";
 import {
   PROJECT_GO_PATH,
   VIEW_APP_SCRIPT_PATH,
-  VIEW_SECURITY_HEADERS,
   escapeHtml,
   pageHeader,
   pageShell,
   projectSelect,
   sourceLine,
   viewLink,
+  viewSecurityHeaders,
 } from "./html.js";
 import { renderNodeMain, renderNodePage } from "./nodePage.js";
 import {
@@ -262,6 +272,11 @@ export interface ProjectOverride {
   /** Test-only: the mailbox comment client (P5-N051, "Discuss with
    * the assistant"). Production uses the App. */
   mailboxComments?: MailboxComments;
+  /** Test-only: the version marker (node P2-N025, C3). Production
+   * builds one over the configured bucket, or serves no marker URL
+   * and writes none when `STATE_BUCKET_NAME` is unset
+   * (src/marker/default.ts). */
+  marker?: VersionMarker;
   showcaseFiles?: ShowcaseFileReader;
 }
 
@@ -298,6 +313,10 @@ export interface ViewOptions {
   /** Test-only: per-project overrides, for a test over more than one
    * project (P2-N057). */
   projects?: ProjectOverride[];
+  /** Test-only: the version marker (node P2-N025, C3). Serves every
+   * project a `projects` entry does not name, the same way `store`
+   * above does. Production builds one over the configured bucket. */
+  marker?: VersionMarker;
   /** Test-only: the showcase file reader (P5-N056). Production uses
    * the App. Not per-project: it takes `owner`/`repo` on each call. */
   showcaseFiles?: ShowcaseFileReader;
@@ -575,6 +594,14 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   const now = options.now ?? (() => new Date());
   const cache = new ShaPathCache();
   const versionCache = new Map<string, { sha: string; at: number }>();
+  /** The safety poll's own cache (node P2-N025, C3, criterion 6):
+   * keyed by project alone, never by tab or session, and fresh for
+   * `SAFETY_POLL_MS`, not `VERSION_CACHE_MS`. Every open tab runs its
+   * own `SAFETY_POLL_MS` timer (appScript.ts), each on its own clock,
+   * but all of them read this one cache, so the route's own GitHub
+   * reads stay at criterion 8's bound — "120 an hour however many
+   * tabs are open" — rather than scaling with the number of tabs. */
+  const safetyVersionCache = new Map<string, { sha: string; at: number }>();
 
   function projectList(): ReturnType<typeof loadProjectList> {
     return loadProjectList(process.env);
@@ -626,6 +653,18 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     options.reader ??
     getDefaultCommitReader(owner, repo);
 
+  /** The version marker (node P2-N025, C3): `undefined` for an
+   * unconfigured deployment, same as `getDefaultVersionMarker` itself
+   * (src/marker/default.ts) — every caller here already treats
+   * `undefined` as "serve/write no marker". */
+  const projectMarkerFn = (
+    owner: string,
+    repo: string,
+  ): VersionMarker | undefined =>
+    overrideFor(owner, repo)?.marker ??
+    options.marker ??
+    getDefaultVersionMarker();
+
   const projectStoreFn = (owner: string, repo: string): StateStore =>
     overrideFor(owner, repo)?.store ??
     options.store ??
@@ -633,7 +672,31 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       reader: projectReader(owner, repo),
       writer: getDefaultGitWriter(owner, repo),
       now,
+      marker: projectMarkerFn(owner, repo),
     });
+
+  /** The marker's presigned URL for a live page (node P2-N025, C3),
+   * or `undefined` with nothing read or written: no marker configured
+   * for this project, or minting the URL failed — either way the
+   * page still renders, and its script polls
+   * `/view/<owner>/<repo>/version` instead (src/view/appScript.ts),
+   * exactly as every page did before this node. */
+  async function markerUrlFor(
+    owner: string,
+    repo: string,
+  ): Promise<string | undefined> {
+    const marker = projectMarkerFn(owner, repo);
+    if (!marker) return undefined;
+    try {
+      return await marker.presignedUrl(owner, repo);
+    } catch (err) {
+      console.error(
+        "version marker presign failed:",
+        err instanceof Error ? err.message : String(err),
+      );
+      return undefined;
+    }
+  }
 
   const projectPullRequestsFn = (owner: string, repo: string): PullRequests =>
     overrideFor(owner, repo)?.pullRequests ??
@@ -910,13 +973,20 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   }
 
   // Headers first, so every `/view` response carries them, refusals
-  // and errors included (V11).
+  // and errors included (V11). `connect-src` widens by one origin
+  // (node P2-N025, C3) only when a marker bucket is configured: the
+  // live script's own fetch of the presigned marker URL names that
+  // bucket's host, not this response's own origin.
   const securityHeaders: MiddlewareHandler = async (c, next) => {
     if (!isViewPath(c.req.path) || SHOWCASE_FILE.test(c.req.path)) {
       return next();
     }
     await next();
-    for (const [name, value] of Object.entries(VIEW_SECURITY_HEADERS)) {
+    const markerOrigin = defaultMarkerOrigin();
+    const headers = viewSecurityHeaders(
+      markerOrigin === undefined ? [] : [markerOrigin],
+    );
+    for (const [name, value] of Object.entries(headers)) {
       c.res.headers.set(name, value);
     }
   };
@@ -1078,12 +1148,16 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     owner: string,
     repo: string,
   ): Promise<Response> {
+    // `?poll=safety` (appScript.ts's `safetyPoll`) reads and writes a
+    // cache of its own, fresh for `SAFETY_POLL_MS` and shared by every
+    // tab, instead of the fast one the main poll's fallback uses: see
+    // `safetyVersionCache` above.
+    const safety = c.req.query("poll") === "safety";
+    const store = safety ? safetyVersionCache : versionCache;
+    const windowMs = safety ? SAFETY_POLL_MS : VERSION_CACHE_MS;
     const key = `${owner}/${repo}`;
-    const cached = versionCache.get(key);
-    if (
-      cached !== undefined &&
-      now().getTime() - cached.at < VERSION_CACHE_MS
-    ) {
+    const cached = store.get(key);
+    if (cached !== undefined && now().getTime() - cached.at < windowMs) {
       return c.json({ sha: cached.sha });
     }
     let source: CommitReader;
@@ -1097,7 +1171,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     }
     try {
       const resolved = await source.resolveRef(undefined);
-      versionCache.set(key, { sha: resolved.sha, at: now().getTime() });
+      store.set(key, { sha: resolved.sha, at: now().getTime() });
       return c.json({ sha: resolved.sha });
     } catch (err) {
       return c.json(
@@ -1167,6 +1241,13 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       const commit = pageCommit(source, requestedRef, page);
       const checks = await checksOf(source, page.sha);
       if (checks !== undefined) commit.checks = checks;
+      // The marker URL (node P2-N025, C3) only on a live page: a page
+      // pinned to a named ref never polls (data-live="false"), so it
+      // needs no URL to poll with.
+      if (requestedRef === undefined) {
+        const markerUrl = await markerUrlFor(owner, repo);
+        if (markerUrl !== undefined) commit.markerUrl = markerUrl;
+      }
       return { ok: true, source, page, commit };
     } catch (err) {
       return {

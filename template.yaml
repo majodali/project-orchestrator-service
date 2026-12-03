@@ -205,6 +205,32 @@ Globals:
     Timeout: 29
 
 Resources:
+  # node P2-N025, C3 — the version marker's bucket, created here and
+  # shared with C4 (P2-N137, the held state): the plan
+  # (docs/plans/p2-n025-service-state-store.md, "Where the held state
+  # lives") has C4 use this same bucket for its own `state/` objects.
+  # This node writes and reads only `version/<owner>/<repo>.json`
+  # (src/marker/s3Marker.ts); C4 adds the `state/` prefix and that
+  # prefix's own lifecycle rule. No public access of any kind: the
+  # browser reads a marker only through a presigned URL this
+  # function's own credentials sign (McpFunction's ReadWriteVersionMarker
+  # statement above), never through a bucket policy or ACL.
+  PlanStateBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      Tags:
+        - Key: Stage
+          Value: !Ref Stage
+
   McpFunction:
     Type: AWS::Serverless::Function
     Metadata:
@@ -274,6 +300,14 @@ Resources:
           # routes refuse to run when it is unset or equal to
           # MCP_AUTH_TOKEN (src/view/viewAuth.ts).
           VIEW_TOKEN: !Sub "{{resolve:secretsmanager:${ViewTokenSecretName}:SecretString}}"
+          # The version marker's bucket (node P2-N025, C3; src/marker/).
+          # Not secret — a bucket name, not a credential. A deployment
+          # with this unset serves every page exactly as before this
+          # node: no marker is written and no presigned URL is handed
+          # to the page, so the live poll falls back to
+          # `/view/<owner>/<repo>/version` unconditionally (criterion
+          # 6's "before" path, kept as the no-bucket default).
+          STATE_BUCKET_NAME: !Ref PlanStateBucket
       # The fire check's own Secrets Manager read (P2-N048, design 6;
       # owner action O3, node P2-N049): a fire token cannot follow the
       # three dynamic references above, because regenerating one in
@@ -300,6 +334,22 @@ Resources:
               Effect: Allow
               Action: secretsmanager:GetSecretValue
               Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:agent/project-orchestrator*"
+            # The version marker (node P2-N025, C3): one object per
+            # project under `version/`, written in the same act as a
+            # state write (src/model/store.ts) and read back by a
+            # presigned GET URL this function mints for the page
+            # (src/marker/s3Marker.ts) — the signing principal needs
+            # `GetObject` too, or a URL it signs would be refused when
+            # the browser uses it. Scoped to the `version/` prefix
+            # only: C4 (P2-N137) widens this when it adds the held
+            # state's own `state/` prefix, sharing this same bucket
+            # (the plan, "Where the held state lives").
+            - Sid: ReadWriteVersionMarker
+              Effect: Allow
+              Action:
+                - s3:PutObject
+                - s3:GetObject
+              Resource: !Sub "${PlanStateBucket.Arn}/version/*"
       # No Events: here (node P2-N015) — SAM's `HttpApi` event-source
       # sugar always binds to the function's own unqualified ARN
       # ($LATEST), which is exactly the untested-code-served-on-every-
@@ -750,3 +800,8 @@ Outputs:
   McpFunctionName:
     Description: The deployed Lambda function's name (for `aws logs tail`, etc.).
     Value: !Ref McpFunction
+  StateBucketName:
+    Description: >
+      The version marker's bucket (node P2-N025, C3), shared with C4's
+      held state once it lands.
+    Value: !Ref PlanStateBucket

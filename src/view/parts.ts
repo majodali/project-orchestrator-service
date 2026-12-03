@@ -72,6 +72,68 @@ export function classBadge(cls: NodeClass): string {
   return `<span class="badge c-${cls}" data-class="${cls}" title="${escapeHtml(NODE_CLASS_LABELS[cls])}">${escapeHtml(BADGE_TEXT[cls])}</span>`;
 }
 
+/**
+ * The page's one status vocabulary (node P5-N064, C2; the
+ * specification's "Nine classes, six marks", D438): six marks, each
+ * one colour and one glyph with an accessible name equal to the
+ * mark's own word. `GUTTER_MARK_ORDER` is the table's fixed order,
+ * for a later child's children's bar (C3) to sit its segments in.
+ */
+export const GUTTER_MARK_ORDER = [
+  "needs you",
+  "blocked",
+  "running",
+  "ready",
+  "waiting",
+  "done",
+] as const;
+export type GutterMark = (typeof GUTTER_MARK_ORDER)[number];
+
+const GUTTER_MARK_GLYPH: Readonly<Record<GutterMark, string>> = {
+  "needs you": "■",
+  blocked: "✕",
+  running: "●",
+  ready: "○",
+  waiting: "–",
+  done: "✓",
+};
+
+/** The nine `NodeClass` values mapped to the six marks: `in-progress`
+ * (its children's bar carries it instead) and `parked` (hidden until
+ * the parked filter is on) carry none. */
+function markForClass(cls: NodeClass): GutterMark | null {
+  switch (cls) {
+    case "gated":
+      return "needs you";
+    case "blocked":
+      return "blocked";
+    case "in-flight":
+      return "running";
+    case "actionable":
+      return "ready";
+    case "waiting":
+    case "paused":
+      return "waiting";
+    case "done":
+      return "done";
+    case "in-progress":
+    case "parked":
+      return null;
+  }
+}
+
+/** The gutter mark for a tree row (the specification's "The contract
+ * in the page": `data-mark="<status>"`): a glyph only, its accessible
+ * name the mark's own word, equal to the status label (criterion 2).
+ * Empty for `in-progress` and `parked` (criterion 3): the row carries
+ * no mark. */
+export function gutterMark(cls: NodeClass): string {
+  const mark = markForClass(cls);
+  if (mark === null) return "";
+  const slug = mark.replace(" ", "-");
+  return `<span class="mark m-${slug}" data-mark="${mark}" role="img" aria-label="${escapeHtml(mark)}" title="${escapeHtml(mark)}">${GUTTER_MARK_GLYPH[mark]}</span>`;
+}
+
 /** A GitHub pull request link from `owner/repo#number`, or null. */
 export function pullRequestUrl(pr: string): string | null {
   const m = /^([\w.-]+)\/([\w.-]+)#(\d+)$/.exec(pr);
