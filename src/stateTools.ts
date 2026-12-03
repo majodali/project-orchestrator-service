@@ -85,7 +85,13 @@ import {
   getDefaultPullRequestDetails,
   getDefaultPullRequests,
   getDefaultShowcaseFiles,
+  isGithubAllowanceLow,
 } from "./planRegister/defaultFetcher.js";
+import { GithubRateLimitExceededError } from "./planRegister/githubRateLimit.js";
+import {
+  flushPendingCheckSkips,
+  recordSkippedCheck,
+} from "./fire/checkSkip.js";
 import {
   ShowcaseFileFetchError,
   ShowcaseFileNotFoundError,
@@ -124,6 +130,7 @@ import {
   appendMergeWatchLines,
   runFireCheck,
   runMergeWatchCheck,
+  type FireCheckPreRead,
   type FireRuntime,
 } from "./fire/run.js";
 import { runDoneEndCheck, RUN_JOURNAL_MONTHS } from "./fire/budgetRun.js";
@@ -250,6 +257,7 @@ export function describeError(err: unknown): string {
     return `${err.message}; the write was retried once and the branch moved again. Read and try again.`;
   }
   if (err instanceof GithubAppNotConfiguredError) return err.message;
+  if (err instanceof GithubRateLimitExceededError) return err.message;
   if (err instanceof NotMergeableError) {
     return `${err.message}. ${mergeRefusalRawText(err)} Nothing was committed; a node is done only when its pull requests are merged.`;
   }
@@ -583,7 +591,13 @@ export function registerStateTools(
    * (P2-N048, design 1: after a write, and at no other time). Never
    * lets a fire-check failure turn a successful write into a tool
    * error — the write already committed correctly; firing is a side
-   * effect of it, not part of it. */
+   * effect of it, not part of it.
+   *
+   * Skipped first when GitHub's allowance is low (node P2-N179,
+   * criterion 3): no read, no fire attempt, no merge-watch read — just
+   * a note kept in memory, journalled on a later write once the
+   * allowance recovers (`checkSkip.ts`). The skip costs no GitHub call
+   * of its own, which is the point of skipping. */
   const checkFire = async (session?: string): Promise<void> => {
     let runtime: FireRuntime | undefined;
     try {
@@ -593,8 +607,16 @@ export function registerStateTools(
       return;
     }
     if (!runtime) return;
+    if (isGithubAllowanceLow()) {
+      recordSkippedCheck("fire", "github-rate-limit-low", runtime.now());
+      return;
+    }
+    await flushPendingCheckSkips(store());
+    let preRead: FireCheckPreRead | null = null;
     try {
-      await runFireCheck(store(), runtime, { session: session ?? null });
+      preRead = await runFireCheck(store(), runtime, {
+        session: session ?? null,
+      });
     } catch (err) {
       console.error("fire check failed:", describeError(err));
     }
@@ -602,7 +624,10 @@ export function registerStateTools(
     // place, guarded on its own and never behind the fire settings'
     // `enabled` (F7). `onResolved` fires a node's `pull-request`
     // watches when its checks finish (P5-N043, "...or its checks
-    // finish"), never on `merge-watch-unread`.
+    // finish"), never on `merge-watch-unread`. `preRead`, when the
+    // fire check above left one, saves this check its own head
+    // resolution and state (and, usually, journal) read (P2-N179,
+    // criterion 2).
     try {
       await runMergeWatchCheck(
         store(),
@@ -610,6 +635,7 @@ export function registerStateTools(
         { session: session ?? null },
         (node, outcome) =>
           checkPullRequestWatches(node, `checks finished ${outcome}`),
+        preRead ?? undefined,
       );
     } catch (err) {
       console.error("merge watch check failed:", describeError(err));
@@ -620,7 +646,8 @@ export function registerStateTools(
    * (P5-N044, specification criterion 12): the same "after a write,
    * never a timer or a poll" rule the fire check follows. Never lets
    * a triager-check failure turn a successful write into a tool
-   * error. */
+   * error. Skipped first when GitHub's allowance is low, the same way
+   * `checkFire` is (node P2-N179, criterion 3). */
   const checkTriager = async (session?: string): Promise<void> => {
     let runtime: TriagerRuntime | undefined;
     try {
@@ -630,6 +657,11 @@ export function registerStateTools(
       return;
     }
     if (!runtime) return;
+    if (isGithubAllowanceLow()) {
+      recordSkippedCheck("triager", "github-rate-limit-low", runtime.now());
+      return;
+    }
+    await flushPendingCheckSkips(store());
     try {
       await runTriagerCheck(store(), runtime, { session: session ?? null });
     } catch (err) {
