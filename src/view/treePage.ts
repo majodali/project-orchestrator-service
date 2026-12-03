@@ -39,9 +39,11 @@
  * and takes whatever has merged): the children's bar (C3), the six
  * gutter marks with their own glyphs (C2, D438 — the row still uses
  * the nine-class badge `classBadge` carries today), the search box and
- * "Collapse all" (C5), the progress strip's content (C4), the owner's
- * queue in the empty panel (C6) and the panel's reordering (C7). The
- * four fold-preset links this page used to show above the tree go with
+ * "Collapse all" (C5), the progress strip's content (C4) and the
+ * panel's reordering (C7). The owner's queue in the empty panel (C6,
+ * ./nodePanel.ts's `renderOwnerQueue`) fills the aside this child
+ * leaves empty when nothing is selected. The four fold-preset links
+ * this page used to show above the tree go with
  * no replacement yet (the specification: "replaced by search and
  * Collapse all"); the "Next needing you" control stays, since the
  * specification's own proposed layout keeps it and no child retires
@@ -80,6 +82,7 @@ import type { Project } from "../projects.js";
 import { committedLine, decisionForm } from "./actions.js";
 import { renderHighlightsPanel } from "./highlightsPanel.js";
 import type { PageCommit } from "./html.js";
+import { renderOwnerQueue } from "./nodePanel.js";
 import {
   escapeHtml,
   pageHeader,
@@ -522,12 +525,16 @@ export function renderTreePage(
     renderTree(state, classes, openDecisions, quasi, questioned, mode, commit),
     problemsSection(read.findings),
     "</section>",
-    // The node panel (P5-N017, X1): empty and hidden until a node is
-    // selected, then filled by the script from `data-panel-base` plus
-    // the selected id, in place of the navigation `data-select` would
-    // otherwise follow. `data-changed-since-base` is the same scheme
-    // (X2) for the SHA the script keeps in `localStorage` (D224).
-    `<aside data-node-panel hidden data-panel-base="${escapeHtml(nodePanelBasePath(commit.owner, commit.repo))}" data-changed-since-base="${escapeHtml(changedSinceBasePath(commit.owner, commit.repo))}"></aside>`,
+    // The node panel (P5-N017, X1): the owner's queue (node P5-N068,
+    // C6) until a node is selected, then filled by the script from
+    // `data-panel-base` plus the selected id, in place of the
+    // navigation `data-select` would otherwise follow; closing it
+    // restores the queue (./appScript.ts's `closePanel`). The full
+    // state, not the shown-only `state` above: a decision on a hidden
+    // check node still names a real node to link to. `data-changed-
+    // since-base` is the same scheme (X2) for the SHA the script
+    // keeps in `localStorage` (D224).
+    `<aside data-node-panel data-panel-base="${escapeHtml(nodePanelBasePath(commit.owner, commit.repo))}" data-changed-since-base="${escapeHtml(changedSinceBasePath(commit.owner, commit.repo))}">${renderOwnerQueue(read.state)}</aside>`,
     "</div>",
     "</main>",
   ];
