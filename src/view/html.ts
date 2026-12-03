@@ -223,7 +223,26 @@ export const PAGE_CSS = [
   "body.landing{margin:0;padding:0;height:100vh;overflow:hidden;display:flex;flex-direction:column}",
   ".band1{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;padding:4px 16px;border-bottom:1px solid var(--line);background:var(--card);max-height:40px;overflow:hidden}",
   ".band1 [data-project-select]{margin:0}",
-  ".band2{flex:none}",
+  // Band 2 (node P5-N066, C4, contract table "the left and middle are
+  // the progress and velocity strip; the right is the highlights
+  // panel"): three columns side by side, so the row's own height is
+  // the tallest column's, not their sum.
+  ".band2{flex:none;display:flex;flex-wrap:wrap;align-items:flex-start;gap:2px 24px;padding:3px 16px;border-bottom:1px solid var(--line);background:var(--card);font-size:12px;line-height:1.2}",
+  // Left and middle size to their own content and never shrink it
+  // onto a second line; the highlights panel (P5-N052), often the
+  // only one of the three with real width to spare, absorbs whatever
+  // band 2 has left over. Within each, the total and the per-line
+  // figures sit on the one line (not stacked), and so do the
+  // velocity text and its chart: band 2 has no room to spare for a
+  // line each.
+  ".progress-left,.progress-middle{flex:0 0 auto;min-width:0;display:flex;flex-wrap:nowrap;align-items:baseline;gap:2px 10px}",
+  ".progress-right{flex:1 1 200px;min-width:0}",
+  ".progress-left p,.progress-middle p{margin:0}",
+  ".lines{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:2px 10px}",
+  ".lines>li{padding:0}",
+  ".velocity-chart{display:flex;align-items:flex-end;gap:2px;height:14px}",
+  ".velocity-chart span{display:block;flex:1;min-width:3px;background:var(--link);border-radius:1px 1px 0 0}",
+  ".progress-right .highlights{margin:0}",
   ".chips{display:flex;flex-wrap:nowrap;gap:6px}",
   ".chip{font-size:12px;padding:2px 9px;border-radius:12px}",
   ".provenance{font-size:12px;color:var(--muted);margin-left:auto}",

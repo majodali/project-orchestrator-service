@@ -677,6 +677,117 @@ describe("the highlights panel (P5-N052)", () => {
   });
 });
 
+describe("the progress and velocity strip (P5-N066)", () => {
+  // Relative to NOW (2026-10-30T12:00:00Z, test/support/view.ts): a
+  // node done today, one 5 days ago, one 13 days ago (the oldest day
+  // the 14-day chart carries), one done with no recorded `done` date
+  // at all, and one on the second plan line done 19 days ago (older
+  // than the chart's window) — so the done-against-total count (5)
+  // differs from what the 14-day chart sums (3).
+  function stripState(): State {
+    return {
+      schema: 0,
+      project: "majodali/example",
+      nodes: [
+        node({
+          id: "P1-N001",
+          title: "Done today",
+          stage: "done",
+          done: "2026-10-30",
+        }),
+        node({
+          id: "P1-N002",
+          title: "Done 5 days ago",
+          stage: "done",
+          done: "2026-10-25",
+        }),
+        node({
+          id: "P1-N003",
+          title: "Done 13 days ago",
+          stage: "done",
+          done: "2026-10-17",
+        }),
+        node({
+          id: "P1-N004",
+          title: "Done before dates were recorded",
+          stage: "done",
+        }),
+        node({ id: "P1-N005", title: "Not done", stage: "specified" }),
+        node({
+          id: "P2-N001",
+          title: "Done 19 days ago, on P2",
+          stage: "done",
+          done: "2026-10-11",
+        }),
+        node({ id: "P2-N002", title: "Not done, on P2", stage: "specified" }),
+      ],
+      tasks: [
+        task({
+          id: "T001",
+          node: "P1-N001",
+          closed: "2026-10-30T10:00:00Z", // 2 hours before NOW
+        }),
+        task({
+          id: "T002",
+          node: "P1-N002",
+          closed: "2026-10-25T00:00:00Z", // over a day before NOW
+        }),
+      ],
+      decisions: [],
+    };
+  }
+
+  function repoWith(state: State): FakeRepository {
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    return repo;
+  }
+
+  it("shows the done-against-total count and percentage, and the same per plan line (criterion 1)", async () => {
+    const { html } = await get(
+      appOver(repoWith(stripState())),
+      `/view/${OWNER}/${REPO}`,
+    );
+    expect(attributeText(html, "data-progress-total")).toBe(
+      "5 of 7 done (71%)",
+    );
+    expect(html).toContain('<li data-line-progress="P1">P1 4/5 (80%)</li>');
+    expect(html).toContain('<li data-line-progress="P2">P2 1/2 (50%)</li>');
+  });
+
+  it("shows nodes done today and in 7 days, and tasks closed in 24 hours (criterion 2)", async () => {
+    const { html } = await get(
+      appOver(repoWith(stripState())),
+      `/view/${OWNER}/${REPO}`,
+    );
+    const velocity = attributeText(html, "data-velocity") ?? "";
+    expect(velocity).toContain("1 node done today");
+    expect(velocity).toContain("2 nodes in 7 days");
+    expect(velocity).toContain("1 task closed in 24 hours");
+  });
+
+  it("charts nodes done per day over the last 14 days, oldest first, counting only nodes with a done date (criterion 3)", async () => {
+    const { html } = await get(
+      appOver(repoWith(stripState())),
+      `/view/${OWNER}/${REPO}`,
+    );
+    expect(html).toContain("data-velocity-chart");
+    const label = attributeText(html, "data-velocity-chart") ?? "";
+    // Oldest first: index 0 is 2026-10-17 (P1-N003), index 8 is
+    // 2026-10-25 (P1-N002), index 13 is 2026-10-30, today (P1-N001).
+    // P1-N004 (no done date) and P2-N001 (19 days ago, outside the
+    // window) carry no bar.
+    expect(label).toBe("");
+    expect(html).toContain(
+      "nodes done per day, the last 14 days: 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1",
+    );
+    expect(html).toContain(
+      "A node with no recorded <code>done</code> date is not counted.",
+    );
+  });
+});
+
 describe("the node page", () => {
   it("shows the node in its tree: crumbs, class, stage, outcome, position, dependencies, decisions and tasks", async () => {
     const { res, html } = await get(
