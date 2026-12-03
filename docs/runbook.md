@@ -144,12 +144,12 @@ this order:
 3. **The repository added to `MCP_PROJECTS`.** A comma-separated list
    of `owner/repo`, one per repository, passed as this step's
    environment variable and set as the `McpProjects` parameter in CI
-   (`vars.MCP_PROJECTS`, see "O8" below). Order matters: the first
-   entry is what the bare `/mcp` path serves. `MCP_PROJECT` is still
+   (`vars.MCP_PROJECTS`, see "O8" below). `MCP_PROJECT` is still
    accepted as the spelling of a list of one, for a single-project
    deployment; setting both and disagreeing refuses every call,
    naming both. A deployment with no list refuses every call, naming
-   what was required.
+   what was required. There is no bare `/mcp` path (P2-N059): every
+   call names its own project.
 
 Each project's own `.mcp.json` names its own path,
 `/mcp/<owner>/<repo>` (see "Enlisting a repository" in
@@ -357,19 +357,19 @@ export MCP_AUTH_TOKEN="$TOKEN"     # the value from Step 1
 
 ```sh
 # Without a token — expect 401
-curl -sS -i -X POST "$ENDPOINT/mcp" \
+curl -sS -i -X POST "$ENDPOINT/mcp/majodali/project-orchestrator" \
   -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
 
 # With the token — expect 200 and a tools list containing "service_identity" and "plan_read"
-curl -sS -i -X POST "$ENDPOINT/mcp" \
+curl -sS -i -X POST "$ENDPOINT/mcp/majodali/project-orchestrator" \
   -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
   -H "Authorization: Bearer $MCP_AUTH_TOKEN" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"service_identity","arguments":{}}}'
 
 # plan_read against the coordinating repository's real register at its default branch —
 # expect 200, a node list, and a sha/ref/fetchedAt in structuredContent
-curl -sS -i -X POST "$ENDPOINT/mcp" \
+curl -sS -i -X POST "$ENDPOINT/mcp/majodali/project-orchestrator" \
   -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
   -H "Authorization: Bearer $MCP_AUTH_TOKEN" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"plan_read","arguments":{}}}'
@@ -413,7 +413,7 @@ proposed rather than committed here.
   "mcpServers": {
     "project-orchestrator": {
       "type": "http",
-      "url": "<ENDPOINT>/mcp",
+      "url": "<ENDPOINT>/mcp/majodali/project-orchestrator",
       "headers": { "Authorization": "Bearer ${MCP_AUTH_TOKEN}" },
       "timeout": 30000
     }
@@ -456,23 +456,23 @@ the same for `plan_read` (its GitHub round trips make it the more
 latency-sensitive of the two — see `template.yaml`'s `Timeout` note):
 
 ```sh
-time curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$ENDPOINT/mcp" \
+time curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$ENDPOINT/mcp/majodali/project-orchestrator" \
   -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
   -H "Authorization: Bearer $MCP_AUTH_TOKEN" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"service_identity","arguments":{}}}'
 # repeat immediately — this second call is warm
-time curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$ENDPOINT/mcp" \
+time curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$ENDPOINT/mcp/majodali/project-orchestrator" \
   -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
   -H "Authorization: Bearer $MCP_AUTH_TOKEN" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"service_identity","arguments":{}}}'
 
 # Let the function scale back to zero again before timing plan_read cold.
-time curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$ENDPOINT/mcp" \
+time curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$ENDPOINT/mcp/majodali/project-orchestrator" \
   -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
   -H "Authorization: Bearer $MCP_AUTH_TOKEN" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"plan_read","arguments":{}}}'
 # repeat immediately — warm, and the installation token is now cached in memory too
-time curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$ENDPOINT/mcp" \
+time curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$ENDPOINT/mcp/majodali/project-orchestrator" \
   -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
   -H "Authorization: Bearer $MCP_AUTH_TOKEN" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"plan_read","arguments":{}}}'
@@ -531,7 +531,7 @@ writes as any other task.
 
 Sign in and work from `$ENDPOINT` — the production endpoint (the
 `live` alias, routed through the HTTP API), the same address
-`.mcp.json` enlists against and `/mcp` answers from. Not
+`.mcp.json` enlists against and `/mcp/<owner>/<repo>` answers from. Not
 `$PREPROD_ENDPOINT`, the `preprod` Function URL: child D's
 deploy-and-smoke-test sequence (node P2-N016) repoints it to a new,
 unpromoted version on every deploy, so a page left open there can go
@@ -571,12 +571,12 @@ bookmark keeps working; the old `GET /view/version` they once polled
 keeps answering the first project's SHA.
 
 The view has its own credential, the **view token**. It is held in
-Secrets Manager apart from the MCP bearer token, and `/mcp` refuses
-it. Sign-in exchanges it for the **view cookie**: `HttpOnly`,
-`Secure`, `SameSite=Strict`, `Path=/view`, valid 30 days, signed with
-a key derived from the view token. Every `/view` route answers `500`
-while `VIEW_TOKEN` is unset or equal to `MCP_AUTH_TOKEN`; `/mcp` keeps
-answering.
+Secrets Manager apart from the MCP bearer token, and
+`/mcp/<owner>/<repo>` refuses it. Sign-in exchanges it for the **view
+cookie**: `HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/view`, valid
+30 days, signed with a key derived from the view token. Every `/view`
+route answers `500` while `VIEW_TOKEN` is unset or equal to
+`MCP_AUTH_TOKEN`; `/mcp/<owner>/<repo>` keeps answering.
 
 Four owner actions put it in production, O-view-1 to O-view-4, and one
 more, O-view-5, closes it. Do O-view-1 to O-view-3 before merging the
@@ -1103,6 +1103,7 @@ export SERVICE_URL="$PREPROD_ENDPOINT"   # or $ENDPOINT, for production
 export AWS_REGION=us-east-1              # the region from O1
 export AUTH_TOKEN_SECRET_NAME=project-orchestrator-service/mcp-auth-token
 export VIEW_TOKEN_SECRET_NAME=project-orchestrator-service/view-token
+export MCP_PROJECT=majodali/project-orchestrator
 ./scripts/smoke-test.sh
 ```
 

@@ -888,6 +888,35 @@ build`, `npm run lint`, `npm test`, `sam validate --lint`) and the
       (criterion 6) is deliberately not done — it waits on every open
       pull request carrying the job.
 
+- [x] **The bare `/mcp` endpoint path retired** (node P2-N059) — closes
+      the compatibility P2-N054 kept: the route serving the project
+      list's first entry with no project segment is gone from
+      `src/httpApp.ts`. The bare `/mcp` still requires the bearer
+      token, then refuses with 404, naming that a project path is
+      required — never a token, never another project.
+      `scripts/smoke-test.sh` now calls `/mcp/${MCP_PROJECT}`, a new
+      required environment variable, set to
+      `majodali/project-orchestrator` in
+      `.github/workflows/deploy.yml`'s smoke-test step.
+      `docs/mcp-enlistment.template.json`, `docs/mcp-enlistment.md`,
+      `docs/runbook.md`, `README.md`, `template.yaml` and
+      `scripts/deploy.sh` move their project-path examples off the
+      retired bare path. Every test that called the bare path as a
+      stand-in for the single configured project now calls
+      `/mcp/majodali/project-orchestrator` explicitly; `test/httpApp.test.ts`
+      gains coverage for the refusal itself. Companion fix in the
+      coordinating repository, majodali/project-orchestrator#186:
+      its own `.mcp.json` was the one remaining enlisted file still
+      naming the bare path (criterion 4). Verified this session:
+      `npm run build`, `npm test` (943/943), `npm run lint` and
+      `npm run format` all pass; manually checked against
+      `npm run dev` that the bare path 401s with no token and 404s
+      with one, and that `/mcp/majodali/project-orchestrator` answers 200. **Not verified**: criterion 3's four smoke-test checks
+      against the deployed commit, and criterion 5, the owner merging
+      majodali/project-orchestrator-service#128 and
+      majodali/project-orchestrator#186 and the resulting deploy —
+      owner actions this session cannot perform.
+
 ## Upcoming
 
 - [ ] **Web view UX refinement, iteration 3: task tables, gates and a

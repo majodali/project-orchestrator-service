@@ -53,11 +53,11 @@ Parameters:
     Description: >
       Comma-separated list of "<owner>/<repo>", one per repository this
       deployment serves — each its own endpoint path,
-      /mcp/<owner>/<repo> (node P2-N054, design 1). The first is what
-      the bare /mcp path serves, until P2-N059 retires it. No default:
-      a deployment with no list refuses every call (RU-013), so a
-      stack with this parameter omitted fails to deploy rather than
-      serving a misconfigured instance silently.
+      /mcp/<owner>/<repo> (node P2-N054, design 1). There is no bare
+      /mcp path (node P2-N059 retired it): every call names its own
+      project. No default: a deployment with no list refuses every
+      call (RU-013), so a stack with this parameter omitted fails to
+      deploy rather than serving a misconfigured instance silently.
 
   PreviewDeploys:
     Type: String
@@ -806,8 +806,9 @@ Outputs:
   Endpoint:
     Description: >
       The base URL to enlist against — production, served by `live`
-      (node P2-N015). The MCP endpoint is `<Endpoint>/mcp`; the
-      unauthenticated liveness check is `<Endpoint>/health`. No stage
+      (node P2-N015). The MCP endpoint is `<Endpoint>/mcp/<owner>/<repo>`
+      (no bare `/mcp` path, node P2-N059); the unauthenticated liveness
+      check is `<Endpoint>/health`. No stage
       segment (the HTTP API's stage is fixed to `$default`; see the
       HttpApi resource above). Recorded in docs/runbook.md after the
       first deploy (O2).
