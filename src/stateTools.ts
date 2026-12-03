@@ -86,6 +86,7 @@ import {
   getDefaultShowcaseFiles,
   isGithubAllowanceLow,
 } from "./planRegister/defaultFetcher.js";
+import { getDefaultVersionMarker } from "./marker/default.js";
 import { GithubRateLimitExceededError } from "./planRegister/githubRateLimit.js";
 import {
   flushPendingCheckSkips,
@@ -448,6 +449,7 @@ export function registerStateTools(
         reader: getDefaultCommitReader(owner, repo),
         writer: getDefaultGitWriter(owner, repo),
         now,
+        marker: getDefaultVersionMarker(),
       });
     })();
 

@@ -128,6 +128,19 @@ function fieldText(html: string, name: string): string {
   return textOf(html.slice(start, html.indexOf("</dd>", start)));
 }
 
+/** A node row's own `data-mark` value (node P5-N064, C2), or null when
+ * the row carries none (`in-progress`, `parked`): the row's own
+ * content sits between its `data-node="<id>"` opening tag and the
+ * next row's, nested children included. */
+function markOf(html: string, nodeId: string): string | null {
+  const at = html.indexOf(`data-node="${nodeId}"`);
+  if (at < 0) return null;
+  const nextLi = html.indexOf("<li data-node=", at + 1);
+  const window = nextLi >= 0 ? html.slice(at, nextLi) : html.slice(at);
+  const m = /data-mark="([^"]+)"/.exec(window);
+  return m ? m[1]! : null;
+}
+
 /** Every `data-<name>` element's text, in page order. */
 function all(html: string, attribute: string): string[] {
   const out: string[] = [];
@@ -233,7 +246,7 @@ describe("the tree page", () => {
     );
   });
 
-  it("shows every node in its tree with its class and identifier, one line each (node P5-N063, C1, criterion 4)", async () => {
+  it("shows every node in its tree with its mark and identifier, one line each (node P5-N063, C1, criterion 4; node P5-N064, C2, criterion 3)", async () => {
     const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
     // Bounded at the panel (node P5-N068, C6): with nothing selected
     // it now carries the owner's queue, which badges its own nodes
@@ -243,7 +256,7 @@ describe("the tree page", () => {
       html.indexOf("data-tree"),
       html.indexOf("<aside data-node-panel"),
     );
-    expect(all(tree, "data-node-id")).toEqual([
+    const ids = [
       "P1-N001",
       "P1-N002",
       "P1-N003",
@@ -253,20 +266,24 @@ describe("the tree page", () => {
       "P1-N007",
       "P1-N008",
       "P2-N001",
-    ]);
-    const classes = [...tree.matchAll(/data-class="([a-z-]+)"/g)].map(
-      (m) => m[1],
-    );
-    expect(classes).toEqual([
-      "in-progress",
+    ];
+    expect(all(tree, "data-node-id")).toEqual(ids);
+    // D438's "Nine classes six marks" (node P5-N064, C2): the nine
+    // NodeClass values map to the gutter's six marks, `in-progress`
+    // and `parked` carrying none — this change replaces the assertion
+    // the old nine-class badge carried here (D451, RU-014 by analogy);
+    // the same mapping, over a fixture built to carry all nine, is
+    // src/view/preview/gutterMarkCheck.ts's own criterion 3.
+    expect(ids.map((id) => markOf(tree, id))).toEqual([
+      null, // in-progress
       "done",
-      "gated",
-      "in-flight",
+      "needs you", // gated
+      "running", // in-flight
       "waiting",
-      "actionable",
+      "ready", // actionable
       "blocked",
-      "gated",
-      "parked",
+      "needs you", // gated, start: approve
+      null, // parked
     ]);
     // The outcome sentence, the hold's reason, the stage word and the
     // "N … below" flags are gone from the row (the specification's

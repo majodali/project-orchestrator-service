@@ -29,6 +29,13 @@ export interface PageCommit extends RepoCoordinates {
   /** The commit's check status: a summary, or null when it could not
    * be read; absent on a page that did not ask. */
   checks?: { state: string; failing: string[] } | null;
+  /** The version marker's presigned GET URL (node P2-N025, C3): set
+   * only on a live page (`requestedRef === undefined`) whose
+   * deployment has a marker configured (src/marker/default.ts).
+   * Absent otherwise, which `pageHeader` below reads as "no marker
+   * URL to poll" — the live script then polls
+   * `data-version-path` as it did before this node. */
+  markerUrl?: string;
 }
 
 /** What the header of an error page knows: the SHA is absent when the
@@ -112,6 +119,12 @@ export const PAGE_CSS = [
   ".stage{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}",
   ".badge{display:inline-block;font-size:12px;line-height:1.4;padding:0 8px;border-radius:10px;border:1px solid currentColor;white-space:nowrap;vertical-align:middle}",
   ".c-done{color:var(--done)}.c-gated{color:var(--owner)}.c-blocked{color:var(--err)}.c-in-flight,.c-in-progress{color:var(--progress)}.c-waiting{color:var(--pending)}.c-actionable{color:var(--ready)}.c-parked,.c-paused{color:var(--muted)}",
+  // The page's one status vocabulary (node P5-N064, C2; the
+  // specification's "Nine classes, six marks"): six colours, each
+  // distinct from the other five, shared by the gutter mark here and,
+  // later, band 1's chips and every children's bar.
+  ".mark{display:inline-block;flex:none;width:16px;text-align:center;font-size:13px;line-height:1.3}",
+  ".m-needs-you{color:var(--owner)}.m-blocked{color:var(--err)}.m-running{color:var(--progress)}.m-ready{color:var(--pending)}.m-waiting{color:var(--muted)}.m-done{color:var(--done)}",
   "ul.tree{list-style:none;margin:0;padding:0;background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden}",
   "ul.tree ul{list-style:none;margin:0 0 0 10px;padding:0 0 0 10px;border-left:1px solid var(--line)}",
   "ul.tree li{margin:0}",
@@ -243,23 +256,40 @@ const CSS_HASH = createHash("sha256").update(PAGE_CSS).digest("base64");
  * Every `/view` response carries these (V11). The policy allows no
  * script and no framing, and lets the one style element run by its
  * hash, not by `unsafe-inline`.
+ *
+ * `extraConnectSrc` (node P2-N025, C3) widens `connect-src` beyond
+ * `'self'`: the live script's own fetch of the version marker's
+ * presigned URL is same-origin to nothing (it names the S3 bucket's
+ * own host), so a deployment with the marker configured names that
+ * one origin here (src/view/routes.ts, from
+ * src/marker/default.ts's `defaultMarkerOrigin`); an unconfigured
+ * deployment passes none, and the policy is exactly what it was
+ * before this node.
  */
-export const VIEW_SECURITY_HEADERS: Readonly<Record<string, string>> = {
-  "Content-Security-Policy": [
-    "default-src 'none'",
-    "script-src 'self'",
-    `style-src 'sha256-${CSS_HASH}'`,
-    "img-src 'none'",
-    "connect-src 'self'",
-    "form-action 'self'",
-    "frame-ancestors 'none'",
-    "base-uri 'none'",
-  ].join("; "),
-  "Cache-Control": "no-store",
-  "Referrer-Policy": "no-referrer",
-  "X-Content-Type-Options": "nosniff",
-  "X-Frame-Options": "DENY",
-};
+export function viewSecurityHeaders(
+  extraConnectSrc: readonly string[] = [],
+): Readonly<Record<string, string>> {
+  return {
+    "Content-Security-Policy": [
+      "default-src 'none'",
+      "script-src 'self'",
+      `style-src 'sha256-${CSS_HASH}'`,
+      "img-src 'none'",
+      `connect-src ${["'self'", ...extraConnectSrc].join(" ")}`,
+      "form-action 'self'",
+      "frame-ancestors 'none'",
+      "base-uri 'none'",
+    ].join("; "),
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+  };
+}
+
+/** The policy with no marker origin added — every caller before this
+ * node, and any test that does not itself configure a marker. */
+export const VIEW_SECURITY_HEADERS = viewSecurityHeaders();
 
 /** A link to a file in GitHub's file view, at a full SHA (decision 6). */
 export function blobUrl(
@@ -395,8 +425,13 @@ export function pageHeader(
       : checks === null
         ? `<p>Checks: <span data-checks="unavailable">unavailable</span></p>`
         : `<p>Checks: <span class="checks-${escapeHtml(checks.state)}" data-checks="${escapeHtml(checks.state)}">${escapeHtml(checks.state === "none" ? "none ran" : checks.state)}${checks.failing.length > 0 ? `: ${escapeHtml(checks.failing.join(", "))}` : ""}</span></p>`;
+  const markerUrl = "markerUrl" in commit ? commit.markerUrl : undefined;
+  const markerAttr =
+    markerUrl === undefined
+      ? ""
+      : ` data-marker-url="${escapeHtml(markerUrl)}"`;
   return [
-    `<header data-live="${commit.requestedRef === undefined}" data-version-path="${escapeHtml(versionPath(commit))}">`,
+    `<header data-live="${commit.requestedRef === undefined}" data-version-path="${escapeHtml(versionPath(commit))}"${markerAttr}>`,
     `<p>Repository: <code>${escapeHtml(commit.owner)}/${escapeHtml(commit.repo)}</code></p>`,
     refLine(commit.requestedRef, commit.resolvedRef),
     shaLine,

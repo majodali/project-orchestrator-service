@@ -7,14 +7,25 @@
  *
  * What it does, on a page whose header carries `data-live="true"`:
  *
- * - Polls `GET /view/version` every `POLL_MS` while the tab is
- *   visible, and once more when the tab becomes visible again.
+ * - Polls every `POLL_MS` while the tab is visible, and once more
+ *   when the tab becomes visible again (node P2-N025, C3): the
+ *   version marker's presigned URL (`data-marker-url`), fetched
+ *   directly with no Lambda call and no GitHub read, when the page
+ *   carries one; otherwise (or once that URL answers 403, expired —
+ *   there is no second mechanism to mint it a fresh one without a
+ *   reload) `GET /view/<owner>/<repo>/version`, as every page polled
+ *   before this node (criteria 6, 7). A second, independent poll of
+ *   that same route, `versionPath()`, runs every `SAFETY_POLL_MS`
+ *   regardless — the "safety poll" the specification of P2-N025
+ *   names — so a commit made on GitHub by hand, which the marker is
+ *   never told about, still reaches an open page (criterion 8).
  * - When the answered SHA differs from the page's own `data-sha`, it
  *   fetches the skeleton (`data-tree-base`, node P5-N020, X3) rather
- *   than the whole page and patches each existing row's badge, title,
- *   attention mark, decision count, and D222's own quasi-status (now
- *   a visual edge, not a flag, node P5-N063, C1), from it in place
- *   (node P5-N037). When a node was added or removed since the rows
+ *   than the whole page and patches each existing row's gutter mark
+ *   (node P5-N064, C2), title, attention mark, decision count, and
+ *   D222's own quasi-status (now a visual edge, not a flag, node
+ *   P5-N063, C1), from it in place (node P5-N037). When a node was
+ *   added or removed since the rows
  *   were rendered — the one case a patch cannot do —
  *   it falls back to re-fetching the current page (same path and
  *   query) and replacing `<body>`'s content with the fetched page's,
@@ -130,11 +141,24 @@ export const POLL_MS = 3000;
 /** How long an action form waits for the service to answer before it
  * gives up and lets the owner try again (criterion 9). */
 export const ACTION_TIMEOUT_MS = 15000;
+/** The safety poll's own period (node P2-N025, C3; the specification
+ * of P2-N025, "C3 — the view off GitHub"): a slower, independent
+ * check of `versionPath()` — the one call that still reads GitHub
+ * (src/view/routes.ts, src/planRegister/registerFetcher.ts's
+ * `fetchDefaultBranch` and `resolveCommitSha`) — so a commit made on
+ * GitHub by hand, which never updates the marker (only a write this
+ * service makes does, src/model/store.ts), still reaches an open page
+ * (criterion 8). Runs beside the marker poll below, not instead of
+ * it: the marker poll alone would never notice a commit the marker
+ * itself was never told about. Exported so a test can check the
+ * stated bound without parsing the script. */
+export const SAFETY_POLL_MS = 60000;
 
 export const VIEW_APP_SCRIPT = `(function () {
   "use strict";
 
   var POLL_MS = ${POLL_MS};
+  var SAFETY_POLL_MS = ${SAFETY_POLL_MS};
   var ACTION_TIMEOUT_MS = ${ACTION_TIMEOUT_MS};
   var TEXT_FIELDS = 'input[type="text"], input:not([type]), textarea';
   var ACTION_FORMS = "form.decide, form.act";
@@ -159,6 +183,22 @@ export const VIEW_APP_SCRIPT = `(function () {
     var header = document.querySelector("header[data-version-path]");
     return header ? header.getAttribute("data-version-path") : "/view/version";
   }
+
+  /** The version marker's presigned URL (node P2-N025, C3), or null
+   * on a page whose deployment has no marker configured
+   * (src/marker/default.ts) — every caller below then polls
+   * \`versionPath()\` instead, exactly as every page did before this
+   * node. */
+  function markerUrl() {
+    var header = document.querySelector("header[data-marker-url]");
+    return header ? header.getAttribute("data-marker-url") : null;
+  }
+
+  /** Once the marker URL answers 403 (expired, MARKER_URL_EXPIRES_SECONDS
+   * past page load) this page's main poll falls back to
+   * \`versionPath()\` for the rest of its life — there is no second
+   * mechanism to mint it a fresh one without a reload (ask A7). */
+  var markerExpired = false;
 
   function currentSha() {
     var el = document.querySelector("[data-sha]");
@@ -592,27 +632,27 @@ export const VIEW_APP_SCRIPT = `(function () {
     return el ? el.getAttribute("data-tree-base") : null;
   }
 
-  var BADGE_TEXT = {
-    gated: "waiting on the owner",
+  // The page's one status vocabulary (node P5-N064, C2; the
+  // specification's "Nine classes, six marks", D438), mirroring
+  // ./parts.ts's \`markForClass\` and \`GUTTER_MARK_GLYPH\`: \`in-progress\`
+  // and \`parked\` carry no mark, read instead from the absence of a
+  // key here.
+  var MARK_FOR_CLASS = {
+    gated: "needs you",
     blocked: "blocked",
-    "in-flight": "in flight",
-    "in-progress": "in progress",
-    waiting: "waiting on a dependency",
+    "in-flight": "running",
     actionable: "ready",
-    paused: "paused above",
+    waiting: "waiting",
+    paused: "waiting",
     done: "done",
-    parked: "parked",
   };
-  var CLASS_LABEL = {
-    gated: "waiting on the owner",
-    blocked: "blocked",
-    "in-flight": "in flight",
-    "in-progress": "in progress, its children carry the work",
-    waiting: "waiting on a dependency",
-    actionable: "ready, starts automatically",
-    paused: "paused by a hold or a park above",
-    done: "done",
-    parked: "parked",
+  var MARK_GLYPH = {
+    "needs you": "■",
+    blocked: "✕",
+    running: "●",
+    ready: "○",
+    waiting: "–",
+    done: "✓",
   };
 
   /** The element the "needs the owner" highlight is painted on: the
@@ -696,7 +736,32 @@ export const VIEW_APP_SCRIPT = `(function () {
     button.disabled = total === 0;
   }
 
-  /** Patches one row's always-present fields (badge, title) from its
+  /** Creates, updates or removes this row's own gutter mark
+   * (./parts.ts's \`gutterMark\`, node P5-N064, C2): a glyph only, its
+   * accessible name the mark's own word, first among the row's own
+   * elements, as a fresh render places it. */
+  function patchMark(row, n) {
+    var body = ownRowBody(row);
+    if (!body) return;
+    var mark = MARK_FOR_CLASS[n.status] || null;
+    var existing = body.querySelector("[data-mark]");
+    if (mark) {
+      if (!existing) {
+        existing = document.createElement("span");
+        body.insertBefore(existing, body.firstChild);
+      }
+      existing.setAttribute("data-mark", mark);
+      existing.setAttribute("class", "mark m-" + mark.replace(" ", "-"));
+      existing.setAttribute("role", "img");
+      existing.setAttribute("aria-label", mark);
+      existing.setAttribute("title", mark);
+      existing.textContent = MARK_GLYPH[mark];
+    } else if (existing) {
+      existing.parentNode.removeChild(existing);
+    }
+  }
+
+  /** Patches one row's always-present fields (mark, title) from its
    * skeleton entry, together with the marks the owner's attention and
    * D222's quasi-status depend on, and its own decision count
    * (node P5-N037; node P5-N063, C1, which turned the row's open
@@ -707,13 +772,7 @@ export const VIEW_APP_SCRIPT = `(function () {
   function patchRow(row, n) {
     var title = row.querySelector(".row-title");
     if (title) title.textContent = n.title;
-    var badge = row.querySelector("[data-class]");
-    if (badge) {
-      badge.setAttribute("data-class", n.status);
-      badge.setAttribute("class", "badge c-" + n.status);
-      badge.setAttribute("title", CLASS_LABEL[n.status] || n.status);
-      badge.textContent = BADGE_TEXT[n.status] || n.status;
-    }
+    patchMark(row, n);
     patchOwnQuasi(row, n);
     patchDecisionCount(row, n);
     patchAttention(row, n);
@@ -843,27 +902,97 @@ export const VIEW_APP_SCRIPT = `(function () {
     });
   }
 
-  function poll() {
-    if (!isLive()) return;
-    fetch(versionPath(), { credentials: "same-origin" })
+  /** Compares an answered SHA against the page's own and reloads if
+   * they differ (node P2-N025, C3; shared by the marker poll and the
+   * Lambda-backed one it falls back to). */
+  function applySha(sha) {
+    var current = currentSha();
+    if (sha && current && sha !== current) {
+      replacePage(false);
+    }
+  }
+
+  /** The main poll via \`versionPath()\` (the Lambda route, same as
+   * every page before this node): the fallback once the marker URL
+   * has expired, and the whole mechanism on a page with no marker
+   * configured. \`safety\`, set only by \`safetyPoll\` below, marks the
+   * request so the server answers it from its own slow, per-project
+   * cache (\`SAFETY_POLL_MS\`) rather than the fast one this call would
+   * otherwise share with the main poll — so the route's own GitHub
+   * reads stay flat at criterion 8's bound whatever the number of open
+   * tabs, each running this same interval on its own clock. */
+  function pollVersionPath(safety) {
+    var path = versionPath();
+    if (safety) {
+      path += (path.indexOf("?") === -1 ? "?" : "&") + "poll=safety";
+    }
+    fetch(path, { credentials: "same-origin" })
       .then(function (res) {
         return res.ok ? res.json() : null;
       })
       .then(function (data) {
-        var sha = currentSha();
-        if (data && data.sha && sha && data.sha !== sha) {
-          replacePage(false);
-        }
+        if (data && data.sha) applySha(data.sha);
       })
       .catch(function () {
         // Network error: the next tick tries again.
       });
   }
 
+  /** The main poll via the marker's own presigned URL (node P2-N025,
+   * C3): no Lambda call and no GitHub read while the plan does not
+   * change (criteria 6, 7). A 403 means the URL has expired (ask A7:
+   * there is no second mechanism to mint a fresh one without a
+   * reload), so this falls back to \`pollVersionPath\` for the rest of
+   * the page's life, starting with this tick. */
+  function pollMarker(url) {
+    fetch(url, { credentials: "omit" })
+      .then(function (res) {
+        if (res.status === 403) {
+          markerExpired = true;
+          pollVersionPath();
+          return null;
+        }
+        return res.ok ? res.json() : null;
+      })
+      .then(function (data) {
+        if (data && data.sha) applySha(data.sha);
+      })
+      .catch(function () {
+        // Network error, not necessarily expiry: keep trying the
+        // marker URL on the next tick rather than falling back.
+      });
+  }
+
+  function poll() {
+    if (!isLive()) return;
+    var url = markerUrl();
+    if (url && !markerExpired) {
+      pollMarker(url);
+    } else {
+      pollVersionPath();
+    }
+  }
+
+  /** The safety poll (node P2-N025, C3, criterion 8): always via
+   * \`versionPath()\`, on its own slower interval, so a commit made on
+   * GitHub by hand still reaches an open page even while the main
+   * poll above is reading the marker and seeing nothing change.
+   * Skipped once \`markerExpired\`: the main poll already covers
+   * \`versionPath()\` at the faster \`POLL_MS\` cadence by then, so a
+   * second, slower check of the same route would only add Lambda
+   * calls with nothing left for it to catch sooner. */
+  function safetyPoll() {
+    if (!isLive() || markerExpired) return;
+    pollVersionPath(true);
+  }
+
   if (isLive()) {
     window.setInterval(function () {
       if (document.visibilityState === "visible") poll();
     }, POLL_MS);
+    window.setInterval(function () {
+      if (document.visibilityState === "visible") safetyPoll();
+    }, SAFETY_POLL_MS);
     document.addEventListener("visibilitychange", function () {
       if (document.visibilityState === "visible") poll();
     });
