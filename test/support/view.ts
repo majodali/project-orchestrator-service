@@ -33,6 +33,10 @@ import type {
 } from "../../src/planRegister/pullRequestDetails.js";
 import { PreviewDispatchError } from "../../src/planRegister/previewDispatch.js";
 import type { PreviewDispatch } from "../../src/planRegister/previewDispatch.js";
+import type {
+  VersionMarker,
+  VersionMarkerData,
+} from "../../src/marker/s3Marker.js";
 import {
   ShowcaseFileNotFoundError,
   ShowcaseFileTooLargeError,
@@ -332,6 +336,49 @@ export class FakePreviewDispatch implements PreviewDispatch {
       this.nextFailure = undefined;
       throw new PreviewDispatchError(reason, 403, "fake failure");
     }
+  }
+}
+
+/**
+ * A fake version marker (node P2-N025, C3): records every write and
+ * every presigned-URL request, in memory, with no AWS SDK call.
+ * `presignedUrl` answers a deterministic, inspectable URL, not a real
+ * signature — a test checks the page carries it, not that S3 would
+ * accept it.
+ */
+export class FakeVersionMarker implements VersionMarker {
+  readonly writes: Array<{
+    owner: string;
+    repo: string;
+    data: VersionMarkerData;
+  }> = [];
+  readonly presignCalls: Array<{ owner: string; repo: string }> = [];
+  /** Set to make the next `write` or `presignedUrl` call throw, as a
+   * real AWS failure would — cleared after it throws once. */
+  failNextWrite: string | undefined;
+  failNextPresign: string | undefined;
+
+  async write(
+    owner: string,
+    repo: string,
+    data: VersionMarkerData,
+  ): Promise<void> {
+    if (this.failNextWrite !== undefined) {
+      const reason = this.failNextWrite;
+      this.failNextWrite = undefined;
+      throw new Error(reason);
+    }
+    this.writes.push({ owner, repo, data });
+  }
+
+  async presignedUrl(owner: string, repo: string): Promise<string> {
+    this.presignCalls.push({ owner, repo });
+    if (this.failNextPresign !== undefined) {
+      const reason = this.failNextPresign;
+      this.failNextPresign = undefined;
+      throw new Error(reason);
+    }
+    return `https://fake-bucket.s3.fake-region.amazonaws.com/version/${owner}/${repo}.json?X-Amz-Signature=fake`;
   }
 }
 
