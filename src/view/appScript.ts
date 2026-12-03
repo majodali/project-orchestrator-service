@@ -968,9 +968,18 @@ export const VIEW_APP_SCRIPT = `(function () {
   /** The main poll via \`versionPath()\` (the Lambda route, same as
    * every page before this node): the fallback once the marker URL
    * has expired, and the whole mechanism on a page with no marker
-   * configured. */
-  function pollVersionPath() {
-    fetch(versionPath(), { credentials: "same-origin" })
+   * configured. \`safety\`, set only by \`safetyPoll\` below, marks the
+   * request so the server answers it from its own slow, per-project
+   * cache (\`SAFETY_POLL_MS\`) rather than the fast one this call would
+   * otherwise share with the main poll — so the route's own GitHub
+   * reads stay flat at criterion 8's bound whatever the number of open
+   * tabs, each running this same interval on its own clock. */
+  function pollVersionPath(safety) {
+    var path = versionPath();
+    if (safety) {
+      path += (path.indexOf("?") === -1 ? "?" : "&") + "poll=safety";
+    }
+    fetch(path, { credentials: "same-origin" })
       .then(function (res) {
         return res.ok ? res.json() : null;
       })
@@ -1027,7 +1036,7 @@ export const VIEW_APP_SCRIPT = `(function () {
    * calls with nothing left for it to catch sooner. */
   function safetyPoll() {
     if (!isLive() || markerExpired) return;
-    pollVersionPath();
+    pollVersionPath(true);
   }
 
   if (isLive()) {

@@ -60,6 +60,7 @@ import {
 import type { Decision, Node, State } from "../model/schema.js";
 import type { Project } from "../projects.js";
 import { committedLine, decisionForm } from "./actions.js";
+import { renderHighlightsPanel } from "./highlightsPanel.js";
 import type { PageCommit } from "./html.js";
 import {
   escapeHtml,
@@ -517,6 +518,7 @@ export function renderTreePage(
   body.push(
     `<h1>${escapeHtml(title)}</h1>`,
     committedLine(commit, committed, commit.sha),
+    renderHighlightsPanel(state, classes, nowMs),
     summary(state, classes, openDecisions, commit.owner, commit.repo),
     '<div class="split">',
     "<section data-plan>",

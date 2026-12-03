@@ -13,6 +13,7 @@ import {
   FAKE_MCP_TOKEN,
   FakePullRequests,
   FakeRepository,
+  FakeShowcaseFiles,
   NOW,
   SHA_A,
   viewEnv,
@@ -844,6 +845,201 @@ describe("tasks and decisions", () => {
       (x) => x.id === secondId,
     )!;
     expect(secondDecision.chosen).toBeNull();
+  });
+});
+
+describe("task_close: showcase (P5-N056)", () => {
+  const SHOWCASE_PR = "majodali/project-orchestrator-service#99";
+  const SHOWCASE_SHA = "e".repeat(40);
+
+  function appOverShowcase(
+    repo: FakeRepository,
+    showcaseFiles: FakeShowcaseFiles,
+  ) {
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+    });
+    return createApp({
+      state: {
+        store,
+        now: () => NOW,
+        pullRequests: new FakePullRequests(),
+        showcaseFiles,
+      },
+    });
+  }
+
+  async function openExecute(
+    app: ReturnType<typeof createApp>,
+  ): Promise<string> {
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N006",
+      step: "execute",
+      role: "implementer",
+      summary: "Build it.",
+    });
+    expect(opened.isError).toBeUndefined();
+    return opened.structuredContent!.taskId as string;
+  }
+
+  it("records a list and a report, each read from the pull request's tree at its head", async () => {
+    const repo = repoWith(sampleState());
+    const showcaseFiles = new FakeShowcaseFiles();
+    showcaseFiles.set(
+      "majodali",
+      "project-orchestrator-service",
+      SHOWCASE_SHA,
+      "docs/plans/p5-n050/layout.png",
+      "a picture",
+    );
+    showcaseFiles.set(
+      "majodali",
+      "project-orchestrator-service",
+      SHOWCASE_SHA,
+      "docs/plans/p5-n050/report.html",
+      "<p>a report</p>",
+    );
+    const app = appOverShowcase(repo, showcaseFiles);
+    const taskId = await openExecute(app);
+    const closed = await call(app, "task_close", {
+      taskId,
+      status: "closed",
+      summary: "Built it, with a showcase.",
+      pr: SHOWCASE_PR,
+      showcase: [
+        { title: "Layout", path: "docs/plans/p5-n050/layout.png" },
+        {
+          title: "Report",
+          path: "docs/plans/p5-n050/report.html",
+          report: true,
+        },
+      ],
+    });
+    expect(closed.isError).toBeUndefined();
+    const t = stateAtHead(repo).tasks.find((x) => x.id === taskId)!;
+    expect(t.showcase).toEqual([
+      { title: "Layout", path: "docs/plans/p5-n050/layout.png" },
+      {
+        title: "Report",
+        path: "docs/plans/p5-n050/report.html",
+        report: true,
+      },
+    ]);
+    expect(
+      showcaseFiles.statCalls.map((c) => `${c.owner}/${c.repo}:${c.path}`),
+    ).toEqual([
+      "majodali/project-orchestrator-service:docs/plans/p5-n050/layout.png",
+      "majodali/project-orchestrator-service:docs/plans/p5-n050/report.html",
+    ]);
+  });
+
+  it("refuses a showcase path that is absolute", async () => {
+    const repo = repoWith(sampleState());
+    const app = appOverShowcase(repo, new FakeShowcaseFiles());
+    const taskId = await openExecute(app);
+    const closed = await call(app, "task_close", {
+      taskId,
+      status: "closed",
+      summary: "Built it.",
+      pr: SHOWCASE_PR,
+      showcase: [{ title: "Bad", path: "/etc/passwd" }],
+    });
+    expect(closed.isError).toBe(true);
+    expect(closed.content[0]!.text).toContain("must not be absolute");
+    expect(stateAtHead(repo).tasks.find((x) => x.id === taskId)!.status).toBe(
+      "open",
+    );
+  });
+
+  it("refuses a showcase path that leaves the repository", async () => {
+    const repo = repoWith(sampleState());
+    const app = appOverShowcase(repo, new FakeShowcaseFiles());
+    const taskId = await openExecute(app);
+    const closed = await call(app, "task_close", {
+      taskId,
+      status: "closed",
+      summary: "Built it.",
+      pr: SHOWCASE_PR,
+      showcase: [{ title: "Bad", path: "../../etc/passwd" }],
+    });
+    expect(closed.isError).toBe(true);
+    expect(closed.content[0]!.text).toContain("must not leave the repository");
+  });
+
+  it("refuses more than one showcase entry marked report", async () => {
+    const repo = repoWith(sampleState());
+    const app = appOverShowcase(repo, new FakeShowcaseFiles());
+    const taskId = await openExecute(app);
+    const closed = await call(app, "task_close", {
+      taskId,
+      status: "closed",
+      summary: "Built it.",
+      pr: SHOWCASE_PR,
+      showcase: [
+        { title: "A", path: "a.png", report: true },
+        { title: "B", path: "b.png", report: true },
+      ],
+    });
+    expect(closed.isError).toBe(true);
+    expect(closed.content[0]!.text).toContain(
+      "at most one showcase entry is the report",
+    );
+  });
+
+  it("refuses more than twelve showcase entries", async () => {
+    const repo = repoWith(sampleState());
+    const app = appOverShowcase(repo, new FakeShowcaseFiles());
+    const taskId = await openExecute(app);
+    const showcase = Array.from({ length: 13 }, (_, i) => ({
+      title: `Entry ${i}`,
+      path: `e${i}.png`,
+    }));
+    const closed = await call(app, "task_close", {
+      taskId,
+      status: "closed",
+      summary: "Built it.",
+      pr: SHOWCASE_PR,
+      showcase,
+    });
+    expect(closed.isError).toBe(true);
+  });
+
+  it("refuses a showcase path that is not in the pull request's tree at its head", async () => {
+    const repo = repoWith(sampleState());
+    const app = appOverShowcase(repo, new FakeShowcaseFiles());
+    const taskId = await openExecute(app);
+    const closed = await call(app, "task_close", {
+      taskId,
+      status: "closed",
+      summary: "Built it.",
+      pr: SHOWCASE_PR,
+      showcase: [{ title: "Missing", path: "no/such/file.png" }],
+    });
+    expect(closed.isError).toBe(true);
+    expect(closed.content[0]!.text).toContain(
+      "is not in majodali/project-orchestrator-service#99's tree at its head",
+    );
+    expect(stateAtHead(repo).tasks.find((x) => x.id === taskId)!.status).toBe(
+      "open",
+    );
+  });
+
+  it("refuses a showcase with no pull request to read it from", async () => {
+    const repo = repoWith(sampleState());
+    const app = appOverShowcase(repo, new FakeShowcaseFiles());
+    const taskId = await openExecute(app);
+    const closed = await call(app, "task_close", {
+      taskId,
+      status: "closed",
+      summary: "Built it.",
+      showcase: [{ title: "Orphan", path: "a.png" }],
+    });
+    expect(closed.isError).toBe(true);
+    expect(closed.content[0]!.text).toContain(
+      "a showcase needs a pull request",
+    );
   });
 });
 

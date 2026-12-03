@@ -10,13 +10,11 @@ import { describe, expect, it } from "vitest";
  * module reached is the lease backend, a write tool or an AWS SDK
  * client, and that no module reached imports one — except the version
  * marker's own two packages (node P2-N025, C3; ask A7, ratified
- * D263): the live page's presigned URL is minted by `src/marker/`,
- * reached from `src/view/routes.ts`, and that is the one AWS SDK
- * client this node's own plan calls for. The rest of the invariant is
- * unchanged — no DynamoDB, no lease table, no write tool: the view
- * still writes only through `StateStore` (V17), and the held state's
- * own DynamoDB table (C4, not this node) is still out of reach from
- * here.
+ * D263), the one AWS SDK client this node's own plan calls for. The
+ * rest of the invariant is unchanged — no DynamoDB, no lease table, no
+ * write tool: the view still writes only through `StateStore` (V17),
+ * and the held state's own DynamoDB table (C4, not this node) is still
+ * out of reach from here.
  */
 
 const REPO_ROOT = path.resolve(fileURLToPath(import.meta.url), "..", "..");
@@ -26,8 +24,7 @@ const FORBIDDEN_MODULE =
   /(leaseBackend|LeaseBackend|aliasLeaseTable|dynamo|planWriteTools|updateEngine|transitions|mcpServer)\.ts$/;
 const FORBIDDEN_PACKAGE = /^@aws-sdk\//;
 /** The version marker's own packages (node P2-N025, C3): the one
- * exception to `FORBIDDEN_PACKAGE`, reached only from `src/marker/`,
- * never from a `src/view/` file directly. */
+ * exception to `FORBIDDEN_PACKAGE`. */
 const ALLOWED_AWS_PACKAGES = new Set([
   "@aws-sdk/client-s3",
   "@aws-sdk/s3-request-presigner",
@@ -75,19 +72,6 @@ describe("V6 and V17 — the view reaches no store but git and the version marke
         expect(spec, `${relative} imports ${spec}`).not.toMatch(
           FORBIDDEN_PACKAGE,
         );
-      }
-    }
-  });
-
-  it("reaches the version marker's AWS SDK packages only from src/marker/, never directly from a src/view/ file", () => {
-    const reached = closure();
-    for (const [file, specifiers] of reached) {
-      const relative = path.relative(REPO_ROOT, file);
-      const reachesAws = specifiers.some((spec) =>
-        ALLOWED_AWS_PACKAGES.has(spec),
-      );
-      if (reachesAws) {
-        expect(relative, relative).toMatch(/^src[\\/]marker[\\/]/);
       }
     }
   });

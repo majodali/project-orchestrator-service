@@ -6,6 +6,7 @@ import {
   checkRepository,
   checkState,
   classifyAll,
+  nodesFinishedWithinDays,
   recentlyFinished,
   recentlyFinishedKind,
   type Finding,
@@ -550,6 +551,56 @@ describe("recentlyFinished (D222's quasi-status)", () => {
     );
     const n = s.nodes.find((x) => x.id === "P1-N003")!;
     expect(recentlyFinished(n, s, NOW)).toBe(true);
+  });
+});
+
+describe("nodesFinishedWithinDays (the highlights panel's figures, P5-N052)", () => {
+  const NOW = Date.parse("2026-11-10T12:00:00Z");
+
+  it("counts a node done today within 1 day", () => {
+    const s = state();
+    const n = s.nodes.find((x) => x.id === "P1-N003")!;
+    n.stage = "done";
+    n.done = "2026-11-10";
+    expect(nodesFinishedWithinDays(s, NOW, 1)).toBe(1);
+  });
+
+  it("does not count a node done 10 days ago within a 1-day or 7-day window", () => {
+    const s = state();
+    // P1-N002 is already done, 2026-11-01: 9 days before NOW.
+    expect(nodesFinishedWithinDays(s, NOW, 1)).toBe(0);
+    expect(nodesFinishedWithinDays(s, NOW, 7)).toBe(0);
+  });
+
+  it("counts a node done within the last 7 days but not within the last 1", () => {
+    const s = state();
+    const n = s.nodes.find((x) => x.id === "P1-N003")!;
+    n.stage = "done";
+    n.done = "2026-11-05"; // 5 days before NOW
+    expect(nodesFinishedWithinDays(s, NOW, 1)).toBe(0);
+    expect(nodesFinishedWithinDays(s, NOW, 7)).toBe(1);
+  });
+
+  it("ignores a check node's own done date: check nodes count in no total", () => {
+    const s = state();
+    s.nodes.push(
+      node({
+        id: "P1-N003-CHECK",
+        kind: "check",
+        title: "Verification of the second part",
+        stage: "done",
+        parent: "P1-N003",
+        done: "2026-11-10",
+      }),
+    );
+    expect(nodesFinishedWithinDays(s, NOW, 1)).toBe(0);
+  });
+
+  it("ignores a node with no done date, however wide the window", () => {
+    const s = state();
+    const n = s.nodes.find((x) => x.id === "P1-N003")!;
+    expect(n.done).toBeNull();
+    expect(nodesFinishedWithinDays(s, NOW, 365)).toBe(1); // P1-N002 alone
   });
 });
 

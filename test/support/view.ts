@@ -37,6 +37,12 @@ import type {
   VersionMarker,
   VersionMarkerData,
 } from "../../src/marker/s3Marker.js";
+import {
+  ShowcaseFileNotFoundError,
+  ShowcaseFileTooLargeError,
+  type ShowcaseFileReader,
+  type ShowcaseFileStat,
+} from "../../src/planRegister/showcaseFiles.js";
 import { signViewCookie } from "../../src/view/viewAuth.js";
 import { VIEW_COOKIE_NAME } from "../../src/view/viewAuth.js";
 
@@ -203,6 +209,7 @@ export class FakePullRequests implements PullRequests {
       mergeableState: "clean",
       headSha: "e".repeat(40),
       baseRef: "main",
+      mergeCommitSha: null,
       ...this.states.get(ref),
     };
   }
@@ -217,6 +224,7 @@ export class FakePullRequests implements PullRequests {
       ...this.states.get(ref),
       open: false,
       merged: true,
+      mergeCommitSha: "m".repeat(40),
     });
     return { sha: "m".repeat(40) };
   }
@@ -371,6 +379,64 @@ export class FakeVersionMarker implements VersionMarker {
       throw new Error(reason);
     }
     return `https://fake-bucket.s3.fake-region.amazonaws.com/version/${owner}/${repo}.json?X-Amz-Signature=fake`;
+  }
+}
+
+/**
+ * A fake showcase file reader (P5-N056): `set` names one file at one
+ * `owner/repo@sha:path`; a path never set is not found, as GitHub
+ * would answer for a path outside the pull request's tree.
+ */
+export class FakeShowcaseFiles implements ShowcaseFileReader {
+  readonly files = new Map<string, Buffer>();
+  readonly statCalls: Array<{
+    owner: string;
+    repo: string;
+    sha: string;
+    path: string;
+  }> = [];
+
+  private key(owner: string, repo: string, sha: string, path: string): string {
+    return `${owner}/${repo}@${sha}:${path}`;
+  }
+
+  set(
+    owner: string,
+    repo: string,
+    sha: string,
+    path: string,
+    content: string | Buffer,
+  ): void {
+    this.files.set(
+      this.key(owner, repo, sha, path),
+      typeof content === "string" ? Buffer.from(content) : content,
+    );
+  }
+
+  async statFile(
+    owner: string,
+    repo: string,
+    sha: string,
+    path: string,
+  ): Promise<ShowcaseFileStat> {
+    this.statCalls.push({ owner, repo, sha, path });
+    const buf = this.files.get(this.key(owner, repo, sha, path));
+    if (!buf) throw new ShowcaseFileNotFoundError(owner, repo, path, sha);
+    return { size: buf.length };
+  }
+
+  async readFile(
+    owner: string,
+    repo: string,
+    sha: string,
+    path: string,
+    maxBytes: number,
+  ): Promise<Buffer> {
+    const stat = await this.statFile(owner, repo, sha, path);
+    if (stat.size > maxBytes) {
+      throw new ShowcaseFileTooLargeError(path, stat.size, maxBytes);
+    }
+    return this.files.get(this.key(owner, repo, sha, path))!;
   }
 }
 
