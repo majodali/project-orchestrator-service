@@ -240,7 +240,7 @@ export function renderNodeMain(
     : node.hold
       ? `<p class="hold pre" data-hold>${escapeHtml(node.hold.kind)}: ${richText(node.hold.reason)}</p>`
       : cls === "gated"
-        ? `<p class="hold pre" data-hold>${richText(attentionReason(node))}</p>`
+        ? `<p class="hold pre" data-hold>${richText(attentionReason(node, byId))}</p>`
         : "";
   return [
     committedLine(commit, committed, commit.sha),

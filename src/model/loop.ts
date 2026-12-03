@@ -111,6 +111,80 @@ export function openParkedDecisions(state: State, nodeId: string): Decision[] {
   );
 }
 
+/** The two values a node's `mergeRule` or the project's own setting
+ * may hold (docs/process/merging.md). */
+export type MergeRule = "on-green" | "owner-approves";
+
+const MERGE_RULES: readonly MergeRule[] = ["on-green", "owner-approves"];
+
+/** `orchestration/orchestrator.json`'s own `mergeRule` setting,
+ * parsed from its text (P6-N008, "The setting"): absent, or a file
+ * that does not exist (`text === null`), means `on-green`; a file
+ * that does not parse as JSON, or whose top-level `mergeRule` is
+ * anything but the two named values, is refused naming what was
+ * found — no read falls back to a default (RU-013, F1). */
+export function parseMergeRuleSetting(text: string | null): MergeRule {
+  if (text === null) return "on-green";
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (err) {
+    throw new NotFoundError(
+      `orchestration/orchestrator.json is not JSON: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new NotFoundError(
+      "orchestration/orchestrator.json is not a JSON object",
+    );
+  }
+  const value = (raw as Record<string, unknown>).mergeRule;
+  if (value === undefined) return "on-green";
+  if (MERGE_RULES.includes(value as MergeRule)) return value as MergeRule;
+  throw new NotFoundError(
+    `orchestration/orchestrator.json's mergeRule is ${JSON.stringify(value)}; must be "on-green" or "owner-approves"`,
+  );
+}
+
+/** The merge rule that actually governs a node (P6-N008, "The
+ * effective rule"): the node's own value, else the project's
+ * setting, else `on-green`. Pure, so `mutations.ts` and `check.ts`
+ * can call it without I/O; a caller that has not read the setting
+ * leaves it out, which can only under-report a deferral, never merge
+ * one that should have waited. */
+export function effectiveMergeRule(node: Node, setting?: MergeRule): MergeRule {
+  return node.mergeRule ?? setting ?? "on-green";
+}
+
+/** What defers a node's done move and merge, in order: each of its
+ * own open parked decisions, then the merge rule when it is
+ * `owner-approves` (P6-N008, "deferredCauses"; replaces
+ * `openParkedDecisions` at every seam that used to read it alone,
+ * F4). Empty when nothing defers it. */
+export function deferredCauses(
+  state: State,
+  node: Node,
+  setting?: MergeRule,
+): string[] {
+  const causes: string[] = [];
+  const parked = openParkedDecisions(state, node.id);
+  if (parked.length > 0) {
+    causes.push(
+      `parked decision(s) ${parked.map((d) => d.id).join(", ")} open on ${node.id}`,
+    );
+  }
+  if (effectiveMergeRule(node, setting) === "owner-approves") {
+    causes.push(`the merge rule owner-approves on ${node.id}`);
+  }
+  return causes;
+}
+
+/** `deferredCauses`' stable reason text, named so a test and a
+ * refusal can both read it (P6-N008, criterion 9). */
+export function deferredReason(causes: readonly string[]): string {
+  return `held for: ${causes.join("; ")}`;
+}
+
 /**
  * The check node of a node whose verification failed: a reviewer
  * closed it `blocked`, which holds it `blocked`. A check node held
@@ -834,6 +908,7 @@ export function closeTask(
   today: string,
   timestamp: string,
   nextDecisionId: (state: State) => string,
+  setting?: MergeRule,
 ): CloseResult {
   const task = state.tasks.find((t) => t.id === input.taskId);
   if (!task) throw new NotFoundError(`no task ${input.taskId}`);
@@ -939,7 +1014,7 @@ export function closeTask(
     // `closeOut` itself reads (P6-N010, criterion 3).
     const on = verifies ?? node;
     openAsks(on);
-    moved.push(...closeOut(state, node, task, today));
+    moved.push(...closeOut(state, node, task, today, setting));
     if (decisions.length > 0) {
       stop = `${decisions.join(", ")} opened on ${on.id}; the owner answers in the view${on.stage === "done" ? "" : " before the next step"}`;
     }
@@ -999,6 +1074,7 @@ function closeOut(
   node: Node,
   task: Task,
   today: string,
+  setting?: MergeRule,
 ): string[] {
   const children = childrenOf(state);
   switch (task.step) {
@@ -1042,19 +1118,15 @@ function closeOut(
       const byId = nodesById(state);
       const parent = node.parent === null ? undefined : byId.get(node.parent);
       if (!parent) return [];
-      // A parked decision on the verified node defers the done move
-      // and the merge together (P6-N010, F2, criterion 3): the check
-      // node is held `gated`, naming each, and the parent stays
-      // `verifying` until the last one closes (criterion 4).
-      const parked = openParkedDecisions(state, parent.id);
-      if (parked.length > 0) {
-        node.hold = {
-          kind: "gated",
-          reason: `parked decision(s) ${parked.map((d) => d.id).join(", ")} open on ${parent.id}`,
-        };
-        return [
-          `${node.id} held gated, parked decision(s) ${parked.map((d) => d.id).join(", ")}`,
-        ];
+      // A parked decision or an owner-approves merge rule on the
+      // verified node defers the done move and the merge together
+      // (P6-N008, criterion 5; P6-N010, F2, criterion 3): the check
+      // node is held `gated`, naming each cause, and the parent stays
+      // `verifying` until none remains (criterion 4).
+      const causes = deferredCauses(state, parent, setting);
+      if (causes.length > 0) {
+        node.hold = { kind: "gated", reason: deferredReason(causes) };
+        return [`${node.id} held gated, ${deferredReason(causes)}`];
       }
       return completeNode(state, parent, today);
     }
@@ -1081,6 +1153,15 @@ export interface AddInput {
    * budgeted ancestor, naming it (P6-N010, criterion 6) — a brand new
    * node has no descendants yet to carry one of its own. */
   budget?: Node["budget"];
+  /** The node's own merge rule, past the project's setting (D433): a
+   * fresh node carries no `mergeRule` unless this names one, and
+   * `owner-approves` is the only value a task alone may give it. */
+  mergeRule?: Node["mergeRule"];
+  /** The open task this add is part of, when there is one: like
+   * `node_update`, only `owner-approves` may be set under a task
+   * alone (D433). */
+  task?: string;
+  ownerInstruction?: string;
   session?: string;
 }
 
@@ -1134,7 +1215,20 @@ export function addNode(
     done: null,
     note: input.note ?? null,
     ...(input.budget !== undefined ? { budget: input.budget } : {}),
+    ...(input.mergeRule !== undefined ? { mergeRule: input.mergeRule } : {}),
   };
+  if (
+    node.mergeRule !== undefined &&
+    node.mergeRule !== "owner-approves" &&
+    input.task !== undefined
+  ) {
+    // A session under a task may only raise the bar (D433): node_add
+    // may set owner-approves under a task alone; on-green needs the
+    // owner's instruction or the view.
+    throw new NotFoundError(
+      "refused: a new node's merge rule may only be raised under a task; on-green needs the owner's instruction or the view. Nothing was committed.",
+    );
+  }
   if (node.budget !== undefined) {
     // A fresh node has no descendants of its own yet; only its
     // ancestors can already carry a budget (P6-N010, criterion 6).
@@ -1253,15 +1347,20 @@ export function mergesAtClose(
   state: State,
   task: Task,
   pr: string | null,
+  setting?: MergeRule,
 ): string[] {
   if (task.step === "execute") return [];
   if (task.step === "verify") {
     const check = state.nodes.find((n) => n.id === task.node);
     if (!check || check.kind !== "check" || check.parent === null) return [];
-    // A parked decision on the verified node defers the merge along
-    // with the done move (P6-N010, F2, criterion 3): both wait for it
-    // to close.
-    if (openParkedDecisions(state, check.parent).length > 0) return [];
+    const parent = state.nodes.find((n) => n.id === check.parent);
+    // A parked decision or an owner-approves merge rule on the
+    // verified node defers the merge along with the done move
+    // (P6-N008, criterion 5; P6-N010, F2, criterion 3): both wait for
+    // every deferring cause to clear.
+    if (parent && deferredCauses(state, parent, setting).length > 0) {
+      return [];
+    }
     return pullRequestsOf(state, check.parent);
   }
   return pr === null ? [] : [pr];

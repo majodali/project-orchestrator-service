@@ -84,7 +84,7 @@ function needsSection(
   const hold = node.hold
     ? `<p class="hold pre" data-hold>${richText(node.hold.reason)}</p>`
     : classes.get(node.id) === "gated"
-      ? `<p class="hold pre" data-hold>${richText(attentionReason(node))}</p>`
+      ? `<p class="hold pre" data-hold>${richText(attentionReason(node, nodesById(state)))}</p>`
       : "";
   const actions = nodeActionForms(node, state, owner, repo, pullRequests);
   const open = state.decisions.filter(

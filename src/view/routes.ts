@@ -150,10 +150,13 @@ import type {
   PullRequestDetailsAnswer,
 } from "../planRegister/pullRequestDetails.js";
 import {
+  effectiveMergeRule,
   expectedHeads,
+  parseMergeRuleSetting,
   pullRequestsOf,
   supersededPullRequestsOf,
 } from "../model/loop.js";
+import { appendMergeRuleFinishedLine } from "../mergeRuleJournal.js";
 import { requirePendingDocs } from "../pendingDocs.js";
 import { defaultFireRuntime } from "../fire/default.js";
 import {
@@ -1612,6 +1615,21 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
           back,
         );
       }
+      // Whether this accept finishes an owner-approves node (P6-N008,
+      // "The journal line"): read before the write, since a failure
+      // to read or parse the setting must not block the action itself
+      // — only this optional annotation goes unwritten.
+      let wasOwnerApproves = false;
+      if (action === "accept-review" && there?.stage === "verifying") {
+        try {
+          const settingsText = await store.readSettingsAt(head.sha);
+          wasOwnerApproves =
+            effectiveMergeRule(there, parseMergeRuleSetting(settingsText)) ===
+            "owner-approves";
+        } catch {
+          wasOwnerApproves = false;
+        }
+      }
       // Done needs the node's pull requests merged: the service merges
       // them as `write`'s step, run only after the close has trialled
       // clean against the invariants, and only once even if the
@@ -1666,6 +1684,15 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
           id,
           null,
           VIEW_SESSION,
+          now(),
+        );
+      }
+      if (wasOwnerApproves) {
+        await appendMergeRuleFinishedLine(
+          store,
+          id,
+          "owner-approves",
+          "accept",
           now(),
         );
       }

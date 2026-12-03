@@ -1320,6 +1320,7 @@ describe("the owner's acceptance", () => {
     expect(accepted.structuredContent!.changes).toEqual([
       "stage verifying -> done",
       "P1-N005 done",
+      "P1-N003 done 2026-10-30",
     ]);
     const s = stateAtHead(repo);
     expect(s.nodes.find((n) => n.id === "P1-N005")).toMatchObject({
