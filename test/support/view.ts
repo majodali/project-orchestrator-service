@@ -287,6 +287,7 @@ export class FakePullRequestDetails implements PullRequestDetails {
         merged: false,
         mergeable: true,
         mergeableState: "clean",
+        mergeCommitSha: null,
         checks: [],
         ...this.details.get(ref),
       });

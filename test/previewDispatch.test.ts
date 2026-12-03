@@ -15,6 +15,19 @@ import {
   viewEnv,
 } from "./support/view.js";
 
+const PREVIEW_TOKEN = "fake-preview-bearer-token";
+
+function readingFetch(commit = "a".repeat(40)): typeof fetch {
+  return (async (input: unknown) => {
+    const url = String(input);
+    if (url.endsWith("/health")) return Response.json({ status: "ok" });
+    if (url.includes("/mcp/")) {
+      return Response.json({ result: { structuredContent: { commit } } });
+    }
+    throw new Error(`unexpected request: ${url}`);
+  }) as typeof fetch;
+}
+
 /**
  * At `task_open` of a `verify` step, when the verified node's
  * repository has a preview configured in `PREVIEW_DEPLOYS` and
@@ -59,6 +72,7 @@ function appOver(
   pullRequests = new FakePullRequests(),
   previewDispatch = new FakePreviewDispatch(),
   pullRequestDetails = new FakePullRequestDetails(),
+  previewFetch?: typeof fetch,
 ) {
   const store = new StateStore({ reader: repo, writer: repo, now: () => NOW });
   return createApp({
@@ -68,6 +82,15 @@ function appOver(
       pullRequests,
       previewDispatch,
       pullRequestDetails,
+      ...(previewFetch
+        ? {
+            previewRead: {
+              getToken: async () => PREVIEW_TOKEN,
+              fetchImpl: previewFetch,
+              now: () => NOW,
+            },
+          }
+        : {}),
     },
   });
 }
@@ -457,5 +480,88 @@ describe("a verify claim's preview dispatch (P2-N074)", () => {
     expect(pullRequests.unreadable).toEqual([
       { ref: PR, reason: "could not read it: HTTP 500" },
     ]);
+  });
+});
+
+describe("a reading nested in the claim's preview entry (P2-N127)", () => {
+  const TOKEN_SECRET = "project-orchestrator-service-preview/mcp-auth-token";
+  const PROJECT_PATH = "majodali/orchestrator-preview";
+  const DEPLOY_WITH_READING = `${DEPLOY}|${TOKEN_SECRET}|${PROJECT_PATH}`;
+
+  it("nests a reading in the dispatched entry, leaving the dispatch's own fields unchanged", async () => {
+    process.env.PREVIEW_DEPLOYS = DEPLOY_WITH_READING;
+    const repo = repoWith(plan());
+    const prs = new FakePullRequests();
+    const dispatch = new FakePreviewDispatch();
+    const commit = "a".repeat(40);
+    const details = new FakePullRequestDetails();
+    details.set(PR, { mergeCommitSha: commit });
+    const app = appOver(repo, prs, dispatch, details, readingFetch(commit));
+    prs.set(PR, { headSha: "1".repeat(40) });
+    await call(app, "task_open", { nodeId: "P1-N002", step: "execute" });
+    await call(app, "task_close", {
+      taskId: "T001",
+      status: "closed",
+      summary: "Built.",
+      pr: PR,
+    });
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N003",
+      step: "verify",
+    });
+    expect(opened.isError).toBeFalsy();
+    const preview = opened.structuredContent!.preview as Array<
+      Record<string, unknown>
+    >;
+    expect(preview[0]!.dispatched).toBe(true);
+    expect(preview[0]!.endpoint).toBe(ENDPOINT);
+    const reading = preview[0]!.reading as Record<string, unknown>;
+    expect(reading.serves).toBe(true);
+    expect(reading.pullRequest).toBe(PR);
+    expect(reading.call).toBeUndefined();
+  });
+
+  it("answers no reading field when the repository's item has no reading configured", async () => {
+    process.env.PREVIEW_DEPLOYS = DEPLOY; // three fields, no pair
+    const repo = repoWith(plan());
+    const prs = new FakePullRequests();
+    const dispatch = new FakePreviewDispatch();
+    const app = await executed(repo, prs, dispatch);
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N003",
+      step: "verify",
+    });
+    expect(opened.isError).toBeFalsy();
+    const preview = opened.structuredContent!.preview as Array<
+      Record<string, unknown>
+    >;
+    expect(preview[0]!.dispatched).toBe(true);
+    expect(preview[0]!.reading).toBeUndefined();
+  });
+
+  it("never carries the reading's token", async () => {
+    process.env.PREVIEW_DEPLOYS = DEPLOY_WITH_READING;
+    const repo = repoWith(plan());
+    const prs = new FakePullRequests();
+    const dispatch = new FakePreviewDispatch();
+    const app = appOver(
+      repo,
+      prs,
+      dispatch,
+      new FakePullRequestDetails(),
+      readingFetch(),
+    );
+    await call(app, "task_open", { nodeId: "P1-N002", step: "execute" });
+    await call(app, "task_close", {
+      taskId: "T001",
+      status: "closed",
+      summary: "Built.",
+      pr: PR,
+    });
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N003",
+      step: "verify",
+    });
+    expect(JSON.stringify(opened)).not.toContain(PREVIEW_TOKEN);
   });
 });

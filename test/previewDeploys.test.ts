@@ -86,6 +86,60 @@ describe("loadPreviewDeploys", () => {
     ).toBe(false);
   });
 
+  it("parses a fourth and fifth field as the token secret and project path pair (P2-N127)", () => {
+    const result = loadPreviewDeploys({
+      PREVIEW_DEPLOYS:
+        "majodali/project-orchestrator-service|.github/workflows/preview.yml|https://example.execute-api.us-west-2.amazonaws.com|project-orchestrator-service-preview/mcp-auth-token|majodali/orchestrator-preview",
+    });
+    expect(result).toEqual({
+      ok: true,
+      deploys: [
+        {
+          owner: "majodali",
+          repo: "project-orchestrator-service",
+          workflowFile: ".github/workflows/preview.yml",
+          endpoint: "https://example.execute-api.us-west-2.amazonaws.com",
+          tokenSecret: "project-orchestrator-service-preview/mcp-auth-token",
+          projectPath: "majodali/orchestrator-preview",
+        },
+      ],
+    });
+  });
+
+  it("refuses an item with exactly four fields", () => {
+    const result = loadPreviewDeploys({
+      PREVIEW_DEPLOYS:
+        "majodali/a|w.yml|https://example.com|project-orchestrator-service-preview/mcp-auth-token",
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.missing.join(" ")).toContain("PREVIEW_DEPLOYS");
+    }
+  });
+
+  it("refuses a five-field item with the token secret blank", () => {
+    const result = loadPreviewDeploys({
+      PREVIEW_DEPLOYS: "majodali/a|w.yml|https://example.com||majodali/b",
+    });
+    expect(result.ok).toBe(false);
+  });
+
+  it("refuses a five-field item with the project path blank", () => {
+    const result = loadPreviewDeploys({
+      PREVIEW_DEPLOYS:
+        "majodali/a|w.yml|https://example.com|project-orchestrator-service-preview/mcp-auth-token|",
+    });
+    expect(result.ok).toBe(false);
+  });
+
+  it("refuses a five-field item whose project path is not owner/repo", () => {
+    const result = loadPreviewDeploys({
+      PREVIEW_DEPLOYS:
+        "majodali/a|w.yml|https://example.com|project-orchestrator-service-preview/mcp-auth-token|not-a-slash-shape",
+    });
+    expect(result.ok).toBe(false);
+  });
+
   it("refuses a duplicate repository, naming it", () => {
     const result = loadPreviewDeploys({
       PREVIEW_DEPLOYS:
