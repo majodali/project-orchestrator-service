@@ -228,14 +228,16 @@ export const PAGE_CSS = [
   // panel"): three columns side by side, so the row's own height is
   // the tallest column's, not their sum.
   ".band2{flex:none;display:flex;flex-wrap:wrap;align-items:flex-start;gap:2px 24px;padding:3px 16px;border-bottom:1px solid var(--line);background:var(--card);font-size:12px;line-height:1.2}",
-  // Left and middle size to their own content and never shrink it
-  // onto a second line; the highlights panel (P5-N052), often the
-  // only one of the three with real width to spare, absorbs whatever
-  // band 2 has left over. Within each, the total and the per-line
-  // figures sit on the one line (not stacked), and so do the
-  // velocity text and its chart: band 2 has no room to spare for a
-  // line each.
-  ".progress-left,.progress-middle{flex:0 0 auto;min-width:0;display:flex;flex-wrap:nowrap;align-items:baseline;gap:2px 10px}",
+  // Left and middle size to their own content rather than share band
+  // 2's width in equal thirds; the highlights panel (P5-N052), often
+  // the only one of the three with real width to spare, absorbs
+  // whatever is left over. Within each, the total and the per-line
+  // figures sit on the one line where there is room (not stacked),
+  // and so do the velocity text and its chart — but still wrap, each
+  // down to nothing below `min-width:0`, rather than hold the page
+  // open past a narrow viewport's own width (V12's phone check).
+  ".progress-left,.progress-middle{flex:0 1 auto;min-width:0;max-width:100%;display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px}",
+  ".progress-left>*,.progress-middle>*{min-width:0}",
   ".progress-right{flex:1 1 200px;min-width:0}",
   ".progress-left p,.progress-middle p{margin:0}",
   ".lines{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:2px 10px}",
