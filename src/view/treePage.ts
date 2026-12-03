@@ -38,14 +38,15 @@
  * What this child does NOT build, per D439 (each child is independent
  * and takes whatever has merged): the children's bar (C3), the six
  * gutter marks with their own glyphs (C2, D438 — the row still uses
- * the nine-class badge `classBadge` carries today), the search box and
- * "Collapse all" (C5), the progress strip's content (C4), the owner's
- * queue in the empty panel (C6) and the panel's reordering (C7). The
- * four fold-preset links this page used to show above the tree go with
- * no replacement yet (the specification: "replaced by search and
- * Collapse all"); the "Next needing you" control stays, since the
- * specification's own proposed layout keeps it and no child retires
- * it. The per-node fold state still survives a reload (D224): without
+ * the nine-class badge `classBadge` carries today), "Collapse all"
+ * (C5, still unbuilt — C5's own criteria name only the search box and
+ * reaching a node in two actions), the progress strip's content (C4),
+ * the owner's queue in the empty panel (C6) and the panel's reordering
+ * (C7). The search box above the tree (C5, node P5-N067) now replaces
+ * the four fold-preset links this page used to show there; the "Next
+ * needing you" control stays beside it, since the specification's own
+ * proposed layout keeps it and no child retires it. The per-node fold
+ * state still survives a reload (D224): without
  * a mode switcher to read as "active", `./appScript.ts` simply always
  * saves and restores each node's own `<details>` state, independent of
  * `mode` — the practical effect (a shareable `?open=` link's fold
@@ -315,12 +316,19 @@ function renderTree(
       after.length > 0
         ? ` data-after="${after.map(escapeHtml).join(" ")}"`
         : "";
+    // Not shown as text (criterion 4 keeps the row to the title, the
+    // identifier and the decision count): read only by the search box
+    // (../view/appScript.ts, C5) so a term matching the outcome, not
+    // the title, still finds the node.
+    const outcomeAttr = n.outcome
+      ? ` data-outcome="${escapeHtml(n.outcome)}"`
+      : "";
     if (kids.length === 0) {
-      return `<li data-node="${escapeHtml(n.id)}"${attentionAttr}${quasiAttr}${pausedAttr}${afterAttr}><div class="leaf${attention}">${row}</div></li>`;
+      return `<li data-node="${escapeHtml(n.id)}"${attentionAttr}${quasiAttr}${pausedAttr}${afterAttr}${outcomeAttr}><div class="leaf${attention}">${row}</div></li>`;
     }
     const open = isOpen(n, depth) ? " open" : "";
     return [
-      `<li data-node="${escapeHtml(n.id)}"${attentionAttr}${quasiAttr}${pausedAttr}${afterAttr}><details${open}><summary class="${attention.trim()}">${row}</summary>`,
+      `<li data-node="${escapeHtml(n.id)}"${attentionAttr}${quasiAttr}${pausedAttr}${afterAttr}${outcomeAttr}><details${open}><summary class="${attention.trim()}">${row}</summary>`,
       "<ul>",
       ...kids.map((k) => visit(k, depth + 1)),
       "</ul>",
@@ -463,6 +471,20 @@ function nextAttentionControl(total: number): string {
   ].join("");
 }
 
+/** The row above the tree (C5, "Search, and reach in two actions"):
+ * the search box, filtering the tree as the owner types over a node's
+ * title, identifier and outcome (../view/appScript.ts), beside the
+ * "Next needing you" control this child keeps in place. */
+function searchRow(total: number): string {
+  return [
+    '<div class="search-row" data-search>',
+    '<label class="visually-hidden" for="node-search-input">Search nodes by title, identifier or outcome</label>',
+    '<input type="search" id="node-search-input" data-search-input placeholder="Search" aria-label="Search nodes by title, identifier or outcome">',
+    nextAttentionControl(total),
+    "</div>",
+  ].join("\n");
+}
+
 export function renderTreePage(
   read: StateAtPage,
   commit: PageCommit,
@@ -518,7 +540,7 @@ export function renderTreePage(
     projectDecisionsSection(openDecisions, commit.owner, commit.repo),
     '<div class="split">',
     "<section data-plan>",
-    nextAttentionControl(totalAttention),
+    searchRow(totalAttention),
     renderTree(state, classes, openDecisions, quasi, questioned, mode, commit),
     problemsSection(read.findings),
     "</section>",
