@@ -36,8 +36,14 @@
  * `data-paused-by` is kept as an attribute with no text, for a later
  * child to read.
  *
+ * The children's bar (C3, ./parts.ts's `childrenBar`) sits on a
+ * parent row that has at least one descendant: one row of segments,
+ * the six marks' colours in `GUTTER_MARK_ORDER`, each width
+ * proportional to that status's count over the node's descendants —
+ * `descendantMarkCounts` below. No descendants, no bar.
+ *
  * What this child does NOT build, per D439 (each child is independent
- * and takes whatever has merged): the children's bar (C3), the search
+ * and takes whatever has merged): the search
  * box and "Collapse all" (C5), the progress strip's content (C4), the
  * owner's queue in the empty panel (C6) and the panel's reordering
  * (C7). C2 (the six gutter marks with their own glyphs, D438) is
@@ -92,12 +98,16 @@ import {
 } from "./html.js";
 import {
   changedSinceBasePath,
+  childrenBar,
   failedWatchesSection,
+  GUTTER_MARK_ORDER,
   gutterMark,
+  markForClass,
   nodeHref,
   nodePanelBasePath,
   projectPath,
   treeSkeletonPath,
+  type GutterMark,
 } from "./parts.js";
 import type { FailedWatch } from "./mergeWatchFailures.js";
 import type { StateAtPage } from "./stateRead.js";
@@ -218,6 +228,40 @@ export function needsAttention(b: Below): boolean {
   return b.owner > 0 || b.decisions > 0;
 }
 
+function emptyMarkCounts(): Record<GutterMark, number> {
+  const out = {} as Record<GutterMark, number>;
+  for (const mark of GUTTER_MARK_ORDER) out[mark] = 0;
+  return out;
+}
+
+/** A node's descendants, counted into the six marks (node P5-N065,
+ * C3): the bar counts the whole subtree below a node, not its
+ * immediate children — "a parent whose one child is itself the parent
+ * of thirty says nothing" — so an in-progress (or parked) descendant
+ * contributes nothing of its own and recursion carries on into its
+ * children instead. The node itself is never counted into its own
+ * bar. */
+export function descendantMarkCounts(
+  state: State,
+  classes: Map<string, NodeClass>,
+): Map<string, Readonly<Record<GutterMark, number>>> {
+  const children = childrenOf(state);
+  const out = new Map<string, Readonly<Record<GutterMark, number>>>();
+  const visit = (n: Node): Record<GutterMark, number> => {
+    const own = emptyMarkCounts();
+    for (const c of children.get(n.id) ?? []) {
+      const mark = markForClass(classes.get(c.id)!);
+      if (mark !== null) own[mark] += 1;
+      const sub = visit(c);
+      for (const m of GUTTER_MARK_ORDER) own[m] += sub[m];
+    }
+    out.set(n.id, own);
+    return own;
+  };
+  for (const n of state.nodes) if (n.parent === null) visit(n);
+  return out;
+}
+
 /** The open decisions keyed to the node whose row carries them: a
  * decision on a hidden check node has no row of its own, so it is
  * keyed to the node the check verifies instead, among `shownIds`.
@@ -253,9 +297,11 @@ function treeRow(
   n: Node,
   cls: NodeClass,
   decisionCount: number,
+  bar: Readonly<Record<GutterMark, number>> | undefined,
   commit: PageCommit,
 ): string {
-  return `${gutterMark(cls)}${titleLink(n, commit)}${decisionCountBadge(n, decisionCount)}`;
+  const barHtml = bar ? childrenBar(bar) : "";
+  return `${gutterMark(cls)}${titleLink(n, commit)}${decisionCountBadge(n, decisionCount)}${barHtml}`;
 }
 
 /** The ids of `n.after` that have a row of their own in this tree
@@ -277,6 +323,7 @@ function renderTree(
   const children = childrenOf(state);
   const byId = nodesById(state);
   const below = countBelow(state, classes, openDecisions, quasi);
+  const bars = descendantMarkCounts(state, classes);
   const isOpen = (n: Node, depth: number): boolean => {
     if (mode === "all") return true;
     if (mode === "roots") return depth === 0;
@@ -307,7 +354,14 @@ function renderTree(
     const pausedAttr = paused
       ? ` data-paused-by="${escapeHtml(paused.id)}"`
       : "";
-    const row = treeRow(n, cls, openDecisions.get(n.id)?.length ?? 0, commit);
+    const hasDescendants = kids.length > 0;
+    const row = treeRow(
+      n,
+      cls,
+      openDecisions.get(n.id)?.length ?? 0,
+      hasDescendants ? bars.get(n.id) : undefined,
+      commit,
+    );
     // What this node waits for, among the shown nodes: the script
     // reads this to highlight, on selection, what a node requires and
     // what requires it (P5-N023, X6). Today that is `after`; once C2

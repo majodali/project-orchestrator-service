@@ -49,7 +49,7 @@ async function call(
   name: string,
   args: Record<string, unknown> = {},
 ): Promise<Record<string, unknown>> {
-  const res = await app.request("/mcp", {
+  const res = await app.request("/mcp/majodali/project-orchestrator", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -303,7 +303,7 @@ describe("the claim's envelope (P2-N081 §2-3, C2)", () => {
 
   it("describes, for task_next and task_open, what the claim carries and leaves out (criterion 16)", async () => {
     const app = appOver(repoWith(sampleState()));
-    const res = await app.request("/mcp", {
+    const res = await app.request("/mcp/majodali/project-orchestrator", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

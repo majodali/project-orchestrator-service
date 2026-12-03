@@ -100,8 +100,10 @@ const GUTTER_MARK_GLYPH: Readonly<Record<GutterMark, string>> = {
 
 /** The nine `NodeClass` values mapped to the six marks: `in-progress`
  * (its children's bar carries it instead) and `parked` (hidden until
- * the parked filter is on) carry none. */
-function markForClass(cls: NodeClass): GutterMark | null {
+ * the parked filter is on) carry none. Exported for the children's
+ * bar (node P5-N065, C3), which maps each descendant's class the same
+ * way before counting it into the bar's six segments. */
+export function markForClass(cls: NodeClass): GutterMark | null {
   switch (cls) {
     case "gated":
       return "needs you";
@@ -132,6 +134,51 @@ export function gutterMark(cls: NodeClass): string {
   if (mark === null) return "";
   const slug = mark.replace(" ", "-");
   return `<span class="mark m-${slug}" data-mark="${mark}" role="img" aria-label="${escapeHtml(mark)}" title="${escapeHtml(mark)}">${GUTTER_MARK_GLYPH[mark]}</span>`;
+}
+
+/** The children's bar's accessible name (node P5-N065, C3, criterion
+ * 3): the six counts in words, in `GUTTER_MARK_ORDER`, so it answers
+ * "is the parent's outcome close" even read with no screen. */
+function barAccessibleName(
+  byMark: Readonly<Record<GutterMark, number>>,
+): string {
+  return GUTTER_MARK_ORDER.map((mark) => `${byMark[mark]} ${mark}`).join(", ");
+}
+
+/** The bar's own coordinate space: an SVG `viewBox`, not a CSS
+ * percentage, sizes each segment (see `childrenBar` below). */
+const BAR_UNITS = 1000;
+
+/** A node's children's bar (node P5-N065, C3; the specification's "The
+ * children's bar"): one row of segments, the six colours in
+ * `GUTTER_MARK_ORDER`, each width proportional to that status's count
+ * over the node's descendants (criterion 1). Built as an inline SVG,
+ * not a `<div>` sized by inline `style="width:…"`: the page's
+ * Content-Security-Policy (`style-src 'sha256-…'`, no
+ * `unsafe-inline`/`unsafe-hashes`, ./html.ts's `viewSecurityHeaders`)
+ * blocks every inline `style` attribute from taking visual effect, so
+ * a `<rect>`'s plain `x`/`width` attributes carry the proportion
+ * instead — SVG presentation attributes, which that policy does not
+ * govern. The segment reuses the gutter mark's own colour class,
+ * `fill:currentColor` (the stylesheet below) picking up the `color`
+ * `.m-<slug>` already sets (criterion 3, same order). `role="img"`
+ * carries the one accessible name a screen reader needs (criterion
+ * 3); `data-bar` marks the row as carrying one. Called only when the
+ * node has at least one descendant — "No descendants, no bar" — so a
+ * leaf's row never gets this far. */
+export function childrenBar(
+  byMark: Readonly<Record<GutterMark, number>>,
+): string {
+  const total = GUTTER_MARK_ORDER.reduce((sum, mark) => sum + byMark[mark], 0);
+  let x = 0;
+  const segs = GUTTER_MARK_ORDER.map((mark) => {
+    const width = total > 0 ? (byMark[mark] / total) * BAR_UNITS : 0;
+    const slug = mark.replace(" ", "-");
+    const rect = `<rect class="seg m-${slug}" data-seg="${mark}" x="${x}" width="${width}" height="${BAR_UNITS / 10}"></rect>`;
+    x += width;
+    return rect;
+  }).join("");
+  return `<svg class="bar" data-bar viewBox="0 0 ${BAR_UNITS} ${BAR_UNITS / 10}" preserveAspectRatio="none" role="img" aria-label="${escapeHtml(barAccessibleName(byMark))}">${segs}</svg>`;
 }
 
 /** A GitHub pull request link from `owner/repo#number`, or null. */

@@ -33,7 +33,7 @@ async function call(
   name: string,
   args: Record<string, unknown>,
 ) {
-  const res = await app.request("/mcp", {
+  const res = await app.request("/mcp/majodali/project-orchestrator", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -103,7 +103,7 @@ describe("wake_mailbox_probe", () => {
   it("rejects a mailbox argument that is not owner/repo#number before any call", async () => {
     const mailboxComments = new FakeMailboxComments();
     const app = appOver(mailboxComments);
-    const res = await app.request("/mcp", {
+    const res = await app.request("/mcp/majodali/project-orchestrator", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

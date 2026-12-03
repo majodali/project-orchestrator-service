@@ -5,16 +5,17 @@
  *
  * Routes:
  *   GET  /health  — unauthenticated liveness check (no MCP framing).
- *   ALL  /mcp/:owner/:repo, ALL /mcp
+ *   ALL  /mcp/:owner/:repo
  *                   — the MCP endpoint, bearer-token authenticated.
  *                   `/mcp/<owner>/<repo>` names the project the call
  *                   is for, resolved against the deployment's project
  *                   list (MCP_PROJECTS / MCP_PROJECT, src/projects.ts)
  *                   before any tool runs; a path outside the list is
  *                   refused and nothing is read (P2-N054, design 1).
- *                   The bare `/mcp` serves the list's first project,
- *                   so every repository enlisted against it keeps
- *                   working until P2-N059 retires the bare path.
+ *                   The bare `/mcp`, with no project segment, is
+ *                   retired (P2-N059): bearer-token authenticated,
+ *                   then refused naming that a project path is
+ *                   required.
  *                   Stateless streamable HTTP: a fresh McpServer and
  *                   transport per request (no session store), and
  *                   `enableJsonResponse: true` so every response is a
@@ -110,15 +111,13 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     });
   });
 
-  /** Resolves the project a `/mcp` call is for: by path params, or —
-   * for the bare `/mcp` — the deployment's list's first project
-   * (P2-N054, criterion 5). Returns the response to send instead when
-   * the deployment's project list is misconfigured (RU-013) or the
-   * named path is outside it; neither names a token or another
-   * project (criterion 3). */
+  /** Resolves the project a `/mcp/:owner/:repo` call is for. Returns
+   * the response to send instead when the deployment's project list
+   * is misconfigured (RU-013) or the named path is outside it;
+   * neither names a token or another project (criterion 3). */
   function resolveProject(
     c: Context,
-    params: { owner: string; repo: string } | undefined,
+    params: { owner: string; repo: string },
   ): Project | Response {
     const list = loadProjectList(process.env);
     if (!list.ok) {
@@ -129,9 +128,6 @@ export function createApp(options: CreateAppOptions = {}): Hono {
         },
         500,
       );
-    }
-    if (!params) {
-      return list.projects[0]!;
     }
     const project = findProject(list.projects, params.owner, params.repo);
     if (!project) {
@@ -148,7 +144,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
 
   async function handleMcp(
     c: Context,
-    params: { owner: string; repo: string } | undefined,
+    params: { owner: string; repo: string },
   ): Promise<Response> {
     const resolved = resolveProject(c, params);
     if (resolved instanceof Response) return resolved;
@@ -179,7 +175,19 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     handleMcp(c, { owner: c.req.param("owner"), repo: c.req.param("repo") }),
   );
 
-  app.all("/mcp", authenticated, (c) => handleMcp(c, undefined));
+  // The bare `/mcp`, with no project segment, is retired (P2-N059):
+  // still bearer-token authenticated, but refused — naming that a
+  // project path is required, never a token or a project (criterion
+  // 2, matching the not-served-project refusal above).
+  app.all("/mcp", authenticated, (c) =>
+    c.json(
+      {
+        error: "not_found",
+        reason: "a project path is required: /mcp/<owner>/<repo>",
+      },
+      404,
+    ),
+  );
 
   registerViewRoutes(app, options.view);
 

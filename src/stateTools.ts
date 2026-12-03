@@ -21,6 +21,7 @@ import { originsOfDecisions } from "./model/decisionOrigins.js";
 import { addFence } from "./model/fences.js";
 import {
   COST_SOURCES,
+  DECISION_SUMMARY_MAX_CHARS,
   FENCE_NAME,
   FENCE_ROLES,
   HIGHLIGHTS_MAX_CHARS,
@@ -2808,7 +2809,9 @@ export function registerStateTools(
         "decision's other fields change now — the old one is marked `replacedBy` " +
         "only when this one closes (P2-N129). Nothing here computes what depended " +
         "on the old decision's answer — which nodes, tasks or other decisions " +
-        "cited it; that is P3-N028's work, not this tool's. " +
+        "cited it; that is P3-N028's work, not this tool's. With `summary`, the " +
+        "node panel's open-decisions list shows it; without one, the question's " +
+        "own first sentence, cut at the same 200-character bound (P5-N051). " +
         WARNINGS_NOTE +
         " On a project decision (`nodeId` null), every warning is counted: there " +
         "is no node to answer in full.",
@@ -2827,6 +2830,16 @@ export function registerStateTools(
           .describe(
             "Required unless `replaces` is given, whose question this " +
               "inherits by default.",
+          ),
+        summary: z
+          .string()
+          .min(1)
+          .max(DECISION_SUMMARY_MAX_CHARS)
+          .optional()
+          .describe(
+            "A plain sentence of what is being asked, for the node panel's " +
+              "open-decisions list; without one it shows the question's own " +
+              "first sentence, cut at the same bound.",
           ),
         options: z.array(z.string().min(1)).optional(),
         default: z
@@ -2904,6 +2917,7 @@ export function registerStateTools(
               id,
               node: resolvedNode,
               question,
+              ...(input.summary ? { summary: input.summary } : {}),
               options: input.options ?? [],
               default: input.default,
               chosen: null,

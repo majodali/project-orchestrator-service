@@ -242,6 +242,7 @@ jobs:
           AWS_REGION: ${{ vars.AWS_REGION }}
           AUTH_TOKEN_SECRET_NAME: ${{ vars.PREVIEW_AUTH_TOKEN_SECRET_NAME }}
           VIEW_TOKEN_SECRET_NAME: ${{ vars.PREVIEW_VIEW_TOKEN_SECRET_NAME }}
+          MCP_PROJECT: ${{ vars.PREVIEW_MCP_PROJECTS }}
         run: ./scripts/smoke-test.sh
 
       # ---- Criterion 8, third half: promote the preview's own `live`,
