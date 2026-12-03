@@ -888,6 +888,51 @@ build`, `npm run lint`, `npm test`, `sam validate --lint`) and the
       (criterion 6) is deliberately not done — it waits on every open
       pull request carrying the job.
 
+- [x] **A write check in the deploy, criterion 4** (node P2-N025 child
+      C2, node P2-N134, task T629) — `scripts/smoke-test.sh` gains
+      check 5: `task_open` (step `plan`) then `task_close` (status
+      `stale`) against `P1-N002` ("Fixture leaf for a write", at stage
+      `identified` in the real fixture, docs/runbook.md), the fixture
+      project majodali/orchestrator-preview's own node for exactly this
+      check — a `stale` close advances no node, so the fixture
+      converges back but for the task record and two journal lines
+      (RU-013: the check names the node and the step it expects and
+      fails naming both when the fixture does not offer them). The
+      node and step are literals in the script, not a new required
+      environment variable: a fact about the fixture's own content,
+      unlike `MCP_PROJECTS`, which already needs `majodali/orchestrator-preview`
+      for the endpoint path check 5 calls to exist (owner action
+      O-N025-2, already done — the node started itself, D204). No
+      `.github/workflows/deploy.yml` change: check 5 runs inside
+      `scripts/smoke-test.sh`, already the step before "Promote —
+      repoint live" and already failing the run on any non-zero exit,
+      so criterion 4's "a failure stops the promotion" holds with no
+      further wiring. Two new tests: `test/smokeTestWriteCheck.test.ts`
+      (`test/support/smokeWriteServer.ts`, a real `createApp()` over a
+      fake repository standing in for the fixture) proves the pass
+      case, that running the check twice converges the fixture back,
+      and the failure case (RU-013) when the fixture's node is moved
+      off `plan`; `test/support/smokeServer.ts` (check 4's own fixture)
+      gained the same node and `MCP_PROJECTS` entry so it still serves
+      all five checks end to end, and its assertions naming the check number and "four" checks were
+      corrected to "4/5" and "five". `docs/runbook.md`'s two generic
+      descriptions of the smoke test ("Running the smoke test by
+      hand", "Smoke-test failure") were updated from four checks to
+      five; its historical run records (G5, G6) were left as the
+      record of what a three-check script did at the time. Verified
+      this session: `npm run build`, `npm run lint`, `npm run format`,
+      `npm test` (940/940, 2 pre-existing skips unchanged, 4 new) all
+      pass.
+      **Criterion 5 — not yet proven.** That needs two real Deploy runs
+      on `main` and a revert (D264): this pull request's own run
+      (green, once merged); a second, deliberate pull request pointing
+      check 5 at a project this deployment does not serve (red at the
+      smoke step, `live` unmoved); a third reverting it — the same
+      shape node P2-N016's G5 demonstration used
+      (`p2-n016-g5-deliberate-smoke-failure`/`p2-n016-g6-recorded-numbers`,
+      above). Not performed here: it needs this change on `main` first,
+      which only the service's merge, after verification, can do.
+
 ## Upcoming
 
 - [ ] **Web view UX refinement, iteration 3: task tables, gates and a

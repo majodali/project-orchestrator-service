@@ -974,7 +974,7 @@ already document. What the pipeline adds on top, beyond Step 3 alone
    instead of failing deploy in a way that looks like something else.
 2. Publishing a version and pointing the `preprod` alias at it,
    instead of leaving that to a separate manual step.
-3. The four-check smoke test against the `preprod` Function URL (see
+3. The five-check smoke test against the `preprod` Function URL (see
    "Running the smoke test by hand" below).
 4. Promoting `live` — `aws lambda update-alias --name live
 --function-version <version>` — only if the smoke test passed, and
@@ -1082,11 +1082,11 @@ already puts production back exactly where it was.
 ### Smoke-test failure
 
 A red run at the "Smoke test — preprod Function URL" step means
-exactly one thing: one of the four checks in `scripts/smoke-test.sh`
+exactly one thing: one of the five checks in `scripts/smoke-test.sh`
 failed against `preprod`, and the run stopped there — the "Promote —
 repoint live" step never ran, so `live` and production are already
 untouched (G5). Nothing to roll back. The step's own log names which
-check failed (`SMOKE FAILURE (check N/4, ...)`) and, for checks 2 and
+check failed (`SMOKE FAILURE (check N/5, ...)`) and, for checks 2 and
 3, prints the full MCP response that failed to match, which is usually
 enough to diagnose the defect directly. Fix the defect, merge the fix
 to `main` the ordinary way, and the next `push` runs the whole pipeline
@@ -1110,9 +1110,13 @@ Whatever AWS credentials are already configured in the shell are what
 `aws secretsmanager get-secret-value` uses to read the bearer token —
 the same credential the operator already has for any other `aws`
 command in this runbook, not something new to set up. Each of the
-four checks prints `OK` on success or `SMOKE FAILURE (check N/4, ...)`
+five checks prints `OK` on success or `SMOKE FAILURE (check N/5, ...)`
 naming what did not match, and the script exits non-zero on the first
-failure.
+failure. The fifth (node P2-N134) opens and closes a task against the
+fixture project majodali/orchestrator-preview's own `P1-N002`
+("Fixture leaf for a write"), `stale`: against production or preprod
+alike, since both are served by `MCP_PROJECTS` (owner action
+O-N025-2).
 
 ### Running the OIDC preflight
 
