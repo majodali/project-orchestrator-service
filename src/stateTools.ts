@@ -69,6 +69,7 @@ import { buildEnvelope } from "./model/claimEnvelope.js";
 import { closeDecision, updateNode } from "./model/mutations.js";
 import {
   NotFoundError,
+  ResetStateInvalidError,
   StateStore,
   StateUnreadableError,
   WriteRefusedError,
@@ -116,6 +117,10 @@ import {
   type PreviewDispatch,
 } from "./planRegister/previewDispatch.js";
 import { findPreviewDeploy, loadPreviewDeploys } from "./previewDeploys.js";
+import {
+  isResettableProject,
+  loadResettableProjects,
+} from "./resettableProjects.js";
 import {
   boundReading,
   readPreview,
@@ -263,6 +268,9 @@ export function describeError(err: unknown): string {
   }
   if (err instanceof StateUnreadableError) {
     return `${err.message}; fix the file by hand before any tool can write.\n${findingsText(err.findings)}`;
+  }
+  if (err instanceof ResetStateInvalidError) {
+    return `refused: ${err.message}; nothing was committed.\n${findingsText(err.findings)}`;
   }
   if (err instanceof NotFoundError) return err.message;
   if (err instanceof GitConflictError) {
@@ -1109,6 +1117,80 @@ export function registerStateTools(
         return ok({
           ...boundReading(reading, ANSWER_BUDGETS.previewReading.bytes!),
         });
+      }),
+  );
+
+  server.registerTool(
+    "project_reset",
+    {
+      title: "Reset this project's state",
+      description:
+        "Overwrites this endpoint's own project — the state file, its " +
+        "three renderings and the journal, in one commit — with a complete " +
+        "state document given here (P2-N196). Outside the task loop: no " +
+        "task, no node. Never reads the project's own current state file, " +
+        "so it succeeds even when that file does not validate (D293's " +
+        "case). The current month's journal file ends up holding this " +
+        "reset's own state-written line alone; the previous month's file " +
+        "is emptied when it exists, never created when it does not. " +
+        "Refused, nothing committed: `repository` names a project other " +
+        "than this endpoint's own, naming both; this endpoint's own " +
+        "project is not in RESETTABLE_PROJECTS (absent or empty in " +
+        "production by default), naming it; or `state` fails to parse or " +
+        "check, naming the findings. No code here branches on a " +
+        "repository name (D067): everything repository-shaped comes from " +
+        "RESETTABLE_PROJECTS.",
+      inputSchema: {
+        repository: z
+          .string()
+          .regex(/^[\w.-]+\/[\w.-]+$/, "owner/repo")
+          .describe(
+            "The project this call means to reset: refused unless it is " +
+              "this endpoint's own project, naming both.",
+          ),
+        state: z
+          .string()
+          .min(1)
+          .describe(
+            "A complete state document — orchestration/state.json's own " +
+              "text, not a path to it.",
+          ),
+        session: z
+          .string()
+          .min(1)
+          .describe(
+            "Who is calling: recorded on the reset's own journal line.",
+          ),
+      },
+    },
+    async ({ repository, state, session }) =>
+      run(async () => {
+        const { owner, repo } = requireProject();
+        const own = `${owner}/${repo}`;
+        if (repository !== own) {
+          return toolError(
+            `refused: this endpoint's own project is ${own}, not ${repository}; ` +
+              "nothing was committed",
+          );
+        }
+        const loaded = loadResettableProjects();
+        if (!loaded.ok) {
+          return toolError(
+            `project_reset refused: ${loaded.missing.join("; ")}`,
+          );
+        }
+        if (!isResettableProject(loaded.projects, owner, repo)) {
+          return toolError(
+            `refused: ${own} is not in RESETTABLE_PROJECTS (required: ${own} ` +
+              `on the list; found: ${loaded.projects.length > 0 ? loaded.projects.join(", ") : "(empty)"}); nothing was committed`,
+          );
+        }
+        const result = await store().resetState(
+          `project_reset (${session})`,
+          state,
+          { session, note: `reset by ${session}` },
+        );
+        return writeResult(result, {});
       }),
   );
 

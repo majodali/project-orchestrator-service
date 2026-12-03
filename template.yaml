@@ -79,6 +79,22 @@ Parameters:
       carries, and for the App permission the dispatch itself needs
       (D152).
 
+  ResettableProjects:
+    Type: String
+    Default: ""
+    Description: >
+      Comma-separated list of "<owner>/<repo>", one per project
+      `project_reset` may overwrite (node P2-N196). Empty by default,
+      so a production deployment refuses every `project_reset` call,
+      naming it (D474: the tool ships in the production function on
+      this configuration bound, never on a repository check in code —
+      D067). src/resettableProjects.ts reads it. preview.yml sets it
+      to the same repository variable, vars.PREVIEW_MCP_PROJECTS, that
+      its own McpProjects override already reads — the preview's own
+      fixture project (D150) — so the scheduled deploy can restore
+      that fixture to its reset state after every run; deploy.yml sets
+      it nowhere.
+
   ServiceCommit:
     Type: String
     Default: unknown
@@ -286,6 +302,10 @@ Resources:
           # claim starts a preview run for. Empty by default: see the
           # PreviewDeploys parameter above.
           PREVIEW_DEPLOYS: !Ref PreviewDeploys
+          # node P2-N196 — which projects `project_reset` may
+          # overwrite. Empty by default: see the ResettableProjects
+          # parameter above.
+          RESETTABLE_PROJECTS: !Ref ResettableProjects
           SERVICE_COMMIT: !Ref ServiceCommit
           # Resolved by CloudFormation at deploy time from Secrets
           # Manager — never a literal in this template or in any
