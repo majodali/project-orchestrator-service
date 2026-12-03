@@ -23,7 +23,6 @@ import {
   activeRun,
   nextRunNumber,
   parseRunJournal,
-  runAlreadyEnded,
   runWakesPostedToday,
   type RunEndedLine,
   type RunStartedLine,
@@ -90,6 +89,119 @@ function runQuestion(
   return `${RUN_QUESTION_PREFIX} ${node.id} is reached (${prs}; ${until}). Nothing further has fired under it.`;
 }
 
+/** The node's latest `run-ended` line, or undefined when it has none. */
+function latestEndedFor(
+  runEnded: readonly RunEndedLine[],
+  nodeId: string,
+): RunEndedLine | undefined {
+  return runEnded
+    .filter((e) => e.node === nodeId)
+    .reduce<RunEndedLine | undefined>(
+      (latest, e) => (latest === undefined || e.ts > latest.ts ? e : latest),
+      undefined,
+    );
+}
+
+/** The latest time, after `sinceTs`, that the owner closed the one
+ * decision on `nodeId` with an answer other than ending the run: the
+ * durable, not journal-bound, proof that a further run was
+ * authorized (P6-N010, criterion 11). */
+function latestRunRaisedAfter(
+  state: State,
+  nodeId: string,
+  sinceTs: string,
+): string | undefined {
+  return state.decisions
+    .filter(
+      (d) =>
+        d.node === nodeId &&
+        d.question.startsWith(RUN_QUESTION_PREFIX) &&
+        d.chosen !== null &&
+        d.chosen !== END_RUN_ANSWER &&
+        d.decided !== null &&
+        d.decided > sinceTs,
+    )
+    .reduce<string | undefined>(
+      (latest, d) =>
+        latest === undefined || d.decided! > latest ? d.decided! : latest,
+      undefined,
+    );
+}
+
+/** Whether a task opened under `nodeId` or a descendant after `sinceTs`
+ * — proof, once a further run was authorized, that it then fired. */
+function taskOpenedAfter(
+  state: State,
+  nodeId: string,
+  sinceTs: string,
+): boolean {
+  const scope = nodeAndDescendants(state, nodeId);
+  return state.tasks.some(
+    (t) => scope.has(t.node) && t.opened !== null && t.opened > sinceTs,
+  );
+}
+
+/** The run to check `node`'s budget against: `ts` is written as a new
+ * `run-ended` line's `startedAt`; `floorTs` is always a real
+ * timestamp, the floor `budgetStatus` counts pull requests since;
+ * `alreadyEnded` means a `run-ended` line already stands for it, so
+ * the caller must not end it again. Undefined when nothing is
+ * outstanding under the node's budget.
+ *
+ * Three cases, in order (P6-N010, F7; criteria 7, 10 and 11):
+ * 1. A readable active run: unchanged from before this fix.
+ * 2. No active run, but its last `run-ended` line's stop has not been
+ *    raised since: the node stays stopped under that same run,
+ *    re-evaluated against the node's current budget, rather than
+ *    `activeRun` answering undefined making it look as if nothing had
+ *    ever fired (criterion 7's bug: the stop lasting one round only).
+ * 3. Raised since, and a task has opened under the node since — proof
+ *    a further run fired — but that run's own `run-started` line is
+ *    itself already outside the journal window: answered unreadable,
+ *    `ts: null` (criterion 10).
+ */
+function resolveRun(
+  state: State,
+  runStarted: readonly RunStartedLine[],
+  runEnded: readonly RunEndedLine[],
+  nodeId: string,
+):
+  | {
+      ts: string | null;
+      floorTs: string;
+      number: number;
+      alreadyEnded: boolean;
+    }
+  | undefined {
+  const active = activeRun(runStarted, runEnded, nodeId);
+  if (active !== undefined) {
+    return {
+      ts: active.ts,
+      floorTs: active.ts,
+      number: active.number,
+      alreadyEnded: false,
+    };
+  }
+  const lastEnded = latestEndedFor(runEnded, nodeId);
+  if (lastEnded === undefined) return undefined;
+  const raisedAt = latestRunRaisedAfter(state, nodeId, lastEnded.ts);
+  if (raisedAt === undefined) {
+    return {
+      ts: lastEnded.startedAt,
+      floorTs: lastEnded.startedAt ?? lastEnded.ts,
+      number: lastEnded.number,
+      alreadyEnded: true,
+    };
+  }
+  if (!taskOpenedAfter(state, nodeId, raisedAt)) return undefined;
+  return {
+    ts: null,
+    floorTs: raisedAt,
+    number: lastEnded.number + 1,
+    alreadyEnded: false,
+  };
+}
+
 function hasOpenRunDecision(state: State, nodeId: string): boolean {
   return state.decisions.some(
     (d) =>
@@ -150,7 +262,7 @@ async function openRunDecision(
 async function endRun(
   store: StateStore,
   node: Node,
-  run: RunStartedLine,
+  run: { readonly ts: string | null; readonly number: number },
   reason: "budget" | "done",
   figures: { pullRequests: number; untilPassed: boolean },
   mailbox: string | null,
@@ -292,12 +404,12 @@ export async function runBudgetFireCheck(
     runWakesPostedToday(runEnded, runWakeUnanswered, options.now);
 
   for (const node of budgeted) {
-    const run = activeRun(runStarted, runEnded, node.id);
+    const run = resolveRun(state, runStarted, runEnded, node.id);
     if (run === undefined) continue;
-    const status = budgetStatus(state, node, run.ts, options.now);
+    const status = budgetStatus(state, node, run.floorTs, options.now);
     if (!status.reached) continue;
     for (const id of nodeAndDescendants(state, node.id)) stopped.add(id);
-    if (runAlreadyEnded(runEnded, node.id, run.number)) continue;
+    if (run.alreadyEnded) continue;
     postedToday = await endRun(
       store,
       node,
@@ -392,9 +504,9 @@ export async function runDoneEndCheck(
     runWakesPostedToday(parsed.runEnded, parsed.runWakeUnanswered, options.now);
 
   for (const node of newlyDone) {
-    const run = activeRun(parsed.runStarted, parsed.runEnded, node.id);
-    if (run === undefined) continue;
-    const status = budgetStatus(after, node, run.ts, options.now);
+    const run = resolveRun(after, parsed.runStarted, parsed.runEnded, node.id);
+    if (run === undefined || run.alreadyEnded) continue;
+    const status = budgetStatus(after, node, run.floorTs, options.now);
     postedToday = await endRun(
       store,
       node,

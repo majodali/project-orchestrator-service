@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../src/httpApp.js";
+import { ANSWER_BUDGETS, answerBytes } from "../src/model/answerBudgets.js";
 import { checkState } from "../src/model/check.js";
 import { StateStore } from "../src/model/store.js";
 import type { State } from "../src/model/schema.js";
@@ -413,5 +414,30 @@ describe("a node's budget", () => {
     const { state, findings } = checkState(value);
     expect(state).toBeNull();
     expect(findings.some((f) => f.message.includes("neither"))).toBe(true);
+  });
+
+  it("stays within task_open's claim envelope for a node under a budget, the size recorded (criterion 12)", async () => {
+    const state = plan();
+    state.nodes.find((n) => n.id === "P1-N002")!.budget = {
+      pullRequests: 4,
+      until: "2026-12-31",
+    };
+    const repo = repoWith(state);
+    const app = appOver(repo);
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N002",
+      step: "execute",
+    });
+    expect(opened.isError).toBeUndefined();
+    const bytes = answerBytes(opened.structuredContent);
+    // Recorded whichever way it falls (RU-019): the budget field adds
+    // a fixed, small amount to the claim envelope, not one that grows
+    // with the plan, so it is measured against the same 24 KB budget
+    // the other claims stay inside.
+    console.log(
+      `task_open's answer for a node under a budget: ${bytes} bytes ` +
+        `(budget ${ANSWER_BUDGETS.claimEnvelope.bytes} bytes)`,
+    );
+    expect(bytes).toBeLessThanOrEqual(ANSWER_BUDGETS.claimEnvelope.bytes);
   });
 });
