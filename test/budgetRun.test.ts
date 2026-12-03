@@ -189,4 +189,198 @@ describe("runBudgetFireCheck", () => {
     expect(run2Ended.startedAt).toBeNull();
     expect(run2Ended.reason).toBe("budget");
   });
+
+  it("keeps a node stopped while its budget decision is open, even when the run that reached it ended with startedAt null, without recomputing the count (P6-N018, criterion 1)", async () => {
+    // D432's lapse: a run-ended line with no readable start used its
+    // own timestamp as the floor to recompute against, counting zero
+    // pull requests since and lifting the stop while the decision it
+    // opened was still unanswered.
+    const state: State = {
+      schema: 0,
+      project: "majodali/project-orchestrator-service",
+      nodes: [
+        node({
+          id: "P1-N001",
+          title: "A node under budget",
+          stage: "executing",
+          budget: { pullRequests: 1, until: null },
+        }),
+      ],
+      tasks: [
+        task({
+          id: "T001",
+          node: "P1-N001",
+          opened: "2026-11-02T00:00:00Z",
+          closed: "2026-11-02T01:00:00Z",
+          pr: "o/r#1",
+        }),
+      ],
+      decisions: [
+        decision({
+          id: "D900",
+          node: "P1-N001",
+          question: `${RUN_QUESTION_PREFIX} P1-N001 is reached (1 of 1 pull request(s); until no date not passed). Nothing further has fired under it.`,
+          options: [RAISE_BUDGET_ANSWER],
+          default: RAISE_BUDGET_ANSWER,
+          chosen: null,
+          decided: null,
+        }),
+      ],
+    };
+    const runEnded = JSON.stringify({
+      ts: "2026-11-09T00:00:00Z",
+      event: "run-ended",
+      node: "P1-N001",
+      number: 1,
+      startedAt: null,
+      reason: "budget",
+      figures: { pullRequests: 1, untilPassed: false },
+      mailbox: null,
+    });
+    const repo = repoWith(state, [runEnded]);
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+    });
+
+    const read = await store.read();
+    const result = await runBudgetFireCheck(store, read.state!, read.sha, {
+      watchSettings: DISABLED_WATCH_SETTINGS,
+      now: NOW,
+      session: "test-session",
+    });
+    expect(result.stoppedUnder.has("P1-N001")).toBe(true);
+
+    // No new run-ended line, and no second decision: the first is
+    // still open and nothing was recomputed.
+    const parsed = parseRunJournal(journalAt(repo));
+    expect(parsed.runEnded).toHaveLength(1);
+    const decisions = read.state!.decisions.filter((d) =>
+      d.question.startsWith(RUN_QUESTION_PREFIX),
+    );
+    expect(decisions).toHaveLength(1);
+    expect(decisions[0]!.chosen).toBeNull();
+  });
+
+  it("counts a further run with an unreadable start from the earliest fired record at or after the raise, not from the raise itself (P6-N018, criterion 2)", async () => {
+    const state: State = {
+      schema: 0,
+      project: "majodali/project-orchestrator-service",
+      nodes: [
+        node({
+          id: "P1-N001",
+          title: "A node under budget",
+          stage: "executing",
+          budget: { pullRequests: 1, until: null },
+        }),
+      ],
+      tasks: [
+        task({
+          id: "T001",
+          node: "P1-N001",
+          opened: "2026-11-02T00:00:00Z",
+          closed: "2026-11-02T01:00:00Z",
+          pr: "o/r#1",
+        }),
+        // Opened after the raise but before the earliest fired record
+        // below: a pull request that does not belong to the further
+        // run, and must not be counted toward its budget.
+        task({
+          id: "T002",
+          node: "P1-N001",
+          opened: "2026-11-05T12:00:00Z",
+          closed: "2026-11-05T13:00:00Z",
+          pr: "o/r#2",
+        }),
+      ],
+      decisions: [
+        decision({
+          id: "D900",
+          node: "P1-N001",
+          question: `${RUN_QUESTION_PREFIX} P1-N001 is reached (1 of 1 pull request(s); until no date not passed). Nothing further has fired under it.`,
+          options: [RAISE_BUDGET_ANSWER],
+          default: RAISE_BUDGET_ANSWER,
+          chosen: RAISE_BUDGET_ANSWER,
+          decided: "2026-11-05",
+        }),
+      ],
+    };
+    const runStarted1 = JSON.stringify({
+      ts: "2026-11-01T00:00:00Z",
+      event: "run-started",
+      node: "P1-N001",
+      number: 1,
+      budget: { pullRequests: 1, until: null },
+    });
+    const runEnded1 = JSON.stringify({
+      ts: "2026-11-03T00:00:00Z",
+      event: "run-ended",
+      node: "P1-N001",
+      number: 1,
+      startedAt: "2026-11-01T00:00:00Z",
+      reason: "budget",
+      figures: { pullRequests: 1, untilPassed: false },
+      mailbox: null,
+    });
+    const fired = JSON.stringify({
+      ts: "2026-11-06T00:00:00Z",
+      event: "fired",
+      node: "P1-N001",
+      step: "execute",
+      task: "trig_1",
+      session: null,
+    });
+    const repo = repoWith(state, [runStarted1, runEnded1, fired]);
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+    });
+
+    // T002 (opened after the raise but before the fired record) must
+    // not, on its own, be read as the further run reaching its
+    // budget: the floor is the fired record, not the raise.
+    const read1 = await store.read();
+    const round1 = await runBudgetFireCheck(store, read1.state!, read1.sha, {
+      watchSettings: DISABLED_WATCH_SETTINGS,
+      now: NOW,
+      session: "test-session",
+    });
+    expect(round1.stoppedUnder.has("P1-N001")).toBe(false);
+    expect(parseRunJournal(journalAt(repo)).runEnded).toHaveLength(1);
+
+    // A pull request opened after the fired record reaches the
+    // budget on its own.
+    const stateWithLateTask: State = {
+      ...state,
+      tasks: [
+        ...state.tasks,
+        task({
+          id: "T003",
+          node: "P1-N001",
+          opened: "2026-11-07T00:00:00Z",
+          closed: "2026-11-07T01:00:00Z",
+          pr: "o/r#3",
+        }),
+      ],
+    };
+    repo.setFile(
+      SHA_A,
+      "orchestration/state.json",
+      stateJson(stateWithLateTask),
+    );
+    const read2 = await store.read();
+    const round2 = await runBudgetFireCheck(store, read2.state!, read2.sha, {
+      watchSettings: DISABLED_WATCH_SETTINGS,
+      now: NOW,
+      session: "test-session",
+    });
+    expect(round2.stoppedUnder.has("P1-N001")).toBe(true);
+    const parsed = parseRunJournal(journalAt(repo));
+    const run2Ended = parsed.runEnded.find((e) => e.number === 2)!;
+    expect(run2Ended).toBeDefined();
+    expect(run2Ended.startedAt).toBeNull();
+    expect(run2Ended.figures.pullRequests).toBe(1);
+  });
 });

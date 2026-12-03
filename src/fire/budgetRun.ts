@@ -11,6 +11,7 @@ import { nodesById } from "../model/check.js";
 import { nextDecisionId } from "../model/loop.js";
 import { budgetStatus, nodeAndDescendants } from "../model/run.js";
 import type { Decision, Node, State } from "../model/schema.js";
+import { parseJournal, type FiredLine } from "./ledger.js";
 import type { StateStore } from "../model/store.js";
 import type { MailboxComments } from "../wake/mailboxComment.js";
 import {
@@ -141,34 +142,66 @@ function taskOpenedAfter(
   );
 }
 
+/** The earliest `fired` line at or after `sinceTs` for `nodeId` or a
+ * descendant (P6-N018, criterion 2): the floor a run counts pull
+ * requests from when its own `run-started` line is unreadable, closer
+ * to the run's true start than `sinceTs` itself — a fire cannot
+ * predate the run it belongs to. Undefined when the journal holds no
+ * such record; the caller then falls back to `sinceTs`. */
+function earliestFiredAtOrAfter(
+  state: State,
+  fired: readonly FiredLine[],
+  nodeId: string,
+  sinceTs: string,
+): string | undefined {
+  const scope = nodeAndDescendants(state, nodeId);
+  return fired
+    .filter((f) => scope.has(f.node) && f.ts >= sinceTs)
+    .reduce<string | undefined>(
+      (earliest, f) =>
+        earliest === undefined || f.ts < earliest ? f.ts : earliest,
+      undefined,
+    );
+}
+
 /** The run to check `node`'s budget against: `ts` is written as a new
- * `run-ended` line's `startedAt`; `floorTs` is always a real
- * timestamp, the floor `budgetStatus` counts pull requests since;
- * `alreadyEnded` means a `run-ended` line already stands for it, so
- * the caller must not end it again. Undefined when nothing is
- * outstanding under the node's budget.
+ * `run-ended` line's `startedAt`; `floorTs` is a real timestamp, the
+ * floor `budgetStatus` counts pull requests since, present only when
+ * the caller must still compute that count; `alreadyEnded` means a
+ * `run-ended` line already stands for it, so the caller must not end
+ * it again, or recompute whether it is still reached — the one
+ * decision that line opened, answered or not, is what the stop now
+ * rests on (criterion 1), not a count that an unreadable start could
+ * read as zero. Undefined when nothing is outstanding under the
+ * node's budget.
  *
- * Three cases, in order (P6-N010, F7; criteria 7, 10 and 11):
+ * Three cases, in order (P6-N010, F7; criteria 7 and 10; P6-N018,
+ * criteria 1 and 2):
  * 1. A readable active run: unchanged from before this fix.
  * 2. No active run, but its last `run-ended` line's stop has not been
- *    raised since: the node stays stopped under that same run,
- *    re-evaluated against the node's current budget, rather than
- *    `activeRun` answering undefined making it look as if nothing had
- *    ever fired (criterion 7's bug: the stop lasting one round only).
+ *    raised since: the node stays stopped under that same run, full
+ *    stop, with no `floorTs` to recompute against — the bug this node
+ *    fixes was exactly that recompute, which an unreadable
+ *    `startedAt` could read as zero pull requests since the end's own
+ *    timestamp, lapsing the stop while the decision it opened was
+ *    still open.
  * 3. Raised since, and a task has opened under the node since — proof
  *    a further run fired — but that run's own `run-started` line is
  *    itself already outside the journal window: answered unreadable,
- *    `ts: null` (criterion 10).
+ *    `ts: null`, its pull requests counted from the earliest `fired`
+ *    line at or after the raise, or from the raise itself when the
+ *    journal holds none (criterion 2).
  */
 function resolveRun(
   state: State,
   runStarted: readonly RunStartedLine[],
   runEnded: readonly RunEndedLine[],
+  fired: readonly FiredLine[],
   nodeId: string,
 ):
   | {
       ts: string | null;
-      floorTs: string;
+      floorTs: string | undefined;
       number: number;
       alreadyEnded: boolean;
     }
@@ -188,7 +221,7 @@ function resolveRun(
   if (raisedAt === undefined) {
     return {
       ts: lastEnded.startedAt,
-      floorTs: lastEnded.startedAt ?? lastEnded.ts,
+      floorTs: undefined,
       number: lastEnded.number,
       alreadyEnded: true,
     };
@@ -196,7 +229,7 @@ function resolveRun(
   if (!taskOpenedAfter(state, nodeId, raisedAt)) return undefined;
   return {
     ts: null,
-    floorTs: raisedAt,
+    floorTs: earliestFiredAtOrAfter(state, fired, nodeId, raisedAt) ?? raisedAt,
     number: lastEnded.number + 1,
     alreadyEnded: false,
   };
@@ -395,6 +428,7 @@ export async function runBudgetFireCheck(
   const parsed = parseRunJournal(journalText);
   const runStarted: RunStartedLine[] = [...parsed.runStarted];
   const { runEnded, runWakeUnanswered } = parsed;
+  const { fired } = parseJournal(journalText);
 
   const { mailboxRegistered } = parseWatchJournal(journalText);
   const mailbox = latestMailbox(mailboxRegistered);
@@ -404,12 +438,17 @@ export async function runBudgetFireCheck(
     runWakesPostedToday(runEnded, runWakeUnanswered, options.now);
 
   for (const node of budgeted) {
-    const run = resolveRun(state, runStarted, runEnded, node.id);
+    const run = resolveRun(state, runStarted, runEnded, fired, node.id);
     if (run === undefined) continue;
-    const status = budgetStatus(state, node, run.floorTs, options.now);
+    if (run.alreadyEnded) {
+      // The stop rests on the one decision this run already opened,
+      // answered or not: no count to recompute (P6-N018, criterion 1).
+      for (const id of nodeAndDescendants(state, node.id)) stopped.add(id);
+      continue;
+    }
+    const status = budgetStatus(state, node, run.floorTs!, options.now);
     if (!status.reached) continue;
     for (const id of nodeAndDescendants(state, node.id)) stopped.add(id);
-    if (run.alreadyEnded) continue;
     postedToday = await endRun(
       store,
       node,
@@ -497,6 +536,7 @@ export async function runDoneEndCheck(
 
   const journalText = await store.readJournalMonths(sha, RUN_JOURNAL_MONTHS);
   const parsed = parseRunJournal(journalText);
+  const { fired } = parseJournal(journalText);
   const { mailboxRegistered } = parseWatchJournal(journalText);
   const mailbox = latestMailbox(mailboxRegistered);
   let postedToday =
@@ -504,9 +544,15 @@ export async function runDoneEndCheck(
     runWakesPostedToday(parsed.runEnded, parsed.runWakeUnanswered, options.now);
 
   for (const node of newlyDone) {
-    const run = resolveRun(after, parsed.runStarted, parsed.runEnded, node.id);
+    const run = resolveRun(
+      after,
+      parsed.runStarted,
+      parsed.runEnded,
+      fired,
+      node.id,
+    );
     if (run === undefined || run.alreadyEnded) continue;
-    const status = budgetStatus(after, node, run.floorTs, options.now);
+    const status = budgetStatus(after, node, run.floorTs!, options.now);
     postedToday = await endRun(
       store,
       node,
