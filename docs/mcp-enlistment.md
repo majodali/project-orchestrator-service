@@ -30,7 +30,7 @@ See [`mcp-enlistment.template.json`](mcp-enlistment.template.json):
   "mcpServers": {
     "project-orchestrator": {
       "type": "http",
-      "url": "https://REPLACE-WITH-ENDPOINT-FROM-RUNBOOK-STEP-2/mcp",
+      "url": "https://REPLACE-WITH-ENDPOINT-FROM-RUNBOOK-STEP-2/mcp/majodali/project-orchestrator",
       "headers": {
         "Authorization": "Bearer ${MCP_AUTH_TOKEN}"
       },
@@ -43,11 +43,13 @@ See [`mcp-enlistment.template.json`](mcp-enlistment.template.json):
 Two placeholders a proposer must fill in before this is committed
 anywhere:
 
-- **`url`** — `<Endpoint>/mcp`, where `<Endpoint>` is the value
-  [`docs/runbook.md`](runbook.md) Step 3 reports after deploy. Never a
-  literal placeholder in the committed file — it is public (an API
-  Gateway URL, not a secret) but still needs to name the real,
-  deployed endpoint.
+- **`url`** — `<Endpoint>/mcp/majodali/project-orchestrator`, where
+  `<Endpoint>` is the value [`docs/runbook.md`](runbook.md) Step 3
+  reports after deploy. `/mcp/majodali/project-orchestrator` is this
+  repository's own project path (there is no bare `/mcp` path,
+  P2-N059). Never a literal placeholder in the committed file — it is
+  public (an API Gateway URL, not a secret) but still needs to name
+  the real, deployed endpoint.
 - **`timeout`** — the MCP default is 5000 ms, far too low for a
   cold-starting Lambda (R11); this template ships a conservative
   30000 ms placeholder pending the real cold/warm measurement

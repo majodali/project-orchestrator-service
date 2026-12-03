@@ -79,6 +79,7 @@ export const TOOL_NAMES = [
   "service_identity",
   "plan_read",
   "open_decisions",
+  "preview_read",
   "node_update",
   "node_add",
   "node_remove",

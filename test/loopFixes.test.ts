@@ -97,7 +97,7 @@ async function rpc(
   method: string,
   params: Record<string, unknown>,
 ) {
-  const res = await app.request("/mcp", {
+  const res = await app.request("/mcp/majodali/project-orchestrator", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -1280,7 +1280,7 @@ describe("GithubAppPullRequests", () => {
 });
 
 describe("what a session is told", () => {
-  it("sends the loop's protocol as the server's instructions, and lists twenty tools", async () => {
+  it("sends the loop's protocol as the server's instructions, and lists twenty-one tools", async () => {
     const app = appOver(repoWith(plan()));
     const init = await rpc(app, "initialize", {
       protocolVersion: "2025-03-26",
@@ -1299,7 +1299,7 @@ describe("what a session is told", () => {
       expect(SERVER_INSTRUCTIONS).toContain(word);
     }
     const tools = await rpc(app, "tools/list", {});
-    expect((tools.result.tools as unknown[]).length).toBe(20);
+    expect((tools.result.tools as unknown[]).length).toBe(21);
   });
 });
 

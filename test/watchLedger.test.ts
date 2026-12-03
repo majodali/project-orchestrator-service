@@ -8,6 +8,7 @@ import {
   parseWatchJournal,
   recentlyFired,
   recentlyFiredForSession,
+  latestRegisteredMailbox,
   registeredMailboxes,
   registeredMailboxFor,
   wakesPostedToday,
@@ -139,6 +140,17 @@ describe("registeredMailboxFor / registeredMailboxes", () => {
         "majodali/project-orchestrator#150",
       ]),
     );
+  });
+
+  it("answers the single most recently registered mailbox, by any session (P5-N051)", () => {
+    const parsed = parseWatchJournal(text);
+    expect(latestRegisteredMailbox(parsed.mailboxRegistered)).toBe(
+      "majodali/project-orchestrator#200",
+    );
+  });
+
+  it("answers null when no session has registered a mailbox", () => {
+    expect(latestRegisteredMailbox([])).toBeNull();
   });
 });
 

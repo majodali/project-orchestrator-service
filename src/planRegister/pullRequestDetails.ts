@@ -46,6 +46,11 @@ export interface PullRequestDetail {
    * unstable, blocked, dirty, behind, draft, has_hooks or unknown. */
   mergeableState: string;
   checks: PullRequestCheckRun[];
+  /** GitHub's `merge_commit_sha` (P2-N127, F2): what `preview.yml`
+   * deploys, so a preview reading's own expected commit is read from
+   * here rather than a further GitHub call. Null while GitHub has not
+   * computed one yet (the same window `mergeable` is null in). */
+  mergeCommitSha: string | null;
 }
 
 export interface UnreadablePullRequest {
@@ -120,6 +125,7 @@ export class GithubAppPullRequestDetails implements PullRequestDetails {
       merged: boolean;
       mergeable: boolean | null;
       mergeable_state?: string;
+      merge_commit_sha?: string | null;
       head: { sha: string };
     };
     const checksRes = await this.call(
@@ -145,6 +151,7 @@ export class GithubAppPullRequestDetails implements PullRequestDetails {
       merged: pr.merged === true,
       mergeable: pr.mergeable ?? null,
       mergeableState: pr.mergeable_state ?? "unknown",
+      mergeCommitSha: pr.merge_commit_sha ?? null,
       checks: checksBody.check_runs.map((r) => ({
         name: r.name,
         conclusion: r.conclusion,

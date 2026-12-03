@@ -7,7 +7,9 @@
  *
  * `MCP_PROJECTS` is a comma-separated list of `owner/repo`, each item
  * trimmed and matching `PROJECT_ID`. Order is significant: the first
- * item is what the bare `/mcp` path serves (until P2-N059 retires it).
+ * item is what the view's old, single-project paths redirect to
+ * (`src/view/routes.ts`, node P2-N057) — there is no bare `/mcp` path
+ * any more (P2-N059 retired it; it no longer reads this order at all).
  * `MCP_PROJECT` is accepted as the spelling of a list of one, for a
  * single-project deployment. A duplicate item, a malformed item, an
  * empty list and an absent list are each a refusal naming what was

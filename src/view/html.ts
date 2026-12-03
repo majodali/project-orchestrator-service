@@ -125,6 +125,14 @@ export const PAGE_CSS = [
   // later, band 1's chips and every children's bar.
   ".mark{display:inline-block;flex:none;width:16px;text-align:center;font-size:13px;line-height:1.3}",
   ".m-needs-you{color:var(--owner)}.m-blocked{color:var(--err)}.m-running{color:var(--progress)}.m-ready{color:var(--pending)}.m-waiting{color:var(--muted)}.m-done{color:var(--done)}",
+  // The children's bar (node P5-N065, C3): an SVG, not a `<div>` sized
+  // by inline `style="width:…"` (the policy below blocks every
+  // inline style attribute; ./parts.ts's `childrenBar` says why). Each
+  // `<rect>` is one segment, in the same fixed order, the gutter
+  // mark's own colour (`.m-<slug>` above sets `color`; `fill` just
+  // reads it back), so the six-colour vocabulary never forks.
+  ".bar{display:block;flex:1 1 60px;min-width:40px;max-width:160px;height:6px;border-radius:3px;overflow:hidden;background:var(--soft)}",
+  ".bar rect{fill:currentColor}",
   "ul.tree{list-style:none;margin:0;padding:0;background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden}",
   "ul.tree ul{list-style:none;margin:0 0 0 10px;padding:0 0 0 10px;border-left:1px solid var(--line)}",
   "ul.tree li{margin:0}",
@@ -185,11 +193,13 @@ export const PAGE_CSS = [
   ".choice{display:flex;align-items:center;gap:6px;flex-wrap:wrap}",
   ".choice input[type=radio],.choice input[type=checkbox]{margin:0;padding:0}",
   "form.decide input[type=text],form.act input[type=text]{font-size:14px;padding:5px 8px}",
-  "form.decide button,form.act button{font-size:14px;padding:5px 12px}",
+  "form.decide button,form.act button,form.discuss button{font-size:14px;padding:5px 12px}",
   "form.act{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 8px}",
   "form.act [data-action-sentence]{flex-basis:100%}",
-  "form.act [data-action-status]{flex-basis:100%;margin:0}",
+  "form.act [data-action-status],form.discuss [data-action-status]{flex-basis:100%;margin:4px 0 0}",
   "[data-action-status]{font-weight:600}",
+  "form.discuss{display:inline-block;margin:0 0 4px}",
+  "[data-decision-context-body]{margin:6px 0 0}",
   ".checks-failing{color:var(--err);font-weight:600}.checks-passing{color:var(--done)}",
   ".kind{display:inline-block;font-size:11px;line-height:1.4;padding:0 6px;border-radius:4px;background:var(--soft);color:var(--muted);text-transform:uppercase;letter-spacing:.04em;vertical-align:middle}",
   ".committed{margin:0 0 10px;padding:6px 12px;border-left:3px solid var(--done);background:var(--card);font-size:14px}",

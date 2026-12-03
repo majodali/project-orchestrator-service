@@ -96,6 +96,7 @@ class FixedPullRequestDetails implements PullRequestDetails {
         merged: false,
         mergeable: false,
         mergeableState: "dirty",
+        mergeCommitSha: null,
         checks: [{ name: "lint", conclusion: "failure" }],
       })),
       unreadable: [],

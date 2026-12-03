@@ -352,6 +352,10 @@ async function main(): Promise<void> {
     await page.goto(`${base}/view/${OWNER}/${REPO}?open=all`);
     await page.click('a[data-select="P1-N001"]');
     await page.waitForSelector("[data-panel-showcase]", { timeout: 5_000 });
+    // The showcase section is a `<details>`, folded shut by default
+    // since node P5-N069: open it before the links inside are
+    // clickable.
+    await page.click("[data-panel-showcase] summary");
 
     // 1. The picture opens, in a new tab, served as `image/png`
     // (criterion 2).
