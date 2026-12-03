@@ -16,6 +16,17 @@
  * its status and a bounded part of its body — never a token — beside
  * `NotMergeableError`'s own sentence, so the cause is read, not
  * guessed (docs/plans/p2-n163, the P2-N141 incident).
+ *
+ * P2-N165: `mergeable_state: "blocked"` is read again by GitHub's own
+ * merge endpoint rather than refused on sight — GitHub's REST docs
+ * leave `mergeable_state` itself undocumented, and the journal shows
+ * a pull request merging clean minutes after one read `blocked`, so
+ * the merge call is the one authority asked. When that call still
+ * refuses a `blocked` reading, the refusal also carries GitHub's own
+ * rules evaluation for the App's identity on the base branch: each
+ * rule that applies, its ruleset, and whether the App can bypass it
+ * (`current_user_can_bypass`), bounded, or which permission is
+ * missing when the App cannot read it — never widened here.
  */
 
 import type { StateStore } from "../model/store.js";
@@ -36,6 +47,9 @@ export interface PullRequestState {
    * behind, draft, has_hooks or unknown. */
   mergeableState: string;
   headSha: string;
+  /** The name of the branch this pull request merges into (P2-N165):
+   * where the rules evaluation for a `blocked` reading is read. */
+  baseRef: string;
 }
 
 export interface PullRequests {
@@ -52,6 +66,12 @@ export interface PullRequests {
     title: string;
     body: string;
   }): Promise<string>;
+  /** GitHub's rules evaluation for the App's own identity on `branch`
+   * (P2-N165, criterion 1), read from the same repository as `ref`:
+   * each rule that applies, its ruleset, and whether the App can
+   * bypass it, bounded; or which permission is missing when the App's
+   * own permissions do not allow the read. Never throws. */
+  rulesForBranch(ref: string, branch: string): Promise<RulesEvaluation>;
 }
 
 export class PullRequestError extends Error {
@@ -65,16 +85,45 @@ export class PullRequestError extends Error {
   }
 }
 
+/** One rule GitHub's branch-rules read named as applying to the base
+ * branch, and what it says for the App's own identity (P2-N165,
+ * criterion 1). `rulesetName` is `null` when the ruleset itself could
+ * not be read (its own call failed after the branch-rules read
+ * succeeded) but is still named by `rulesetId`. */
+export interface BranchRuleEvaluation {
+  type: string;
+  rulesetId: number;
+  rulesetName: string | null;
+  /** GitHub's own `current_user_can_bypass` for this ruleset, read
+   * for the identity making the call: `always`, `pull_requests_only`,
+   * `never` or `exempt`. */
+  canBypass: string;
+}
+
+/** The at-most `MAX_RULES` rules GitHub named for a branch, each with
+ * its ruleset and bypass answer, and how many more applied but were
+ * left out (P2-N165, criterion 1, bounded); or, when the App's own
+ * permissions did not allow the read, one sentence naming why,
+ * without widening the App. */
+export type RulesEvaluation =
+  { rules: BranchRuleEvaluation[]; omitted: number } | { unavailable: string };
+
+/** At most this many rules are read in full; the rest are counted,
+ * never fetched (P2-N165, criterion 1, bounded). */
+export const MAX_RULES = 20;
+
 /** GitHub's own raw answer behind a `NotMergeableError`, read at the
  * moment of refusal (P2-N163, criterion 1): never guessed, never a
  * token. `mergeCall` is set only when the merge endpoint itself was
  * called and refused it (HTTP 405 or 409); a pull request refused
  * before that call (draft, dirty, blocked, …) carries `mergeCall:
- * undefined`. */
+ * undefined`. `rules` is set only when a `blocked` reading was the
+ * one refused by the merge call (P2-N165, criterion 1). */
 export interface MergeRefusalDetail {
   mergeable: boolean | null;
   mergeableState: string;
   mergeCall?: { status: number; body: string };
+  rules?: RulesEvaluation;
 }
 
 /** A pull request that cannot be merged now, and why. Nothing is
@@ -261,8 +310,14 @@ export async function ensureMerged(
       await wait(UNKNOWN_RETRY_WAIT_MS);
       pr = await prs.get(ref);
     }
+    // `blocked` is not refused here (P2-N165, criterion 2): GitHub's
+    // REST docs leave `mergeable_state` undocumented, and the journal
+    // shows a pull request merging clean minutes after one read
+    // `blocked`, so the merge call below is asked instead of guessed
+    // from this reading. Every other named reason still refuses
+    // without that call.
     const reason = mergeableStateReason(pr.mergeableState);
-    if (reason !== null) {
+    if (reason !== null && pr.mergeableState !== "blocked") {
       throw new NotMergeableError(ref, reason, detailOf(pr));
     }
     let merge: { sha: string };
@@ -270,13 +325,20 @@ export async function ensureMerged(
       merge = await prs.merge(ref, pr.headSha);
     } catch (err) {
       if (err instanceof MergeCallRefused) {
+        const detail: MergeRefusalDetail = {
+          ...detailOf(pr),
+          mergeCall: { status: err.status, body: err.body },
+        };
+        // The rules evaluation is read only for the reading this
+        // call attempted to get past and that GitHub's own merge
+        // call still refused (P2-N165, criterion 1).
+        if (pr.mergeableState === "blocked") {
+          detail.rules = await prs.rulesForBranch(ref, pr.baseRef);
+        }
         throw new NotMergeableError(
           ref,
           `GitHub refused the merge (HTTP ${err.status}): ${err.body}`,
-          {
-            ...detailOf(pr),
-            mergeCall: { status: err.status, body: err.body },
-          },
+          detail,
         );
       }
       throw err;
@@ -354,6 +416,7 @@ export class GithubAppPullRequests implements PullRequests {
       mergeable?: boolean | null;
       mergeable_state?: string;
       head: { sha: string };
+      base: { ref: string };
     };
     return {
       ref,
@@ -363,6 +426,7 @@ export class GithubAppPullRequests implements PullRequests {
       mergeable: body.mergeable ?? null,
       mergeableState: body.mergeable_state ?? "unknown",
       headSha: body.head.sha,
+      baseRef: body.base.ref,
     };
   }
 
@@ -384,6 +448,79 @@ export class GithubAppPullRequests implements PullRequests {
     if (!res.ok) return this.fail(`could not merge ${ref}`, res);
     const body = (await res.json()) as { sha: string };
     return { sha: body.sha };
+  }
+
+  async rulesForBranch(ref: string, branch: string): Promise<RulesEvaluation> {
+    const p = parsePullRequestRef(ref);
+    if (!p)
+      throw new PullRequestError(`${ref} is not owner/repo#number`, 400, "");
+    const rulesRes = await this.call(
+      "GET",
+      `/repos/${p.owner}/${p.repo}/rules/branches/${encodeURIComponent(branch)}`,
+    );
+    if (rulesRes.status === 403) {
+      return {
+        unavailable:
+          "the GitHub App needs `Metadata: Read-only` to read the branch's rules",
+      };
+    }
+    if (!rulesRes.ok) {
+      return {
+        unavailable: `could not read the rules of ${p.owner}/${p.repo}@${branch} (HTTP ${rulesRes.status}): ${await safeText(rulesRes)}`,
+      };
+    }
+    const found = (await rulesRes.json()) as Array<{
+      type: string;
+      ruleset_id?: number;
+    }>;
+    const limited = found.slice(0, MAX_RULES);
+    const omitted = found.length - limited.length;
+    const rulesetIds = [
+      ...new Set(
+        limited
+          .map((r) => r.ruleset_id)
+          .filter((id): id is number => id !== undefined),
+      ),
+    ];
+    const rulesetInfo = new Map<
+      number,
+      { name: string | null; canBypass: string }
+    >();
+    for (const id of rulesetIds) {
+      const rsRes = await this.call(
+        "GET",
+        `/repos/${p.owner}/${p.repo}/rulesets/${id}`,
+      );
+      if (rsRes.status === 403) {
+        return {
+          unavailable:
+            "the GitHub App needs `Metadata: Read-only` to read a ruleset's bypass answer",
+        };
+      }
+      if (!rsRes.ok) {
+        rulesetInfo.set(id, { name: null, canBypass: "unreadable" });
+        continue;
+      }
+      const rsBody = (await rsRes.json()) as {
+        name: string;
+        current_user_can_bypass?: string;
+      };
+      rulesetInfo.set(id, {
+        name: rsBody.name,
+        canBypass: rsBody.current_user_can_bypass ?? "unknown",
+      });
+    }
+    const rules: BranchRuleEvaluation[] = limited.map((r) => {
+      const info =
+        r.ruleset_id === undefined ? undefined : rulesetInfo.get(r.ruleset_id);
+      return {
+        type: r.type,
+        rulesetId: r.ruleset_id ?? -1,
+        rulesetName: info?.name ?? null,
+        canBypass: info?.canBypass ?? "unreadable",
+      };
+    });
+    return { rules, omitted };
   }
 
   async create(request: {
@@ -417,17 +554,39 @@ export class GithubAppPullRequests implements PullRequests {
   }
 }
 
+/** `rules` in one sentence (P2-N165, criterion 1): each rule with its
+ * ruleset and bypass answer, how many more applied but were left out,
+ * or the one sentence naming why the read was unavailable. */
+export function rulesEvaluationText(rules: RulesEvaluation): string {
+  if ("unavailable" in rules) return rules.unavailable;
+  if (rules.rules.length === 0) return "no rule applies to the base branch.";
+  const named = rules.rules
+    .map(
+      (r) =>
+        `${r.type} (ruleset ${r.rulesetName === null ? "unreadable" : JSON.stringify(r.rulesetName)}, id ${r.rulesetId}): can bypass ${r.canBypass}`,
+    )
+    .join("; ");
+  const more = rules.omitted > 0 ? `, ${rules.omitted} more not read` : "";
+  return `${named}${more}.`;
+}
+
 /** GitHub's raw answer behind a `NotMergeableError`, in one sentence
  * (P2-N163, criterion 1): the same text for every caller that shows a
  * refusal — the MCP tool answer and the view's accept-review action
- * alike (criterion 4), since both read it off the one error. */
+ * alike (criterion 4), since both read it off the one error. Carries
+ * the rules evaluation too when a `blocked` reading set it (P2-N165,
+ * criterion 1). */
 export function mergeRefusalRawText(err: NotMergeableError): string {
-  const { mergeable, mergeableState, mergeCall } = err.detail;
+  const { mergeable, mergeableState, mergeCall, rules } = err.detail;
   const call =
     mergeCall === undefined
       ? ""
       : ` The merge call itself answered HTTP ${mergeCall.status}: ${mergeCall.body}.`;
-  return `GitHub's own answer: mergeable ${String(mergeable)}, mergeable_state ${mergeableState}.${call}`;
+  const rulesText =
+    rules === undefined
+      ? ""
+      : ` GitHub's rules evaluation for this identity: ${rulesEvaluationText(rules)}`;
+  return `GitHub's own answer: mergeable ${String(mergeable)}, mergeable_state ${mergeableState}.${call}${rulesText}`;
 }
 
 /** A refused merge's journal line (P2-N163, criterion 1), parsed by
@@ -444,6 +603,10 @@ export interface MergeRefusedLine {
   readonly mergeableState: string;
   readonly mergeCall: { readonly status: number; readonly body: string } | null;
   readonly reason: string;
+  /** GitHub's rules evaluation for the App's identity on the base
+   * branch, set only for a refusal that followed a `blocked` reading
+   * (P2-N165, criterion 1); `null` otherwise. */
+  readonly rules: RulesEvaluation | null;
 }
 
 /** Appends one `merge-refused` journal line for a `NotMergeableError`
@@ -472,6 +635,7 @@ export async function appendMergeRefusalLine(
       mergeableState: err.detail.mergeableState,
       mergeCall: err.detail.mergeCall ?? null,
       reason: err.why,
+      rules: err.detail.rules ?? null,
     } satisfies MergeRefusedLine),
   );
 }
