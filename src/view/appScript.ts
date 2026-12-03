@@ -57,6 +57,12 @@
  * clears the panel. A poll's `replacePage` keeps the open panel
  * across the swap by re-fetching it once the new body is in.
  *
+ * The project select at the top of every project-scoped page
+ * (`[data-project-select]`, ../html.ts, node P5-N048, criterion 3):
+ * changing it submits its own plain `GET` form at once, opening the
+ * chosen project's tree with no extra click. Without this script the
+ * form still works, by its own "Go" button.
+ *
  * `[data-next-attention]` (node P5-N019, X2): a click moves to the
  * next node that needs the owner, in tree order (the server marks
  * each with `data-attention` on its `li[data-node]`, ../treePage.ts;
@@ -1116,6 +1122,17 @@ export const VIEW_APP_SCRIPT = `(function () {
         if (button) button.textContent = label;
         showActionStatus(form, describeFailure(err, err && err.html), true);
       });
+  });
+
+  // The project select (node P5-N048, criterion 3): where this script
+  // runs, choosing another project submits the form at once; the
+  // button beside it is the only way without the script, and still
+  // works with it.
+  document.addEventListener("change", function (ev) {
+    var select = ev.target;
+    if (!select || typeof select.matches !== "function") return;
+    if (!select.matches("[data-project-select] select")) return;
+    if (select.form) select.form.submit();
   });
 })();
 `;

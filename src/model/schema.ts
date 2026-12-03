@@ -287,6 +287,101 @@ export const decisionSchema = z.object({
 });
 export type Decision = z.infer<typeof decisionSchema>;
 
+/** A fence's name (P6-N005, Named fences: the registry). */
+export const FENCE_NAME = /^[a-z0-9][a-z0-9-]{1,47}$/;
+const fenceName = z
+  .string()
+  .regex(FENCE_NAME, "a fence name, ^[a-z0-9][a-z0-9-]{1,47}$");
+
+/** The three roles a fence's `roles` may name (docs/specs/
+ * p6-n005-fence-in-the-service.md, Role names). */
+export const FENCE_ROLES = ["planner", "implementer", "reviewer"] as const;
+export type FenceRole = (typeof FENCE_ROLES)[number];
+
+/** Why a pattern is refused (the specification, The syntax the schema
+ * admits): no leading `/`, no `\`, no `..` segment, non-empty, none of
+ * `{ } ( ) [ ]`, and no `!` after the first character. Exported so the
+ * matcher and the admission rule read the same rule the schema
+ * enforces. */
+export function fencePatternProblem(pattern: string): string | null {
+  if (pattern.length === 0) return "a pattern must not be empty";
+  if (pattern.startsWith("/")) return "a pattern must not have a leading /";
+  if (pattern.includes("\\")) return "a pattern must not contain \\";
+  for (let i = 0; i < pattern.length; i += 1) {
+    const c = pattern[i]!;
+    if ("{}()[]".includes(c)) {
+      return `a pattern must not contain ${c}`;
+    }
+    if (c === "!" && i !== 0) {
+      return "a pattern must not carry ! after the first character";
+    }
+  }
+  if (pattern.split("/").includes("..")) {
+    return "a pattern must not contain a .. segment";
+  }
+  return null;
+}
+
+const fencePattern = z.string().superRefine((value, ctx) => {
+  const problem = fencePatternProblem(value);
+  if (problem !== null) ctx.addIssue({ code: "custom", message: problem });
+});
+
+/** A root fence's `patterns` is refused when every entry excludes
+ * (starts with `!`): it would include nothing (the specification,
+ * Inside the fence). */
+function notAllExcluding(patterns: string[], ctx: z.RefinementCtx): void {
+  if (patterns.length > 0 && patterns.every((p) => p.startsWith("!"))) {
+    ctx.addIssue({
+      code: "custom",
+      message:
+        "a fence of only excluding patterns is refused: it includes nothing",
+    });
+  }
+}
+
+const fenceRolesField = z.array(z.enum(FENCE_ROLES)).min(1).optional();
+
+/** A root fence: approved patterns, no parent (the specification,
+ * Named fences: the registry). `.strict()` so a record carrying a
+ * derived fence's own fields (`select`, `exclude`) fails this branch
+ * of the union instead of silently stripping them — part of what
+ * makes a record that is both kinds refused (invariant: never both). */
+export const rootFenceSchema = z
+  .object({
+    patterns: z
+      .array(fencePattern)
+      .min(1)
+      .max(100)
+      .superRefine(notAllExcluding),
+    derivesFrom: z.null(),
+    roles: fenceRolesField,
+    note: z.string().min(1).nullable().optional(),
+  })
+  .strict();
+
+/** A derived fence: narrower than `derivesFrom` by construction,
+ * needing no approval (the specification, Named fences: the registry).
+ * `.strict()` so a record carrying a root fence's own `patterns`
+ * fails this branch instead of silently stripping it. */
+export const derivedFenceSchema = z
+  .object({
+    derivesFrom: fenceName,
+    select: z.array(fencePattern).max(100).optional(),
+    exclude: z.array(fencePattern).max(100).optional(),
+    roles: fenceRolesField,
+    note: z.string().min(1).nullable().optional(),
+  })
+  .strict();
+
+/** A fence record is one of the two kinds above, never both (a
+ * non-null `derivesFrom` with `patterns`) and never neither (missing
+ * both `patterns` and a non-null `derivesFrom`). */
+export const fenceSchema = z.union([rootFenceSchema, derivedFenceSchema]);
+export type RootFence = z.infer<typeof rootFenceSchema>;
+export type DerivedFence = z.infer<typeof derivedFenceSchema>;
+export type Fence = z.infer<typeof fenceSchema>;
+
 export const stateSchema = z.object({
   schema: z.literal(SCHEMA_VERSION),
   /** The managed repository, `owner/name`. */
@@ -294,6 +389,11 @@ export const stateSchema = z.object({
   nodes: z.array(nodeSchema),
   tasks: z.array(taskSchema),
   decisions: z.array(decisionSchema),
+  /** Named fences (P6-N005, Named fences: the registry): a key is a
+   * name matching `FENCE_NAME`, a value a root or a derived fence.
+   * Added only by `fence_add`; nothing removes a key. Absent until the
+   * first one is added. */
+  fences: z.record(fenceName, fenceSchema).optional(),
   /** The highest number ever used under each identifier prefix whose
    * holder was removed: `P2` for nodes of a plan line, `T` for tasks,
    * `D` for decisions. An identifier is never reused (invariant 1), so

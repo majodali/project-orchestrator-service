@@ -185,6 +185,59 @@ describe("a project's own tree, node and task pages", () => {
   });
 });
 
+describe("the project select across projects (node P5-N048, criterion 1)", () => {
+  it("lists both projects on each one's own tree, the one it is on selected, and switches by its own GET target", async () => {
+    const first = firstRepo();
+    const second = secondRepo();
+    const app = appOverBoth(first, second);
+
+    const firstTree = await get(app, `/view/${OWNER}/${REPO}`);
+    expect(firstTree.html).toContain(
+      `<option value="${OWNER}/${REPO}" selected>${OWNER}/${REPO}</option>`,
+    );
+    expect(firstTree.html).toContain(
+      `<option value="${SECOND_OWNER}/${SECOND_REPO}">${SECOND_OWNER}/${SECOND_REPO}</option>`,
+    );
+
+    const secondTree = await get(app, `/view/${SECOND_OWNER}/${SECOND_REPO}`);
+    expect(secondTree.html).toContain(
+      `<option value="${SECOND_OWNER}/${SECOND_REPO}" selected>${SECOND_OWNER}/${SECOND_REPO}</option>`,
+    );
+    expect(secondTree.html).toContain(
+      `<option value="${OWNER}/${REPO}">${OWNER}/${REPO}</option>`,
+    );
+
+    const go = await app.request(
+      `/view/go?to=${encodeURIComponent(`${SECOND_OWNER}/${SECOND_REPO}`)}`,
+      { headers: { Cookie: validCookie() } },
+    );
+    expect(go.status).toBe(302);
+    expect(go.headers.get("Location")).toBe(
+      `/view/${SECOND_OWNER}/${SECOND_REPO}`,
+    );
+  });
+
+  it("refuses a malformed or unconfigured target, nothing read", async () => {
+    const first = firstRepo();
+    const second = secondRepo();
+    const app = appOverBoth(first, second);
+
+    const malformed = await app.request("/view/go?to=not-a-project-id", {
+      headers: { Cookie: validCookie() },
+    });
+    expect(malformed.status).toBe(400);
+    expect(first.readCalls).toHaveLength(0);
+    expect(second.readCalls).toHaveLength(0);
+
+    const unknown = await app.request("/view/go?to=someone-else/other-repo", {
+      headers: { Cookie: validCookie() },
+    });
+    expect(unknown.status).toBe(404);
+    expect(first.readCalls).toHaveLength(0);
+    expect(second.readCalls).toHaveLength(0);
+  });
+});
+
 describe("a write lands in the one project its own path names (criterion 5)", () => {
   it("commits a lifted hold to the second project alone, never the first", async () => {
     const first = firstRepo();
