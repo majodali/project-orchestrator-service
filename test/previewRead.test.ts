@@ -273,6 +273,21 @@ describe("preview_read", () => {
     expect(answer.content[0]!.text).toContain("was not opened by this session");
   });
 
+  it("refuses when the verified node has no pull request", async () => {
+    const state = plan();
+    state.tasks = [
+      task({ id: "T001", node: "P1-N002", step: "execute", pr: null }),
+    ];
+    const repo = repoWith(state);
+    const app = await openedVerify(repo);
+    const answer = await call(app, "preview_read", {
+      nodeId: "P1-N003",
+      session: SESSION,
+    });
+    expect(answer.isError).toBe(true);
+    expect(answer.content[0]!.text).toContain("has no pull request");
+  });
+
   it("refuses when the verified node has more than one pull request and none is named", async () => {
     const SECOND_PR = "majodali/project-orchestrator#52";
     const state = plan();

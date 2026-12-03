@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../src/httpApp.js";
+import { ANSWER_BUDGETS, answerBytes } from "../src/model/answerBudgets.js";
 import { StateStore } from "../src/model/store.js";
 import type { State } from "../src/model/schema.js";
 import { node, stateJson, task } from "./support/states.js";
@@ -519,6 +520,43 @@ describe("a reading nested in the claim's preview entry (P2-N127)", () => {
     expect(reading.serves).toBe(true);
     expect(reading.pullRequest).toBe(PR);
     expect(reading.call).toBeUndefined();
+    expect(answerBytes(reading)).toBeLessThanOrEqual(
+      ANSWER_BUDGETS.claimReading.bytes!,
+    );
+  });
+
+  it("keeps a nested reading within ANSWER_BUDGETS.claimReading even when a leg fails", async () => {
+    process.env.PREVIEW_DEPLOYS = DEPLOY_WITH_READING;
+    const repo = repoWith(plan());
+    const prs = new FakePullRequests();
+    const dispatch = new FakePreviewDispatch();
+    const details = new FakePullRequestDetails();
+    details.set(PR, { mergeCommitSha: "a".repeat(40) });
+    const failingFetch: typeof fetch = (async () => {
+      throw new Error("x".repeat(2000));
+    }) as typeof fetch;
+    const app = appOver(repo, prs, dispatch, details, failingFetch);
+    prs.set(PR, { headSha: "1".repeat(40) });
+    await call(app, "task_open", { nodeId: "P1-N002", step: "execute" });
+    await call(app, "task_close", {
+      taskId: "T001",
+      status: "closed",
+      summary: "Built.",
+      pr: PR,
+    });
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N003",
+      step: "verify",
+    });
+    expect(opened.isError).toBeFalsy();
+    const preview = opened.structuredContent!.preview as Array<
+      Record<string, unknown>
+    >;
+    const reading = preview[0]!.reading as Record<string, unknown>;
+    expect(reading.reason).toBeDefined();
+    expect(answerBytes(reading)).toBeLessThanOrEqual(
+      ANSWER_BUDGETS.claimReading.bytes!,
+    );
   });
 
   it("answers no reading field when the repository's item has no reading configured", async () => {
