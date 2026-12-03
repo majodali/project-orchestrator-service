@@ -37,6 +37,9 @@
  *        memory (VERSION_CACHE_MS, below)
  *   GET  /view/app.js  the view's one first-party script
  *        (src/view/appScript.ts), served with a script content type
+ *   GET  /view/go  the project select's own target (node P5-N048,
+ *        criterion 1): `?to=<owner>/<repo>` redirects to that
+ *        project's tree, reading and writing nothing
  *
  * The old, single-project paths — bare `/view/node/<id>` and
  * `/view/task/<id>` — redirect to the first project's (P2-N057,
@@ -124,7 +127,7 @@ import {
   getDefaultPullRequestDetails,
   getDefaultPullRequests,
 } from "../planRegister/defaultFetcher.js";
-import { findProject, loadProjectList } from "../projects.js";
+import { findProject, loadProjectList, parseProjectId } from "../projects.js";
 import type { Project } from "../projects.js";
 import { GitConflictError, GitWriteError } from "../planRegister/gitWriter.js";
 import type { CommitReader } from "../planRegister/registerFetcher.js";
@@ -180,11 +183,13 @@ import {
   type LiveWatch,
 } from "../watch/ledger.js";
 import {
+  PROJECT_GO_PATH,
   VIEW_APP_SCRIPT_PATH,
   VIEW_SECURITY_HEADERS,
   escapeHtml,
   pageHeader,
   pageShell,
+  projectSelect,
   sourceLine,
   viewLink,
 } from "./html.js";
@@ -350,6 +355,7 @@ function errorPage(
   repo: { owner: string; repo: string },
   now: () => Date,
   selfPath = "/view",
+  projects?: readonly Project[],
 ): Response {
   const failure = err instanceof PageReadError ? err : undefined;
   const underlying = failure ? failure.underlying : err;
@@ -376,6 +382,7 @@ function errorPage(
       : `<p>GitHub status: <span data-github-status>${status}</span></p>`;
   const body = [
     pageHeader(commit, selfPath),
+    projects ? projectSelect(projects, commit) : "",
     sourceLine(commit, commit.sha),
     "<main>",
     "<h1>The page could not be read</h1>",
@@ -424,9 +431,11 @@ function notFoundPage(
   commit: PageCommit,
   selfPath: string,
   what: string,
+  projects: readonly Project[],
 ): Response {
   const body = [
     pageHeader(commit, selfPath),
+    projectSelect(projects, commit),
     sourceLine(commit, commit.sha),
     "<main>",
     `<p><a href="${escapeHtml(viewLink(projectPath(commit.owner, commit.repo), commit.requestedRef))}">Plan tree</a></p>`,
@@ -448,7 +457,7 @@ export const VERSION_CACHE_MS = 2_000;
  * bad (RU-013), `not_found` for an `owner`/`repo` outside it. Neither
  * case reads a project or mints a token (the plan's criterion 3). */
 type ProjectResolution =
-  | { ok: true; project: Project }
+  | { ok: true; project: Project; projects: Project[] }
   | { ok: false; status: 404 | 500; message: string };
 
 export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
@@ -477,7 +486,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         message: `${owner}/${repo} is not a project this deployment serves`,
       };
     }
-    return { ok: true, project };
+    return { ok: true, project, projects: list.projects };
   }
 
   /** The deployment's project list's first entry (P2-N054), for the
@@ -491,7 +500,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         message: `the deployment's project list is misconfigured: ${list.missing.join("; ")}`,
       };
     }
-    return { ok: true, project: list.projects[0]! };
+    return { ok: true, project: list.projects[0]!, projects: list.projects };
   }
 
   function overrideFor(
@@ -855,6 +864,35 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     return c.body(VIEW_APP_SCRIPT);
   });
 
+  // The project select's own target (node P5-N048, criterion 1): a
+  // plain `GET`, so the select's form works with no script. `to`
+  // names the chosen project as `owner/repo`; this redirects to its
+  // tree, never reading or writing a project's own state.
+  app.get(PROJECT_GO_PATH, (c) => {
+    const to = c.req.query("to") ?? "";
+    const parsed = parseProjectId(to);
+    if (!parsed) {
+      return simplePage(
+        c,
+        "No such project",
+        `${JSON.stringify(to)} is not "<owner>/<repo>". Nothing was read.`,
+        400,
+        "/view",
+      );
+    }
+    const resolved = resolveProject(parsed.owner, parsed.repo);
+    if (!resolved.ok) {
+      return simplePage(
+        c,
+        resolved.status === 500 ? "The view is not configured" : "Not found",
+        resolved.message,
+        resolved.status,
+        "/view",
+      );
+    }
+    return c.redirect(projectPath(parsed.owner, parsed.repo), 302);
+  });
+
   async function versionResponse(
     c: Context,
     owner: string,
@@ -916,6 +954,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     repo: string,
     requestedRef: string | undefined,
     selfPath: string,
+    projects: readonly Project[],
   ): Promise<
     | { ok: true; source: CommitReader; page: PageFiles; commit: PageCommit }
     | { ok: false; response: Response }
@@ -933,6 +972,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
           { owner, repo },
           now,
           selfPath,
+          projects,
         ),
       };
     }
@@ -951,7 +991,15 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     } catch (err) {
       return {
         ok: false,
-        response: errorPage(c, err, requestedRef, source, now, selfPath),
+        response: errorPage(
+          c,
+          err,
+          requestedRef,
+          source,
+          now,
+          selfPath,
+          projects,
+        ),
       };
     }
   }
@@ -1049,7 +1097,14 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     }
     const requestedRef = c.req.query("ref") || undefined;
     const selfPath = projectPath(owner, repo);
-    const read = await statePage(c, owner, repo, requestedRef, selfPath);
+    const read = await statePage(
+      c,
+      owner,
+      repo,
+      requestedRef,
+      selfPath,
+      resolved.projects,
+    );
     if (!read.ok) return read.response;
     const state = stateAtPage(read.page.files.get(STATE_PATH)!);
     const mode = openMode(c.req.query("open") || undefined);
@@ -1063,6 +1118,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       renderTreePage(
         state,
         read.commit,
+        resolved.projects,
         mode,
         committedQuery(c),
         failedWatches,
@@ -1086,7 +1142,14 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     const requestedRef = c.req.query("ref") || undefined;
     const id = c.req.param("id");
     const selfPath = nodePagePath(owner, repo, id);
-    const read = await statePage(c, owner, repo, requestedRef, selfPath);
+    const read = await statePage(
+      c,
+      owner,
+      repo,
+      requestedRef,
+      selfPath,
+      resolved.projects,
+    );
     if (!read.ok) return read.response;
     const { state } = stateAtPage(read.page.files.get(STATE_PATH)!);
     const node = state?.nodes.find((n) => n.id === id);
@@ -1098,6 +1161,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         state === null
           ? `${STATE_PATH} at ${read.page.sha} does not validate; the plan tree lists the problems.`
           : `No node ${id} in ${STATE_PATH} at ${read.page.sha}.`,
+        resolved.projects,
       );
     }
     const journalText = await readJournalTextOf(read.source, read.page);
@@ -1112,6 +1176,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         state,
         node,
         read.commit,
+        resolved.projects,
         committedQuery(c),
         failedWatches,
         liveWatches,
@@ -1633,7 +1698,14 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     const requestedRef = c.req.query("ref") || undefined;
     const id = c.req.param("id");
     const selfPath = taskPagePath(owner, repo, id);
-    const read = await statePage(c, owner, repo, requestedRef, selfPath);
+    const read = await statePage(
+      c,
+      owner,
+      repo,
+      requestedRef,
+      selfPath,
+      resolved.projects,
+    );
     if (!read.ok) return read.response;
     const { state } = stateAtPage(read.page.files.get(STATE_PATH)!);
     const task = state?.tasks.find((t) => t.id === id);
@@ -1645,9 +1717,14 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         state === null
           ? `${STATE_PATH} at ${read.page.sha} does not validate; the plan tree lists the problems.`
           : `No task ${id} in ${STATE_PATH} at ${read.page.sha}.`,
+        resolved.projects,
       );
     }
-    return htmlResponse(c, renderTaskPage(state, task, read.commit), 200);
+    return htmlResponse(
+      c,
+      renderTaskPage(state, task, read.commit, resolved.projects),
+      200,
+    );
   });
 
   // A signed-in request for any other `/view` path answers this page.

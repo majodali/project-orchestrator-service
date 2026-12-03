@@ -9,6 +9,8 @@
 
 import { createHash } from "node:crypto";
 
+import type { Project } from "../projects.js";
+
 /** The repository a page reads, for links to GitHub. */
 export interface RepoCoordinates {
   owner: string;
@@ -179,7 +181,13 @@ export const PAGE_CSS = [
   "section.highlights[data-stale]{border-left-color:var(--owner)}",
   "section.highlights p{margin:0 0 6px}",
   "section.highlights p:last-child{margin-bottom:0}",
-  "input,button{font:inherit;font-size:16px;max-width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg)}",
+  "input,select,button{font:inherit;font-size:16px;max-width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg)}",
+  // The project select (node P5-N048, criteria 1-2): the same place on
+  // every project-scoped page, whether the deployment serves one
+  // project or several, so adding a second project moves nothing.
+  "[data-project-select]{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 8px;font-size:14px}",
+  "[data-project-select] select{font-size:14px;padding:4px 8px}",
+  "[data-project-select] button{font-size:14px;padding:4px 10px}",
   "button{background:var(--link);border-color:var(--link);color:#fff;cursor:pointer}",
   // The tree and the panel divide the width 3:2 past their stated
   // minimum (P5-N030, criterion 2): `min(…,100%)` keeps that minimum
@@ -309,6 +317,41 @@ function refLine(
  * imports this file, not the reverse). */
 function versionPath(repo: RepoCoordinates): string {
   return `/view/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}/version`;
+}
+
+/** Where the project select below posts a plain `GET`, to open the
+ * chosen project's tree (node P5-N048, criterion 1). Kept here, not
+ * imported from ./parts.ts, for the reason `versionPath` above gives. */
+export const PROJECT_GO_PATH = "/view/go";
+
+/**
+ * The project select every project-scoped page carries at its top
+ * (node P5-N048): the deployment's projects, the current one
+ * selected, in the same place whether there is one project or several
+ * (criterion 2). A plain `GET` form to `PROJECT_GO_PATH`, so choosing
+ * another project and pressing the button opens its tree with no
+ * script at all; where the view's script runs, it submits the form on
+ * `change` too (./appScript.ts), and the button stays, doing nothing
+ * extra when clicked (criterion 3).
+ */
+export function projectSelect(
+  projects: readonly Project[],
+  current: RepoCoordinates,
+): string {
+  const options = projects
+    .map((p) => {
+      const id = `${p.owner}/${p.repo}`;
+      const selected = p.owner === current.owner && p.repo === current.repo;
+      return `<option value="${escapeHtml(id)}"${selected ? " selected" : ""}>${escapeHtml(id)}</option>`;
+    })
+    .join("");
+  return [
+    `<form method="get" action="${PROJECT_GO_PATH}" data-project-select>`,
+    '<label for="project-select-input">Project</label>',
+    `<select id="project-select-input" name="to">${options}</select>`,
+    '<button type="submit">Go</button>',
+    "</form>",
+  ].join("\n");
 }
 
 export function pageHeader(

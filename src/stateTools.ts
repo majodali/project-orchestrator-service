@@ -14,11 +14,15 @@ import {
   NODE_CLASS_LABELS,
   childrenOf,
   classifyAll,
+  resolveFencePure,
   type Finding,
 } from "./model/check.js";
 import { originsOfDecisions } from "./model/decisionOrigins.js";
+import { addFence } from "./model/fences.js";
 import {
   COST_SOURCES,
+  FENCE_NAME,
+  FENCE_ROLES,
   HIGHLIGHTS_MAX_CHARS,
   STAGES,
   STEPS,
@@ -708,6 +712,9 @@ export function registerStateTools(
         "ten fields this tool answered before P2-N081 (adds `outcome`, `parent`, " +
         "`after`, `hold`, `start`, `done`). `node` answers that one node whole — " +
         "its note, tasks, decisions, children and `neededBy` — under no budget. " +
+        "Bare, `fences` answers the named-fence registry, each name with its " +
+        "kind, root or derived; pass `fence` to answer instead that one fence's " +
+        "own record and its resolved `include`, `exclude` and `roles`. " +
         "`problems` names every check finding's subject, severity and invariant, " +
         "whole: a write tool's own `warnings` and `warningsOmitted` bound to one " +
         "node read in full here. Carries the commit SHA the file was read at.",
@@ -717,6 +724,14 @@ export function registerStateTools(
           .optional()
           .describe("A branch, tag or SHA; default: the default branch."),
         node: nodeId.optional().describe("One node to answer in full."),
+        fence: z
+          .string()
+          .regex(FENCE_NAME)
+          .optional()
+          .describe(
+            "One fence to answer in full: its own record and its resolved " +
+              "include, exclude and roles.",
+          ),
         detail: z
           .boolean()
           .optional()
@@ -726,7 +741,7 @@ export function registerStateTools(
           ),
       },
     },
-    async ({ ref, node, detail }) =>
+    async ({ ref, node, fence, detail }) =>
       run(async () => {
         const read = await store().read(ref);
         if (read.state === null) {
@@ -747,6 +762,23 @@ export function registerStateTools(
           counts,
           problems: read.findings.map(findingText),
         };
+        if (fence !== undefined) {
+          const f = state.fences?.[fence];
+          if (!f) {
+            return toolError(
+              `no fence ${fence} in orchestration/state.json at ${read.sha}`,
+            );
+          }
+          const resolved = resolveFencePure(state, fence);
+          return ok({
+            ...base,
+            fence: {
+              name: fence,
+              ...f,
+              ...(resolved ? { resolved } : {}),
+            },
+          });
+        }
         if (node !== undefined) {
           const n = state.nodes.find((x) => x.id === node);
           if (!n)
@@ -784,6 +816,10 @@ export function registerStateTools(
           ),
           openDecisions: state.decisions.filter((d) => d.chosen === null),
           openTasks: state.tasks.filter((t) => t.status === "open"),
+          fences: Object.entries(state.fences ?? {}).map(([name, f]) => ({
+            name,
+            kind: f.derivesFrom === null ? "root" : "derived",
+          })),
         });
       }),
   );
@@ -2041,6 +2077,95 @@ export function registerStateTools(
           },
           input.session,
         );
+      }),
+  );
+
+  server.registerTool(
+    "fence_add",
+    {
+      title: "Add a fence",
+      description:
+        "Adds a named fence to the registry and commits: a root fence, its " +
+        "patterns approved now, or a derived fence narrower than its parent by " +
+        "construction and needing no approval. A name already in the registry " +
+        "is refused, naming it; nothing removes a key. Adding a root fence is " +
+        "refused unless the write carries `ownerInstruction` or `approvedBy` " +
+        "naming a closed decision. The pattern syntax, the admission rule and " +
+        "the roles subset are the state's own invariants: a write that fails " +
+        "one is refused, naming it, with nothing committed. " +
+        WARNINGS_NOTE,
+      inputSchema: {
+        name: z
+          .string()
+          .regex(FENCE_NAME, "a fence name, ^[a-z0-9][a-z0-9-]{1,47}$"),
+        patterns: z
+          .array(z.string().min(1))
+          .max(100)
+          .optional()
+          .describe(
+            "A root fence's patterns, 1 to 100 — each may start with ! to " +
+              "exclude. Omit for a derived fence.",
+          ),
+        derivesFrom: z
+          .string()
+          .regex(FENCE_NAME)
+          .nullable()
+          .optional()
+          .describe(
+            "Another fence's name, for a derived fence; null or omitted for a " +
+              "root fence.",
+          ),
+        select: z
+          .array(z.string().min(1))
+          .max(100)
+          .optional()
+          .describe(
+            "A derived fence's narrower include list, each entry admitted by " +
+              "the parent's include set. Omit to inherit the parent's.",
+          ),
+        exclude: z
+          .array(z.string().min(1))
+          .max(100)
+          .optional()
+          .describe(
+            "A derived fence's own excluding patterns, appended to the " +
+              "parent's.",
+          ),
+        roles: z
+          .array(z.enum(FENCE_ROLES))
+          .min(1)
+          .optional()
+          .describe(
+            "A non-empty subset of planner, implementer, reviewer. Omitted, a " +
+              "derived fence inherits its parent's and a root fence allows " +
+              "every role.",
+          ),
+        note: z.string().min(1).nullable().optional(),
+        approvedBy: decisionIdField
+          .optional()
+          .describe(
+            "A closed decision's identifier approving a root fence, beside " +
+              "ownerInstruction.",
+          ),
+        ...authorityFields,
+        session: sessionField,
+      },
+    },
+    async (input) =>
+      run(async () => {
+        let name = "";
+        let fence: unknown;
+        const result = await guardedWrite(
+          input,
+          `fence ${input.name} added`,
+          (state) => {
+            const added = addFence(state, input);
+            name = input.name;
+            fence = added.fence;
+            return added.event;
+          },
+        );
+        return afterWrite(result, { name, fence }, input.session);
       }),
   );
 

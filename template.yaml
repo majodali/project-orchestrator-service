@@ -631,6 +631,16 @@ Resources:
       RouteKey: "GET /view/version"
       Target: !Sub "integrations/${McpIntegration}"
 
+  # node P5-N048 — the project select at the top of every project-scoped
+  # page: its own plain-`GET` target, redirecting to the chosen
+  # project's tree. Same integration, same reasoning.
+  ViewProjectSelectGoRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "GET /view/go"
+      Target: !Sub "integrations/${McpIntegration}"
+
   # node P2-N057 — the project-scoped poll a live page's script reads
   # a newer commit from, one project per request rather than the one
   # ViewVersionRoute above always answered. Same integration, same

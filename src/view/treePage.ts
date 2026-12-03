@@ -58,6 +58,7 @@ import {
   type NodeClass,
 } from "../model/check.js";
 import type { Decision, Node, State } from "../model/schema.js";
+import type { Project } from "../projects.js";
 import { committedLine, decisionForm } from "./actions.js";
 import { renderHighlightsPanel } from "./highlightsPanel.js";
 import type { PageCommit } from "./html.js";
@@ -65,6 +66,7 @@ import {
   escapeHtml,
   pageHeader,
   pageShell,
+  projectSelect,
   richText,
   sourceLine,
 } from "./html.js";
@@ -470,6 +472,7 @@ function legend(): string {
 export function renderTreePage(
   read: StateAtPage,
   commit: PageCommit,
+  projects: readonly Project[],
   mode: OpenMode = "owner",
   committed?: string,
   failedWatches: readonly FailedWatch[] = [],
@@ -477,6 +480,7 @@ export function renderTreePage(
   const title = read.state ? `Plan: ${read.state.project}` : "Plan";
   const body: string[] = [
     pageHeader(commit, projectPath(commit.owner, commit.repo)),
+    projectSelect(projects, commit),
     failedWatchesSection(failedWatches, commit),
     sourceLine(commit, commit.sha),
     "<main>",
