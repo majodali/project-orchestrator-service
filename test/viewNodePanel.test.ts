@@ -255,16 +255,26 @@ describe("GET /view/<owner>/<repo>/api/node/<id>", () => {
     expect(html).toContain("Nothing needs you here.");
   });
 
-  it("lists tasks with their model and pull request links", async () => {
+  // P5-N057: the flat task list is now preparation (any non-execute
+  // task on the node) plus the iterations (execute tasks paired with
+  // their check child's verify task). P1-N002 carries one execute
+  // task (T001, its only iteration) and one stray verify task (T003,
+  // no check child here, so it lands in preparation).
+  it("shows preparation tasks apart, with their model", async () => {
     const { html } = await get(appOver(sampleRepo()), panelPath("P1-N002"));
-    expect(all(html, "data-task")).toEqual([
-      expect.stringContaining("T001"),
-      expect.stringContaining("T003"),
-    ]);
+    expect(all(html, "data-task")).toEqual([expect.stringContaining("T003")]);
+    expect(all(html, "data-task")[0]).toContain("recorded-model");
+  });
+
+  it("shows the latest iteration's own task and pull request link", async () => {
+    const { html } = await get(appOver(sampleRepo()), panelPath("P1-N002"));
+    expect(html).toContain('data-iteration-latest data-iteration-number="1"');
+    expect(html).toContain(
+      '<a href="/view/majodali/project-orchestrator/task/T001">T001</a>',
+    );
     expect(html).toContain(
       "https://github.com/majodali/project-orchestrator-service/pull/18",
     );
-    expect(all(html, "data-task")[0]).toContain("recorded-model");
   });
 
   it("names dependencies as links that select, not navigate", async () => {
@@ -372,66 +382,105 @@ describe("the node panel's pull request detail (P5-N036)", () => {
     return details;
   }
 
-  it("shows each pull request's status, mergeability and checks, naming one it cannot read", async () => {
-    const { html } = await get(
-      appOver(repoWithFivePullRequests(), fiveDetails()),
-      panelPath(NODE_ID),
-    );
+  // P5-N057: the Tasks section now shows full pull-request detail only
+  // for the latest iteration's own pull request (earlier iterations
+  // fold to one line each, with no pull request of their own shown).
+  // Each state below carries one node whose only task names the one
+  // pull request under test, so it is that node's sole iteration —
+  // the same five GitHub answers as above, read the same way.
+  const PR_NODE_ID = "P1-N020";
 
-    expect(html).toContain(
+  function statePrNode(pr: string) {
+    const state = sampleState();
+    state.nodes.push(
+      node({
+        id: PR_NODE_ID,
+        title: "A node with one pull request",
+        stage: "verifying",
+      }),
+    );
+    state.tasks.push(task({ id: "T200", node: PR_NODE_ID, pr }));
+    return state;
+  }
+
+  function repoWithPr(pr: string): FakeRepository {
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(statePrNode(pr)));
+    return repo;
+  }
+
+  async function panelFor(pr: string, details: FakePullRequestDetails) {
+    const { html } = await get(
+      appOver(repoWithPr(pr), details),
+      panelPath(PR_NODE_ID),
+    );
+    return html;
+  }
+
+  it("shows a pull request's status, mergeability and checks, naming one it cannot read", async () => {
+    const details = fiveDetails();
+
+    const passing = await panelFor(PASSING, details);
+    expect(passing).toContain(
       `data-pull-request="${PASSING}" data-pr-status="open"`,
     );
-    expect(html).toContain('data-pr-mergeable="true"');
-    expect(html).toContain("build: success");
+    expect(passing).toContain('data-pr-mergeable="true"');
+    expect(passing).toContain("build: success");
 
-    expect(html).toContain(
+    const failing = await panelFor(FAILING, details);
+    expect(failing).toContain(
       `data-pull-request="${FAILING}" data-pr-status="open"`,
     );
-    expect(html).toContain("lint: failure");
-    expect(html).toContain(
+    expect(failing).toContain("lint: failure");
+    expect(failing).toContain(
       "cannot be merged: its checks are failing or still running",
     );
 
-    expect(html).toContain(
+    const requiredNeverRan = await panelFor(REQUIRED_NEVER_RAN, details);
+    expect(requiredNeverRan).toContain(
       `data-pull-request="${REQUIRED_NEVER_RAN}" data-pr-status="open"`,
     );
-    expect(html).toContain(
+    expect(requiredNeverRan).toContain(
       "cannot be merged: branch protection is not satisfied: a required check or review is missing",
     );
 
-    expect(html).toContain(
+    const conflict = await panelFor(CONFLICT, details);
+    expect(conflict).toContain(
       `data-pull-request="${CONFLICT}" data-pr-status="open"`,
     );
-    expect(html).toContain(
+    expect(conflict).toContain(
       "cannot be merged: it conflicts with its base branch",
     );
 
-    expect(html).toContain(
+    const unreadable = await panelFor(UNREADABLE, details);
+    expect(unreadable).toContain(
       `data-pull-request="${UNREADABLE}" data-pr-unreadable`,
     );
-    expect(html).toContain("could not be read: could not read it: HTTP 404");
+    expect(unreadable).toContain(
+      "could not be read: could not read it: HTTP 404",
+    );
   });
 
   it("shows merged and closed-without-merging status too", async () => {
     const details = fiveDetails();
     details.set(PASSING, { merged: true, mergeableState: "clean" });
     details.set(FAILING, { open: false, merged: false });
-    const { html } = await get(
-      appOver(repoWithFivePullRequests(), details),
-      panelPath(NODE_ID),
-    );
-    expect(html).toContain(
+
+    const merged = await panelFor(PASSING, details);
+    expect(merged).toContain(
       `data-pull-request="${PASSING}" data-pr-status="merged"`,
     );
     // A merged pull request carries no mergeability line.
-    const mergedAt = html.indexOf(`data-pull-request="${PASSING}"`);
-    const mergedLi = html.slice(mergedAt, html.indexOf("</li>", mergedAt));
+    const mergedAt = merged.indexOf(`data-pull-request="${PASSING}"`);
+    const mergedLi = merged.slice(mergedAt, merged.indexOf("</li>", mergedAt));
     expect(mergedLi).not.toContain("data-pr-mergeable");
 
-    expect(html).toContain(
+    const closed = await panelFor(FAILING, details);
+    expect(closed).toContain(
       `data-pull-request="${FAILING}" data-pr-status="closed"`,
     );
-    expect(html).toContain("cannot be merged: it was closed without merging");
+    expect(closed).toContain("cannot be merged: it was closed without merging");
   });
 
   it("warns beside the accept-review action before it is pressed, when a pull request cannot be merged", async () => {
@@ -480,6 +529,252 @@ describe("the node panel's pull request detail (P5-N036)", () => {
       "could not be read: the GitHub App is not configured",
     );
     expect(html).toContain("data-node-panel-content");
+  });
+});
+
+/**
+ * A node's work shown as iterations, the latest first (P5-N057):
+ * each execute task on a node paired with the verify task on its
+ * check child that judged it, the latest open and earlier ones
+ * folded; a planning task before the first execute is preparation,
+ * apart from the iterations.
+ */
+describe("the node panel's iterations (P5-N057)", () => {
+  const CHECK_ID = "P1-N031";
+
+  it("shows a node's one iteration, open, with no fold", async () => {
+    const state = sampleState();
+    const nodeId = "P1-N030";
+    state.nodes.push(
+      node({
+        id: nodeId,
+        title: "A node with one iteration",
+        stage: "done",
+        done: "2026-10-30",
+      }),
+    );
+    state.nodes.push(
+      node({
+        id: CHECK_ID,
+        kind: "check",
+        title: "Verification",
+        stage: "done",
+        parent: nodeId,
+        outcome: null,
+        done: "2026-10-30",
+      }),
+    );
+    state.tasks.push(
+      task({
+        id: "T500",
+        node: nodeId,
+        pr: "majodali/project-orchestrator-service#200",
+        summary: "Built the thing.",
+      }),
+      task({
+        id: "T501",
+        node: CHECK_ID,
+        step: "verify",
+        role: "reviewer",
+        summary: "Every criterion was met.",
+      }),
+    );
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), panelPath(nodeId));
+
+    expect(html).toContain("data-iteration-latest");
+    expect(html).toContain('data-iteration-number="1"');
+    expect(html).toContain("Built the thing.");
+    expect(html).toContain('data-iteration-verify="met"');
+    expect(html).toContain("Every criterion was met.");
+    expect(html).not.toContain("data-iterations-earlier");
+  });
+
+  it("shows a node's own decision raised at an iteration's task", async () => {
+    const state = sampleState();
+    const nodeId = "P1-N030";
+    state.nodes.push(
+      node({
+        id: nodeId,
+        title: "A node with one iteration",
+        stage: "executing",
+      }),
+    );
+    state.decisions.push(
+      decision({
+        id: "D900",
+        node: nodeId,
+        question: "A question this iteration raised?",
+        default: "yes",
+      }),
+    );
+    state.tasks.push(
+      task({
+        id: "T500",
+        node: nodeId,
+        status: "open",
+        closed: null,
+        ref: null,
+      }),
+    );
+    const journalText = JSON.stringify({
+      event: "state-written",
+      task: "T500",
+      session: "session_decider",
+      note: "decision_open D900: A question this iteration raised?",
+    });
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    repo.setFile(SHA_A, "orchestration/journal/2026-10.jsonl", journalText);
+    const { html } = await get(appOver(repo), panelPath(nodeId));
+
+    expect(html).toContain("data-iteration-decisions");
+    expect(html).toContain('data-decision-ref="D900"');
+    expect(html).toContain("A question this iteration raised?");
+  });
+
+  it("folds three iterations, the first (and another) failed, latest open", async () => {
+    const state = sampleState();
+    const nodeId = "P1-N030";
+    state.nodes.push(
+      node({ id: nodeId, title: "A node reworked twice", stage: "verifying" }),
+    );
+    state.nodes.push(
+      node({
+        id: CHECK_ID,
+        kind: "check",
+        title: "Verification",
+        stage: "executing",
+        parent: nodeId,
+        outcome: null,
+      }),
+    );
+    state.tasks.push(
+      task({
+        id: "T500",
+        node: nodeId,
+        summary: "First attempt.",
+        opened: "2026-10-28T10:00:00Z",
+        closed: "2026-10-28T11:00:00Z",
+      }),
+      task({
+        id: "T501",
+        node: CHECK_ID,
+        step: "verify",
+        role: "reviewer",
+        status: "blocked",
+        summary: "Criterion 1 was not met.",
+        opened: "2026-10-28T11:00:00Z",
+        closed: "2026-10-28T12:00:00Z",
+      }),
+      task({
+        id: "T502",
+        node: nodeId,
+        summary: "Second attempt.",
+        opened: "2026-10-29T10:00:00Z",
+        closed: "2026-10-29T11:00:00Z",
+      }),
+      task({
+        id: "T503",
+        node: CHECK_ID,
+        step: "verify",
+        role: "reviewer",
+        status: "blocked",
+        summary: "Criterion 2 was not met.",
+        opened: "2026-10-29T11:00:00Z",
+        closed: "2026-10-29T12:00:00Z",
+      }),
+      task({
+        id: "T504",
+        node: nodeId,
+        summary: "Third attempt, the one open.",
+        status: "closed",
+        opened: "2026-10-30T09:00:00Z",
+        closed: "2026-10-30T10:00:00Z",
+      }),
+    );
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), panelPath(nodeId));
+
+    expect(html).toContain("Earlier iterations (2)");
+    const foldedAt = html.indexOf("data-iterations-earlier");
+    const folded = html.slice(foldedAt);
+    expect(folded).toContain('data-iteration-number="1"');
+    expect(folded).toContain('data-iteration-number="2"');
+    expect(folded).toContain("not met");
+    const latestAt = html.indexOf("data-iteration-latest");
+    const latest = html.slice(latestAt, foldedAt);
+    expect(latest).toContain('data-iteration-number="3"');
+    expect(latest).toContain("Third attempt, the one open.");
+    // The third attempt's own execute closed, but no verify task has
+    // run on it yet: that half is the one still open.
+    expect(latest).toContain('data-iteration-open="verify"');
+  });
+
+  it("says which half is open and for how long, for an iteration in progress", async () => {
+    const state = sampleState();
+    const nodeId = "P1-N030";
+    state.nodes.push(
+      node({ id: nodeId, title: "A node mid-execution", stage: "executing" }),
+    );
+    state.tasks.push(
+      task({
+        id: "T500",
+        node: nodeId,
+        status: "open",
+        closed: null,
+        ref: null,
+        summary: "Working on it.",
+        opened: "2026-10-30T10:00:00Z",
+      }),
+    );
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), panelPath(nodeId));
+
+    expect(html).toContain('data-iteration-open="execute"');
+    expect(html).toContain("execute open, for 2 hours.");
+  });
+
+  it("shows only preparation for a node with just a planning task", async () => {
+    const state = sampleState();
+    const nodeId = "P1-N030";
+    state.nodes.push(
+      node({
+        id: nodeId,
+        title: "A node only planned so far",
+        stage: "planned",
+      }),
+    );
+    state.tasks.push(
+      task({
+        id: "T500",
+        node: nodeId,
+        step: "plan",
+        role: "planner",
+        summary: "Wrote the plan.",
+      }),
+    );
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), panelPath(nodeId));
+
+    expect(html).toContain("data-panel-preparation");
+    expect(html).toContain('<tr data-task="T500">');
+    expect(html).not.toContain("data-panel-iterations");
+    const tasksAt = html.indexOf("data-panel-tasks");
+    const tasksSection = html.slice(
+      tasksAt,
+      html.indexOf("</section>", tasksAt),
+    );
+    expect(tasksSection).not.toContain("data-empty");
   });
 });
 

@@ -1249,9 +1249,10 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       state,
       node.id,
     );
+    const journalText = await readJournalTextOf(source, page);
     return htmlResponse(
       c,
-      renderNodePanel(state, node, commit, pullRequests),
+      renderNodePanel(state, node, commit, pullRequests, journalText),
       200,
     );
   });
@@ -1491,6 +1492,10 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     const pullRequests = node
       ? await pullRequestPanelInfo(source.owner, source.repo, state, node.id)
       : undefined;
+    // No journal re-read here (P5-N002, criteria 11 and 12: a click's
+    // round trips end at the write's own answer): the iterations
+    // section's "raised" decisions are left out of this immediate
+    // re-render and show once the panel is next fetched.
     return c.json({
       sha: result.sha,
       node: node ? node.id : null,

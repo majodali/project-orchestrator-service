@@ -30,6 +30,7 @@ import {
   nodesById,
   type NodeClass,
 } from "../model/check.js";
+import { originsOfDecisions } from "../model/decisionOrigins.js";
 import type { Decision, Node, State, Task } from "../model/schema.js";
 import { decisionForm, nodeActionForms } from "./actions.js";
 import type { PageCommit } from "./html.js";
@@ -194,6 +195,280 @@ function taskRow(t: Task, owner: string, repo: string): string {
   ].join("");
 }
 
+/** One execute task on a node together with the verify task on its
+ * check child that judged it, in order of opening (P5-N057, criterion
+ * 1): only an execute task that itself closed `closed` ever gets a
+ * verify task, so pairing skips a verify slot for one that closed
+ * otherwise (gated on the owner) or is still open. */
+interface Iteration {
+  number: number;
+  execute: Task;
+  verify: Task | null;
+}
+
+function byOpened(a: Task, b: Task): number {
+  return (
+    (a.opened ?? "").localeCompare(b.opened ?? "") || a.id.localeCompare(b.id)
+  );
+}
+
+/** A node's own tasks split into preparation (every non-`execute` step
+ * task: a plan or specify before the first execute, by far the usual
+ * case, and any other step found directly on a work node) and its
+ * iterations, computed at read, stored nowhere (criterion 1). */
+function iterationsOf(
+  node: Node,
+  state: State,
+  children: Map<string, Node[]>,
+): { prep: Task[]; iterations: Iteration[] } {
+  const own = state.tasks.filter((t) => t.node === node.id).sort(byOpened);
+  const prep = own.filter((t) => t.step !== "execute");
+  const executeTasks = own.filter((t) => t.step === "execute");
+  const check = (children.get(node.id) ?? []).find((c) => c.kind === "check");
+  const verifyTasks = check
+    ? state.tasks
+        .filter((t) => t.node === check.id && t.step === "verify")
+        .sort(byOpened)
+    : [];
+  let verifyIdx = 0;
+  const iterations = executeTasks.map((execute, i): Iteration => {
+    let verify: Task | null = null;
+    if (execute.status === "closed") {
+      verify = verifyTasks[verifyIdx] ?? null;
+      verifyIdx += 1;
+    }
+    return { number: i + 1, execute, verify };
+  });
+  return { prep, iterations };
+}
+
+const MINUTE_MS = 60_000;
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
+
+/** How long a half has been open, in the coarsest unit that reads as
+ * at least one (criterion 3): minutes under an hour, hours under a
+ * day, days otherwise. */
+function elapsedSince(sinceIso: string, nowIso: string): string {
+  const ms = Math.max(0, Date.parse(nowIso) - Date.parse(sinceIso));
+  const [n, unit] =
+    ms < HOUR_MS
+      ? [Math.max(1, Math.round(ms / MINUTE_MS)), "minute"]
+      : ms < DAY_MS
+        ? [Math.max(1, Math.round(ms / HOUR_MS)), "hour"]
+        : [Math.max(1, Math.round(ms / DAY_MS)), "day"];
+  return `${n} ${unit}${n === 1 ? "" : "s"}`;
+}
+
+interface OpenHalf {
+  half: "execute" | "verify";
+  since: string;
+}
+
+/** Which half of an iteration is still open, and since when
+ * (criterion 3); null once the iteration has a conclusive verify
+ * result, or when the node itself is no longer active (a node done or
+ * parked before the check-node/verify step existed can carry a closed
+ * execute task with no verify task, which is history, not something
+ * in progress). */
+function openHalfOf(
+  it: Iteration,
+  node: Node,
+  nowIso: string,
+): OpenHalf | null {
+  if (!["executing", "verifying"].includes(node.stage)) return null;
+  if (it.execute.status === "open") {
+    return { half: "execute", since: it.execute.opened ?? nowIso };
+  }
+  if (it.verify === null) {
+    if (it.execute.status !== "closed") return null;
+    return { half: "verify", since: it.execute.closed ?? nowIso };
+  }
+  if (it.verify.status === "open") {
+    return { half: "verify", since: it.verify.opened ?? nowIso };
+  }
+  return null;
+}
+
+/** The folded line's result word (criterion 2): "met" or "not met"
+ * once a verify task judged it, otherwise what is known of its own
+ * progress. */
+function iterationResultLabel(it: Iteration, node: Node): string {
+  if (it.verify) {
+    if (it.verify.status === "closed") return "met";
+    if (it.verify.status === "blocked") return "not met";
+    return `verification ${it.verify.status}`;
+  }
+  if (it.execute.status === "open") return "in progress";
+  if (it.execute.status !== "closed") return `execute ${it.execute.status}`;
+  return ["executing", "verifying"].includes(node.stage)
+    ? "awaiting verification"
+    : "closed";
+}
+
+function iterationDateOf(it: Iteration): string | null {
+  return it.verify?.closed ?? it.execute.closed ?? it.execute.opened ?? null;
+}
+
+function foldedIterationRow(
+  it: Iteration,
+  node: Node,
+  owner: string,
+  repo: string,
+): string {
+  const date = iterationDateOf(it);
+  return [
+    `<li data-iteration-number="${it.number}">`,
+    `<a href="${escapeHtml(taskPagePath(owner, repo, it.execute.id))}">${it.number}</a>`,
+    `: ${escapeHtml(iterationResultLabel(it, node))}`,
+    date ? ` — ${escapeHtml(date)}` : "",
+    "</li>",
+  ].join("");
+}
+
+/** The decisions either half of this iteration raised (criterion 2),
+ * read from the journal's own record of who raised what
+ * (../model/decisionOrigins.ts): null `journalText` (it could not be
+ * read) answers none, the same graceful fallback the merge-watch and
+ * pull-request reads use elsewhere in this view. */
+function decisionsRaisedBy(
+  state: State,
+  journalText: string | null,
+  taskIds: readonly string[],
+): Decision[] {
+  if (journalText === null) return [];
+  const origins = originsOfDecisions(journalText, state.decisions);
+  return state.decisions.filter((d) => {
+    const task = origins.get(d.id)?.task;
+    return task !== null && task !== undefined && taskIds.includes(task);
+  });
+}
+
+function iterationDecisionsHtml(decisions: readonly Decision[]): string {
+  if (decisions.length === 0) return "";
+  return [
+    '<p class="note">Raised:</p>',
+    '<ul class="plain" data-iteration-decisions>',
+    ...decisions.map(
+      (d) =>
+        `<li data-decision-ref="${escapeHtml(d.id)}"><span class="id">${escapeHtml(d.id)}</span> ${richSpan(d.question)}</li>`,
+    ),
+    "</ul>",
+  ].join("");
+}
+
+/** The latest iteration, open (criterion 2): the execute task's
+ * summary and pull request with its check state (reusing
+ * `pullRequestRow` and `pullRequestsBlock` exactly as the former flat
+ * list did), the verification's result and summary, and any decision
+ * either half raised. The showcase this criterion also asks for is
+ * left out: its node (P5-N056, "A node's showcase, opened from the
+ * node panel") had not merged when this was built, named at this
+ * node's close. */
+function latestIterationHtml(
+  it: Iteration,
+  node: Node,
+  state: State,
+  pullRequests: PullRequestPanelInfo[] | undefined,
+  journalText: string | null,
+  owner: string,
+  repo: string,
+  commit: PageCommit,
+): string {
+  const open = openHalfOf(it, node, commit.fetchedAt);
+  const prInfo = it.execute.pr
+    ? pullRequests?.find((p) => p.ref === it.execute.pr)
+    : undefined;
+  const progressHtml = open
+    ? `<p class="note" data-iteration-open="${escapeHtml(open.half)}">${escapeHtml(open.half)} open, for ${escapeHtml(elapsedSince(open.since, commit.fetchedAt))}.</p>`
+    : "";
+  const verifyHtml = it.verify
+    ? [
+        `<p data-iteration-verify="${it.verify.status === "closed" ? "met" : it.verify.status === "blocked" ? "unmet" : escapeHtml(it.verify.status)}">`,
+        `Verification ${it.verify.status === "closed" ? "found every criterion met" : it.verify.status === "blocked" ? "found one or more criteria unmet" : escapeHtml(it.verify.status)} `,
+        `(<a href="${escapeHtml(taskPagePath(owner, repo, it.verify.id))}">${escapeHtml(it.verify.id)}</a>).</p>`,
+        it.verify.summary
+          ? `<p class="pre" data-iteration-verify-summary>${richText(it.verify.summary)}</p>`
+          : "",
+      ].join("")
+    : !open && it.execute.status !== "closed"
+      ? `<p class="note" data-iteration-verify="none">Execute closed ${escapeHtml(it.execute.status)}; waiting on the owner.</p>`
+      : "";
+  const decisions = decisionsRaisedBy(
+    state,
+    journalText,
+    it.verify ? [it.execute.id, it.verify.id] : [it.execute.id],
+  );
+  return [
+    `<div data-iteration-latest data-iteration-number="${it.number}">`,
+    `<p data-iteration-task>Iteration ${it.number}: <a href="${escapeHtml(taskPagePath(owner, repo, it.execute.id))}">${escapeHtml(it.execute.id)}</a></p>`,
+    it.execute.summary
+      ? `<p class="pre" data-iteration-summary>${richText(it.execute.summary)}</p>`
+      : "",
+    pullRequestsBlock(prInfo ? [prInfo] : undefined),
+    progressHtml,
+    verifyHtml,
+    iterationDecisionsHtml(decisions),
+    "</div>",
+  ].join("\n");
+}
+
+function prepSection(prep: Task[], owner: string, repo: string): string {
+  if (prep.length === 0) return "";
+  return [
+    "<div data-panel-preparation>",
+    "<h3>Preparation</h3>",
+    '<div class="table-wrap"><table class="tasks">',
+    "<thead><tr><th>Task</th><th>Step</th><th>Status</th><th>Model</th><th>Pull request</th><th>Summary</th></tr></thead>",
+    "<tbody>",
+    ...prep.map((t) => taskRow(t, owner, repo)),
+    "</tbody></table></div>",
+    "</div>",
+  ].join("\n");
+}
+
+/** Every iteration (criterion 2): the latest open, earlier ones
+ * folded shut behind a `<details>`, each one line of its number,
+ * result and date. */
+function iterationsHtml(
+  iterations: Iteration[],
+  node: Node,
+  state: State,
+  pullRequests: PullRequestPanelInfo[] | undefined,
+  journalText: string | null,
+  owner: string,
+  repo: string,
+  commit: PageCommit,
+): string {
+  if (iterations.length === 0) return "";
+  const latest = iterations[iterations.length - 1]!;
+  const earlier = iterations.slice(0, -1);
+  const earlierHtml =
+    earlier.length > 0
+      ? [
+          `<details data-iterations-earlier><summary>Earlier iterations (${earlier.length})</summary>`,
+          '<ul class="plain">',
+          ...earlier.map((it) => foldedIterationRow(it, node, owner, repo)),
+          "</ul></details>",
+        ].join("")
+      : "";
+  return [
+    "<div data-panel-iterations>",
+    latestIterationHtml(
+      latest,
+      node,
+      state,
+      pullRequests,
+      journalText,
+      owner,
+      repo,
+      commit,
+    ),
+    earlierHtml,
+    "</div>",
+  ].join("\n");
+}
+
 /** One of a node's pull requests, GitHub's check runs at its head
  * among them: criterion 1 of P5-N036, "each check's name and result
  * at its head". */
@@ -239,31 +514,42 @@ function pullRequestsBlock(
   return `<ul class="plain" data-panel-pull-requests>${pullRequests.map(pullRequestRow).join("")}</ul>`;
 }
 
+/** Section 3, replacing the former flat task list (P5-N057, criterion
+ * 4; the redesigned panel of P5-N050 had not merged when this was
+ * built, so this still takes the present panel's Tasks section — the
+ * pull request says so): preparation, then every iteration, the
+ * latest open and earlier ones folded. */
 function tasksSection(
   node: Node,
   state: State,
+  children: Map<string, Node[]>,
   pullRequests: PullRequestPanelInfo[] | undefined,
+  journalText: string | null,
   owner: string,
   repo: string,
+  commit: PageCommit,
 ): string {
-  const own = state.tasks
-    .filter((t) => t.node === node.id)
-    .sort((a, b) => a.id.localeCompare(b.id));
+  const { prep, iterations } = iterationsOf(node, state, children);
   const body =
-    own.length === 0
+    prep.length === 0 && iterations.length === 0
       ? '<p class="note" data-empty>No task has run on this node.</p>'
       : [
-          '<div class="table-wrap"><table class="tasks">',
-          "<thead><tr><th>Task</th><th>Step</th><th>Status</th><th>Model</th><th>Pull request</th><th>Summary</th></tr></thead>",
-          "<tbody>",
-          ...own.map((t) => taskRow(t, owner, repo)),
-          "</tbody></table></div>",
+          prepSection(prep, owner, repo),
+          iterationsHtml(
+            iterations,
+            node,
+            state,
+            pullRequests,
+            journalText,
+            owner,
+            repo,
+            commit,
+          ),
         ].join("\n");
   return [
     "<section data-panel-tasks>",
     "<h2>Tasks</h2>",
     body,
-    pullRequestsBlock(pullRequests),
     "</section>",
   ].join("\n");
 }
@@ -318,6 +604,7 @@ export function renderNodePanel(
   node: Node,
   commit: PageCommit,
   pullRequests?: PullRequestPanelInfo[],
+  journalText: string | null = null,
 ): string {
   const byId = nodesById(state);
   const classes = classifyAll(state);
@@ -328,7 +615,16 @@ export function renderNodePanel(
     panelHeader(node, cls, commit),
     needsSection(node, state, classes, pullRequests, commit.owner, commit.repo),
     criteriaSection(node, state, children, commit),
-    tasksSection(node, state, pullRequests, commit.owner, commit.repo),
+    tasksSection(
+      node,
+      state,
+      children,
+      pullRequests,
+      journalText,
+      commit.owner,
+      commit.repo,
+      commit,
+    ),
     dependenciesSection(node, state, byId, classes),
     noteSection(node),
     "</div>",
