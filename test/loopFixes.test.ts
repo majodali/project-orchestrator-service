@@ -15,6 +15,7 @@ import {
   GithubAppPullRequests,
   NotMergeableError,
   ensureMerged,
+  mergeRefusalRawText,
 } from "../src/planRegister/pullRequests.js";
 import { SERVER_INSTRUCTIONS } from "../src/stateTools.js";
 import { decision, node, stateJson, task } from "./support/states.js";
@@ -624,19 +625,76 @@ describe("done needs the pull request merged", () => {
 });
 
 describe("GitHub's own answer in a refused merge (P2-N163)", () => {
-  it("carries the raw mergeable and mergeable_state of a blocked pull request", async () => {
+  // P2-N165, criterion 2: `blocked` no longer refuses on sight. This
+  // replaces the P2-N163 test of the same name, which asserted the
+  // opposite — the new behaviour this forces, named here as the
+  // criterion requires.
+  it("asks GitHub's merge call rather than refusing a blocked reading on sight, and merges when that call succeeds", async () => {
     const prs = new FakePullRequests();
     prs.set(PR, { mergeable: false, mergeableState: "blocked" });
+    const result = await ensureMerged(() => prs, [PR]);
+    expect(result.merged).toEqual([PR]);
+    expect(prs.merges).toEqual([PR]);
+  });
+
+  it("carries GitHub's rules evaluation, a rule named, when a blocked reading's merge call is itself refused (P2-N165, criterion 1)", async () => {
+    const prs = new FakePullRequests();
+    prs.set(PR, { mergeable: false, mergeableState: "blocked" });
+    prs.failMerge(PR, 405, "Not mergeable.");
     const err = await ensureMerged(() => prs, [PR]).catch((e) => e);
     expect(err).toBeInstanceOf(NotMergeableError);
-    expect((err as NotMergeableError).why).toBe(
-      "branch protection is not satisfied: a required check or review is missing",
-    );
     expect((err as NotMergeableError).detail).toEqual({
       mergeable: false,
       mergeableState: "blocked",
-      mergeCall: undefined,
+      mergeCall: { status: 405, body: "Not mergeable." },
+      rules: {
+        rules: [
+          {
+            type: "non_fast_forward",
+            rulesetId: 1,
+            rulesetName: "MainProtection",
+            canBypass: "never",
+          },
+        ],
+        omitted: 0,
+      },
     });
+    expect(mergeRefusalRawText(err as NotMergeableError)).toContain(
+      'non_fast_forward (ruleset "MainProtection", id 1): can bypass never',
+    );
+  });
+
+  it("names no rule found, when GitHub's rules read answers none for the branch", async () => {
+    const prs = new FakePullRequests();
+    prs.set(PR, { mergeable: false, mergeableState: "blocked" });
+    prs.failMerge(PR, 405, "Not mergeable.");
+    prs.setRules(PR, { rules: [], omitted: 0 });
+    const err = await ensureMerged(() => prs, [PR]).catch((e) => e);
+    expect((err as NotMergeableError).detail.rules).toEqual({
+      rules: [],
+      omitted: 0,
+    });
+    expect(mergeRefusalRawText(err as NotMergeableError)).toContain(
+      "no rule applies to the base branch.",
+    );
+  });
+
+  it("names the missing permission, never widening the App, when the rules read itself fails", async () => {
+    const prs = new FakePullRequests();
+    prs.set(PR, { mergeable: false, mergeableState: "blocked" });
+    prs.failMerge(PR, 405, "Not mergeable.");
+    prs.setRules(PR, {
+      unavailable:
+        "the GitHub App needs `Metadata: Read-only` to read the branch's rules",
+    });
+    const err = await ensureMerged(() => prs, [PR]).catch((e) => e);
+    expect((err as NotMergeableError).detail.rules).toEqual({
+      unavailable:
+        "the GitHub App needs `Metadata: Read-only` to read the branch's rules",
+    });
+    expect(mergeRefusalRawText(err as NotMergeableError)).toContain(
+      "the GitHub App needs `Metadata: Read-only` to read the branch's rules",
+    );
   });
 
   it("gives up after a bounded number of reads while mergeable_state stays unknown, reporting it as not yet computed, not as blocked", async () => {
@@ -1087,6 +1145,7 @@ describe("GithubAppPullRequests", () => {
           mergeable: true,
           mergeable_state: "clean",
           head: { sha: "abc" },
+          base: { ref: "main" },
         });
       }
       if (path.endsWith("/pulls/40/merge")) return Response.json({ sha: "m1" });
@@ -1108,6 +1167,7 @@ describe("GithubAppPullRequests", () => {
       mergeable: true,
       mergeableState: "clean",
       headSha: "abc",
+      baseRef: "main",
     });
     expect(await client.merge(PR, "abc")).toEqual({ sha: "m1" });
     expect(calls[1]).toEqual({
@@ -1132,6 +1192,71 @@ describe("GithubAppPullRequests", () => {
     await expect(client.get("majodali/other#1")).rejects.toThrow(
       "the GitHub App needs `Pull requests: Read and write`",
     );
+  });
+
+  it("reads a branch's rules and each applying ruleset's bypass answer, bounded (P2-N165)", async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/repos/majodali/project-orchestrator/rules/branches/main") {
+        return Response.json([
+          { type: "deletion", ruleset_id: 1 },
+          { type: "non_fast_forward", ruleset_id: 1 },
+        ]);
+      }
+      if (path === "/repos/majodali/project-orchestrator/rulesets/1") {
+        return Response.json({
+          name: "MainProtection",
+          current_user_can_bypass: "never",
+        });
+      }
+      return new Response("no", { status: 404 });
+    });
+    const client = new GithubAppPullRequests(
+      async () => "fake-token",
+      fetchImpl,
+    );
+    expect(await client.rulesForBranch(PR, "main")).toEqual({
+      rules: [
+        {
+          type: "deletion",
+          rulesetId: 1,
+          rulesetName: "MainProtection",
+          canBypass: "never",
+        },
+        {
+          type: "non_fast_forward",
+          rulesetId: 1,
+          rulesetName: "MainProtection",
+          canBypass: "never",
+        },
+      ],
+      omitted: 0,
+    });
+  });
+
+  it("names the missing permission rather than widening the App, when a rules read answers 403 (P2-N165, criterion 1)", async () => {
+    const branchRulesForbidden = new GithubAppPullRequests(
+      async () => "fake-token",
+      vi.fn<typeof fetch>(async () => new Response("no", { status: 403 })),
+    );
+    expect(await branchRulesForbidden.rulesForBranch(PR, "main")).toEqual({
+      unavailable:
+        "the GitHub App needs `Metadata: Read-only` to read the branch's rules",
+    });
+    const rulesetForbidden = new GithubAppPullRequests(
+      async () => "fake-token",
+      vi.fn<typeof fetch>(async (input) => {
+        const path = new URL(String(input)).pathname;
+        if (path.endsWith("/rules/branches/main")) {
+          return Response.json([{ type: "deletion", ruleset_id: 1 }]);
+        }
+        return new Response("no", { status: 403 });
+      }),
+    );
+    expect(await rulesetForbidden.rulesForBranch(PR, "main")).toEqual({
+      unavailable:
+        "the GitHub App needs `Metadata: Read-only` to read a ruleset's bypass answer",
+    });
   });
 });
 

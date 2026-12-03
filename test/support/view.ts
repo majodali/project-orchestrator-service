@@ -23,6 +23,7 @@ import {
   MergeCallRefused,
   type PullRequestState,
   type PullRequests,
+  type RulesEvaluation,
 } from "../../src/planRegister/pullRequests.js";
 import type {
   PullRequestDetail,
@@ -172,6 +173,15 @@ export class FakePullRequests implements PullRequests {
     this.mergeFailures.set(ref, { status, body });
   }
 
+  /** The rules evaluation `rulesForBranch` answers for a `ref`, set by
+   * `setRules` (P2-N165); a `ref` never set answers one rule, bypass
+   * `never`, of a readable ruleset. */
+  readonly rules = new Map<string, RulesEvaluation>();
+
+  setRules(ref: string, rules: RulesEvaluation): void {
+    this.rules.set(ref, rules);
+  }
+
   async get(ref: string): Promise<PullRequestState> {
     return {
       ref,
@@ -181,6 +191,7 @@ export class FakePullRequests implements PullRequests {
       mergeable: true,
       mergeableState: "clean",
       headSha: "e".repeat(40),
+      baseRef: "main",
       ...this.states.get(ref),
     };
   }
@@ -197,6 +208,22 @@ export class FakePullRequests implements PullRequests {
       merged: true,
     });
     return { sha: "m".repeat(40) };
+  }
+
+  async rulesForBranch(ref: string): Promise<RulesEvaluation> {
+    return (
+      this.rules.get(ref) ?? {
+        rules: [
+          {
+            type: "non_fast_forward",
+            rulesetId: 1,
+            rulesetName: "MainProtection",
+            canBypass: "never",
+          },
+        ],
+        omitted: 0,
+      }
+    );
   }
 
   async create(request: {
