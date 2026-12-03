@@ -496,3 +496,73 @@ describe("a project decision with no node", () => {
     expect(html).not.toContain("D900");
   });
 });
+
+describe("a decision's context lists the showcase of the task that asked it (P5-N056, criterion 5)", () => {
+  function stateWithAskedDecision(): ReturnType<typeof sampleState> {
+    const state = sampleState();
+    state.tasks.push(
+      task({
+        id: "T900",
+        node: "P1-N001",
+        pr: "majodali/project-orchestrator-service#99",
+        showcase: [{ title: "Layout", path: "docs/plans/p5-n050/layout.png" }],
+      }),
+    );
+    state.decisions.push(
+      decision({
+        id: "D900",
+        node: "P1-N001",
+        question: "Which way?",
+        default: "left",
+        rationale: "Asked by T900 at close.",
+      }),
+    );
+    return state;
+  }
+
+  it("lists the asking task's showcase beside the open decision", async () => {
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(
+      SHA_A,
+      "orchestration/state.json",
+      stateJson(stateWithAskedDecision()),
+    );
+    const { html } = await get(appOver(repo), panelPath("P1-N001"));
+    const decisionAt = html.indexOf('data-decision="D900"');
+    expect(decisionAt).toBeGreaterThanOrEqual(0);
+    const decisionLi = html.slice(
+      decisionAt,
+      html.indexOf("</li>", decisionAt),
+    );
+    expect(decisionLi).toContain("Showcase, from T900:");
+    expect(decisionLi).toContain(
+      'data-showcase-entry="docs/plans/p5-n050/layout.png"',
+    );
+    expect(decisionLi).toContain(">Layout<");
+  });
+
+  it("shows nothing extra for a decision whose rationale names no task", async () => {
+    const state = sampleState();
+    state.decisions.push(
+      decision({
+        id: "D901",
+        node: "P1-N001",
+        question: "A decision opened some other way?",
+        default: "x",
+        rationale: "the owner asked",
+      }),
+    );
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), panelPath("P1-N001"));
+    const decisionAt = html.indexOf('data-decision="D901"');
+    expect(decisionAt).toBeGreaterThanOrEqual(0);
+    const decisionLi = html.slice(
+      decisionAt,
+      html.indexOf("</li>", decisionAt),
+    );
+    expect(decisionLi).not.toContain("Showcase");
+  });
+});

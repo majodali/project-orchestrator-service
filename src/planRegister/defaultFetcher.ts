@@ -37,6 +37,8 @@ import { GithubAppPreviewDispatch } from "./previewDispatch.js";
 import type { PreviewDispatch } from "./previewDispatch.js";
 import { GithubAppRegisterFetcher } from "./registerFetcher.js";
 import type { CommitReader, RegisterFetcher } from "./registerFetcher.js";
+import { GithubAppShowcaseFiles } from "./showcaseFiles.js";
+import type { ShowcaseFileReader } from "./showcaseFiles.js";
 
 export { GithubAppInstallationNotFoundError };
 
@@ -234,6 +236,27 @@ function getDefaultGithubFetcher(
   return fetcher;
 }
 
+let showcaseFilesSingleton: GithubAppShowcaseFiles | null = null;
+
+/** The showcase file reader (P5-N056): one instance for every
+ * repository, since it takes `owner`/`repo` on each call rather than
+ * fixing them at construction (showcaseFiles.ts); each call still
+ * resolves and caches that repository's own token through
+ * `sharedTokenProvider`. */
+export function getDefaultShowcaseFiles(
+  env: NodeJS.ProcessEnv = process.env,
+): ShowcaseFileReader {
+  if (showcaseFilesSingleton) return showcaseFilesSingleton;
+  const result = loadGithubAppConfig(env);
+  if (!result.ok) {
+    throw new GithubAppNotConfiguredError(result.missing);
+  }
+  showcaseFilesSingleton = new GithubAppShowcaseFiles((owner, repo) =>
+    sharedTokenProvider(owner, repo, result.config)(),
+  );
+  return showcaseFilesSingleton;
+}
+
 /** Test-only escape hatch: clears every module-level cache so a test
  * can re-exercise configuration loading (e.g. "not configured" after
  * a previous test configured it). Not used, and not needed, by any
@@ -246,4 +269,5 @@ export function resetDefaultRegisterFetcherForTests(): void {
   previewDispatchCache.clear();
   checksCache.clear();
   tokenProviders.clear();
+  showcaseFilesSingleton = null;
 }

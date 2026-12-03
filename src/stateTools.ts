@@ -29,6 +29,7 @@ import {
   TAKEN_VALUES,
   holdSchema,
   nodeSchema,
+  showcaseSchema,
   type Decision,
   type Node,
   type State,
@@ -80,7 +81,13 @@ import {
   getDefaultPreviewDispatch,
   getDefaultPullRequestDetails,
   getDefaultPullRequests,
+  getDefaultShowcaseFiles,
 } from "./planRegister/defaultFetcher.js";
+import {
+  ShowcaseFileFetchError,
+  ShowcaseFileNotFoundError,
+  type ShowcaseFileReader,
+} from "./planRegister/showcaseFiles.js";
 import { GitConflictError, GitWriteError } from "./planRegister/gitWriter.js";
 import {
   NotMergeableError,
@@ -173,6 +180,10 @@ export interface StateToolsOptions {
    * step's claim on a node with a preview configured. Production uses
    * the App. */
   previewDispatch?: PreviewDispatch;
+  /** Test-only: the showcase file reader (P5-N056), for `task_close`'s
+   * check that a showcase path is in the pull request's tree at its
+   * head. Production uses the App. */
+  showcaseFiles?: ShowcaseFileReader;
   now?: () => Date;
   /** The project this server's endpoint path resolved to (P2-N054,
    * design 1, S2): required in production, where `store` and
@@ -244,7 +255,8 @@ export function describeError(err: unknown): string {
     err instanceof GithubAppAuthError ||
     err instanceof GithubFetchError ||
     err instanceof GitWriteError ||
-    err instanceof PreviewDispatchError
+    err instanceof PreviewDispatchError ||
+    err instanceof ShowcaseFileFetchError
   ) {
     return `${err.message} (HTTP ${err.status}): ${err.body}`;
   }
@@ -449,6 +461,9 @@ export function registerStateTools(
       const { owner, repo } = requireProject();
       return getDefaultPreviewDispatch(owner, repo);
     })();
+
+  const showcaseFiles = (): ShowcaseFileReader =>
+    options.showcaseFiles ?? getDefaultShowcaseFiles();
 
   // Lazy, like `store()` and `pullRequests()` above, and for the same
   // reason: building the default runtime touches GitHub App
@@ -1720,6 +1735,14 @@ export function registerStateTools(
           .describe(
             "The repository of `branch`, owner/name; default: the project.",
           ),
+        showcase: showcaseSchema
+          .optional()
+          .describe(
+            "At most twelve entries, each a title and a path in the pull " +
+              "request's repository, or one entry marked `report`. A path " +
+              "is refused if it is absolute, leaves the repository, or is " +
+              "not in the pull request's tree at its head.",
+          ),
         session: sessionField,
       },
     },
@@ -1782,6 +1805,41 @@ export function registerStateTools(
               title: `${headNode.id} ${task.step}: ${headNode.title}`,
               body: `${input.summary}\n\nTask ${task.id} on node ${headNode.id}, opened by the orchestration service at task_close.`,
             });
+          }
+          // A showcase path is read against the pull request's tree at
+          // its head, before anything merges (P5-N056, criterion 1):
+          // thrown here, this refuses the whole close with nothing
+          // committed, the same as a scope or invariant refusal would.
+          if (input.showcase !== undefined && input.showcase.length > 0) {
+            const showcasePr = pr ?? task.pr;
+            if (showcasePr === null) {
+              throw new NotFoundError(
+                "refused: a showcase needs a pull request; give `pr` or `branch`. Nothing was committed.",
+              );
+            }
+            const parsedShowcaseRef = parsePullRequestRef(showcasePr);
+            if (parsedShowcaseRef === null) {
+              throw new NotFoundError(`${showcasePr} is not owner/repo#number`);
+            }
+            const showcaseHeadSha = (await pullRequests().get(showcasePr))
+              .headSha;
+            for (const entry of input.showcase) {
+              try {
+                await showcaseFiles().statFile(
+                  parsedShowcaseRef.owner,
+                  parsedShowcaseRef.repo,
+                  showcaseHeadSha,
+                  entry.path,
+                );
+              } catch (err) {
+                if (err instanceof ShowcaseFileNotFoundError) {
+                  throw new NotFoundError(
+                    `refused: showcase entry ${JSON.stringify(entry.path)} is not in ${showcasePr}'s tree at its head (${showcaseHeadSha.slice(0, 7)}). Nothing was committed.`,
+                  );
+                }
+                throw err;
+              }
+            }
           }
           const toMerge = mergesAtClose(state, task, pr ?? task.pr);
           const verified =

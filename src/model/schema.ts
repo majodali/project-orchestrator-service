@@ -232,8 +232,59 @@ export const taskSchema = z.object({
    * event for the node and step precedes the claim. Absent on a task
    * opened before this field existed. */
   taken: z.enum(TAKEN_VALUES).optional(),
+  /** The files or the report this task showcases (P5-N056), set at
+   * `task_close`: titles and paths only, never a file's content.
+   * Absent on a task with no showcase. */
+  showcase: z.lazy(() => showcaseSchema).optional(),
 });
 export type Task = z.infer<typeof taskSchema>;
+
+/** At most this many showcase entries on one task (P5-N056, criterion 1). */
+export const SHOWCASE_MAX_ENTRIES = 12;
+
+/** Why a showcase entry's path is refused (P5-N056, criterion 1): empty,
+ * absolute, or leaving the repository by a `..` segment. Whether the
+ * path is actually in the pull request's tree at its head is read from
+ * GitHub, not decided here. */
+export function showcasePathProblem(path: string): string | null {
+  if (path.length === 0) return "a showcase path must not be empty";
+  if (path.startsWith("/")) return "a showcase path must not be absolute";
+  if (path.split("/").includes("..")) {
+    return "a showcase path must not leave the repository";
+  }
+  return null;
+}
+
+const showcasePath = z.string().superRefine((value, ctx) => {
+  const problem = showcasePathProblem(value);
+  if (problem !== null) ctx.addIssue({ code: "custom", message: problem });
+});
+
+/** One showcase entry: a title and a path in one of the task's pull
+ * requests' repositories (P5-N056, criterion 1). */
+export const showcaseEntrySchema = z.object({
+  title: z.string().min(1),
+  path: showcasePath,
+  /** Marks this entry the task's report; at most one per task. */
+  report: z.boolean().optional(),
+});
+export type ShowcaseEntry = z.infer<typeof showcaseEntrySchema>;
+
+/** A task's showcase (P5-N056, criterion 1): at most
+ * `SHOWCASE_MAX_ENTRIES` entries, at most one of them the report. No
+ * file is copied here — titles and paths only (criterion 6); the
+ * content is always read from GitHub at the task's commit. */
+export const showcaseSchema = z
+  .array(showcaseEntrySchema)
+  .max(SHOWCASE_MAX_ENTRIES)
+  .superRefine((entries, ctx) => {
+    if (entries.filter((e) => e.report).length > 1) {
+      ctx.addIssue({
+        code: "custom",
+        message: "at most one showcase entry is the report",
+      });
+    }
+  });
 
 export const decisionSchema = z.object({
   id: decisionId,

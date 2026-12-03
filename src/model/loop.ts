@@ -807,6 +807,10 @@ export interface CloseInput {
    * `closed` must give it (design 1). */
   next?: Node["nextStep"];
   session?: string;
+  /** The files or the report this task showcases (P5-N056): titles
+   * and paths only, checked against the pull request's tree by the
+   * caller before this runs — this records whatever it is given. */
+  showcase?: Task["showcase"];
 }
 
 export interface CloseResult {
@@ -879,6 +883,7 @@ export function closeTask(
   task.summary = summary;
   if (input.pr !== undefined) task.pr = input.pr;
   if (input.ref !== undefined) task.ref = input.ref;
+  if (input.showcase !== undefined) task.showcase = input.showcase;
   if (input.tokensIn !== undefined) task.tokens.in = input.tokensIn;
   if (input.tokensOut !== undefined) task.tokens.out = input.tokensOut;
   if (
