@@ -46,6 +46,12 @@ export const ANSWER_BUDGETS = {
     label: "plan_read with node, or with detail: true",
     bytes: null,
   },
+  /** `run_read`'s figures block, over that part of the answer alone
+   * (P6-N011, F7, child A criterion 10). */
+  runFigures: {
+    label: "a run's figures",
+    bytes: 16 * 1024,
+  },
 } as const satisfies Record<string, AnswerBudget>;
 
 export type AnswerShape = keyof typeof ANSWER_BUDGETS;

@@ -10,8 +10,11 @@ import {
   activeRun,
   nextRunNumber,
   parseRunJournal,
+  prRevertedLine,
   runAlreadyEnded,
+  runAttentionLine,
   runWakesPostedToday,
+  viewFocusLine,
   type RunEndedLine,
   type RunStartedLine,
   type RunWakeUnansweredLine,
@@ -281,6 +284,64 @@ describe("nextRunNumber and activeRun", () => {
   it("runAlreadyEnded matches by node and number", () => {
     expect(runAlreadyEnded(ended, "P1-N001", 1)).toBe(true);
     expect(runAlreadyEnded(ended, "P1-N001", 2)).toBe(false);
+  });
+});
+
+describe("the three lines the view writes (P6-N011)", () => {
+  it("parses view-focus, run-attention and pr-reverted lines, skipping malformed ones", () => {
+    const lines = [
+      viewFocusLine({
+        ts: "2026-11-01T00:00:00Z",
+        project: "majodali/project-orchestrator-service",
+        seconds: 42,
+      }),
+      runAttentionLine({
+        ts: "2026-11-01T00:01:00Z",
+        node: "P1-N001",
+        number: 1,
+        minutes: 30,
+      }),
+      prRevertedLine({
+        ts: "2026-11-01T00:02:00Z",
+        node: "P1-N001",
+        pr: "majodali/project-orchestrator-service#1",
+      }),
+      JSON.stringify({ event: "view-focus", ts: "x" }), // missing fields
+      "not json",
+    ].join("\n");
+    const parsed = parseRunJournal(lines);
+    expect(parsed.viewFocus).toEqual([
+      {
+        ts: "2026-11-01T00:00:00Z",
+        project: "majodali/project-orchestrator-service",
+        seconds: 42,
+      },
+    ]);
+    expect(parsed.runAttention).toEqual([
+      { ts: "2026-11-01T00:01:00Z", node: "P1-N001", number: 1, minutes: 30 },
+    ]);
+    expect(parsed.prReverted).toEqual([
+      {
+        ts: "2026-11-01T00:02:00Z",
+        node: "P1-N001",
+        pr: "majodali/project-orchestrator-service#1",
+      },
+    ]);
+  });
+
+  it("each line builder names its own event", () => {
+    expect(
+      JSON.parse(viewFocusLine({ ts: "t", project: "o/r", seconds: 1 })).event,
+    ).toBe("view-focus");
+    expect(
+      JSON.parse(
+        runAttentionLine({ ts: "t", node: "P1-N001", number: 1, minutes: 1 }),
+      ).event,
+    ).toBe("run-attention");
+    expect(
+      JSON.parse(prRevertedLine({ ts: "t", node: "P1-N001", pr: "o/r#1" }))
+        .event,
+    ).toBe("pr-reverted");
   });
 });
 

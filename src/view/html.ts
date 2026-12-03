@@ -315,6 +315,14 @@ function versionPath(repo: RepoCoordinates): string {
   return `/view/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}/version`;
 }
 
+/** Where the live page's script reads the measure settings from
+ * (P6-N011, criterion 2): a static path, naming no setting itself, so
+ * every page carries it at no read of its own; the script fetches it
+ * once, lazily, only where it actually runs. */
+function measurePath(repo: RepoCoordinates): string {
+  return `/view/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}/api/measure`;
+}
+
 /** Where the project select below posts a plain `GET`, to open the
  * chosen project's tree (node P5-N048, criterion 1). Kept here, not
  * imported from ./parts.ts, for the reason `versionPath` above gives. */
@@ -367,7 +375,7 @@ export function pageHeader(
         ? `<p>Checks: <span data-checks="unavailable">unavailable</span></p>`
         : `<p>Checks: <span class="checks-${escapeHtml(checks.state)}" data-checks="${escapeHtml(checks.state)}">${escapeHtml(checks.state === "none" ? "none ran" : checks.state)}${checks.failing.length > 0 ? `: ${escapeHtml(checks.failing.join(", "))}` : ""}</span></p>`;
   return [
-    `<header data-live="${commit.requestedRef === undefined}" data-version-path="${escapeHtml(versionPath(commit))}">`,
+    `<header data-live="${commit.requestedRef === undefined}" data-version-path="${escapeHtml(versionPath(commit))}" data-measure-path="${escapeHtml(measurePath(commit))}">`,
     `<p>Repository: <code>${escapeHtml(commit.owner)}/${escapeHtml(commit.repo)}</code></p>`,
     refLine(commit.requestedRef, commit.resolvedRef),
     shaLine,

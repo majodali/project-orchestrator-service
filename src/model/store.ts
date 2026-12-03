@@ -59,14 +59,23 @@ export function isWritablePath(path: string): boolean {
   );
 }
 
+/** One of the owner's own actions in the view (P6-N011, "The owner's
+ * actions, by kind"): a decision answered, or one of the node
+ * lifecycle actions (`src/model/mutations.ts`'s `NodeAction`). */
+export type WriteEventKind =
+  "decision-close" | "approve-start" | "lift-hold" | "accept-review";
+
 /** The journal event a write appends. `ref` is the commit the write
  * was based on: the new commit's parent. The new commit is the one
- * that carries the line. */
+ * that carries the line. `kind` is set only by the view's own writes
+ * (P6-N011, F1); carried onto the `state-written` line only when set,
+ * and added to no line written otherwise. */
 export interface WriteEvent {
   task: string | null;
   node: string | null;
   session: string | null;
   note: string;
+  kind?: WriteEventKind;
 }
 
 export interface ReadResult {
@@ -293,6 +302,7 @@ export class StateStore {
         session: event.session,
         ref: baseSha,
         note: event.note,
+        ...(event.kind !== undefined ? { kind: event.kind } : {}),
       });
       const files = new Map<string, string>([
         [STATE_PATH, formatState(next)],

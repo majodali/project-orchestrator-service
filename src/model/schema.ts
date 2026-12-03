@@ -74,6 +74,11 @@ export const OUTCOME_MAX_WORDS = 40;
 /** A task summary is at most this many words. Imported narrative goes
  * in `notes`, which is unbounded and null for tool-written tasks. */
 export const SUMMARY_MAX_WORDS = 60;
+/** A verify close's findings (P6-N011, "Findings by kind"): at most
+ * this many entries, each a kind and one line of at most this many
+ * characters. */
+export const FINDINGS_MAX_ENTRIES = 20;
+export const FINDING_TEXT_MAX_CHARS = 200;
 /** A title has at least this many words (invariant 4). Titles are read
  * in their tree, so two words can be enough: "Sequence mode". */
 export const TITLE_MIN_WORDS = 2;
@@ -232,8 +237,23 @@ export const taskSchema = z.object({
    * event for the node and step precedes the claim. Absent on a task
    * opened before this field existed. */
   taken: z.enum(TAKEN_VALUES).optional(),
+  /** A verify close's findings (P6-N011, child A, criterion 7): each a
+   * kind drawn from the project's settings and one line. Optional with
+   * no default; absent on every task that is not a verify close, and
+   * on a verify close that carried none. */
+  findings: z
+    .array(
+      z.object({
+        kind: z.string().min(1),
+        text: z.string().min(1).max(FINDING_TEXT_MAX_CHARS),
+      }),
+    )
+    .max(FINDINGS_MAX_ENTRIES)
+    .optional(),
 });
 export type Task = z.infer<typeof taskSchema>;
+/** One entry of a verify close's `findings`: a kind and one line. */
+export type TaskFinding = NonNullable<Task["findings"]>[number];
 
 export const decisionSchema = z.object({
   id: decisionId,

@@ -140,6 +140,14 @@ export const VIEW_APP_SCRIPT = `(function () {
     return !!header && header.getAttribute("data-live") === "true";
   }
 
+  /** Where the live page's script reads the measure settings from
+   * (../html.ts, \`pageHeader\`): a static path, so every page carries
+   * it at no read of its own. */
+  function measurePath() {
+    var header = document.querySelector("header[data-measure-path]");
+    return header ? header.getAttribute("data-measure-path") : null;
+  }
+
   /** This page's own project base path, \`/view/<owner>/<repo>\`
    * (P2-N057): the tree's own \`data-project-path\`. Every caller of
    * this only runs where \`[data-tree]\` is present, the tree page. */
@@ -940,6 +948,70 @@ export const VIEW_APP_SCRIPT = `(function () {
     document.addEventListener("visibilitychange", function () {
       if (document.visibilityState === "visible") poll();
     });
+  }
+
+  // The time the view was in focus (P6-N011, criterion 2): live pages
+  // only, and only once the measure settings answer a post path
+  // (\`measure.focus.enabled\`) — read once, lazily, so a page the
+  // owner never leaves open costs no extra read at all. Accumulates
+  // the seconds the document is visible and posts at the settings'
+  // bucket and again on hide, by \`navigator.sendBeacon\` — nothing
+  // reads the answer, and a \`fetch\` begun in a hidden page's handler
+  // is routinely cancelled (F3), which sendBeacon survives.
+  if (isLive() && window.navigator && navigator.sendBeacon) {
+    var path = measurePath();
+    if (path) {
+      fetch(path, { credentials: "same-origin" })
+        .then(function (res) {
+          return res.ok ? res.json() : null;
+        })
+        .then(function (settings) {
+          if (!settings || !settings.focusPostPath) return;
+          startFocusTracking(
+            settings.focusPostPath,
+            (settings.focusBucketMinutes || 15) * 60,
+          );
+        })
+        .catch(function () {
+          // No measure settings, no focus tracking: not an error the
+          // owner needs to see.
+        });
+    }
+  }
+
+  function startFocusTracking(postPath, bucketSeconds) {
+    var visibleSince =
+      document.visibilityState === "visible" ? Date.now() : null;
+    var accumulated = 0;
+
+    function flush() {
+      if (visibleSince !== null) {
+        accumulated += (Date.now() - visibleSince) / 1000;
+        visibleSince = document.visibilityState === "visible" ? Date.now() : null;
+      }
+      if (accumulated <= 0) return;
+      var body = new URLSearchParams();
+      body.append("seconds", String(Math.round(accumulated)));
+      accumulated = 0;
+      navigator.sendBeacon(postPath, body);
+    }
+
+    document.addEventListener("visibilitychange", function () {
+      if (document.visibilityState === "visible") {
+        visibleSince = Date.now();
+      } else {
+        flush();
+      }
+    });
+    window.addEventListener("pagehide", flush);
+    window.setInterval(function () {
+      if (
+        visibleSince !== null &&
+        (Date.now() - visibleSince) / 1000 >= bucketSeconds
+      ) {
+        flush();
+      }
+    }, 5000);
   }
 
   checkChangedSince();

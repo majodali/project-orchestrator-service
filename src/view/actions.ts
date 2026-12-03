@@ -215,6 +215,94 @@ export function nodeActionsSection(
   ].join("\n");
 }
 
+/** Where the owner's attention form on a budgeted node posts its
+ * minutes (P6-N011, criterion 3). */
+export function nodeAttentionPath(
+  owner: string,
+  repo: string,
+  id: string,
+): string {
+  return `${projectPath(owner, repo)}/node/${encodeURIComponent(id)}/attention`;
+}
+
+/** Where the owner's revert mark on a node's pull request posts
+ * (P6-N011, criterion 5, D453's default). */
+export function nodeRevertedPath(
+  owner: string,
+  repo: string,
+  id: string,
+): string {
+  return `${projectPath(owner, repo)}/node/${encodeURIComponent(id)}/reverted`;
+}
+
+/** The owner's own estimate of their attention on this node's run, in
+ * minutes (P6-N011, "The owner's own estimate in minutes"): present
+ * once the node carries a `run-started` line, before and after the
+ * run's own end, since the owner enters the figure when writing the
+ * report. The last entry for a run wins (the route's own rule); this
+ * form carries no run number of its own, the route taking the node's
+ * latest. */
+export function attentionForm(
+  node: Node,
+  owner: string,
+  repo: string,
+  hasRun: boolean,
+): string {
+  if (!hasRun) return "";
+  return [
+    `<form class="act" method="post" action="${nodeAttentionPath(owner, repo, node.id)}" data-attention-form>`,
+    `<label>Your attention on this run, in minutes: <input type="number" name="minutes" min="1" step="1" required></label>`,
+    `<button type="submit">Record</button>`,
+    "</form>",
+  ].join("");
+}
+
+/** The owner's mark that a merged pull request of this node was
+ * reverted (P6-N011, "The counts", D453's default): nothing in the
+ * service reverts a merge or reads one from GitHub, so this is the
+ * owner's own say, one small form per pull request the node names. */
+export function revertedForms(
+  node: Node,
+  state: State,
+  owner: string,
+  repo: string,
+): string {
+  const prs = pullRequestsOf(state, node.id);
+  if (prs.length === 0) return "";
+  return prs
+    .map((pr) =>
+      [
+        `<form class="act" method="post" action="${nodeRevertedPath(owner, repo, node.id)}" data-reverted-form="${escapeHtml(pr)}">`,
+        `<input type="hidden" name="pr" value="${escapeHtml(pr)}">`,
+        `<button type="submit">Mark ${escapeHtml(pr)} reverted</button>`,
+        "</form>",
+      ].join(""),
+    )
+    .join("");
+}
+
+/** The node page's "Attention" section (P6-N011): the owner's minutes
+ * form and the revert marks, under one heading; empty when neither
+ * applies. */
+export function attentionSection(
+  node: Node,
+  state: State,
+  owner: string,
+  repo: string,
+  hasRun: boolean,
+): string {
+  const minutes = attentionForm(node, owner, repo, hasRun);
+  const reverted = revertedForms(node, state, owner, repo);
+  if (minutes === "" && reverted === "") return "";
+  return [
+    "<section data-attention-section>",
+    "<h2>Attention</h2>",
+    minutes,
+    reverted,
+    "</section>",
+  ].join("\n");
+}
+
 /** The line a page shows after a write it was redirected from: the
  * commit, and whether this page already reads it. */
 export function committedLine(

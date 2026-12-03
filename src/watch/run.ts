@@ -16,7 +16,6 @@
 
 import type { StateStore } from "../model/store.js";
 import type { CommitReader } from "../planRegister/registerFetcher.js";
-import { GithubFetchError } from "../planRegister/registerFetcher.js";
 import { lastStateWriteTimestamps } from "../fire/ledger.js";
 import type { MailboxComments } from "../wake/mailboxComment.js";
 import {
@@ -44,8 +43,8 @@ import {
   type WriteDiff,
 } from "./decide.js";
 import { parseWatchSettings, type WatchSettings } from "./settings.js";
+import { readSettingsText } from "../model/settingsFile.js";
 
-const SETTINGS_PATH = "orchestration/orchestrator.json";
 const MAILBOX_REF = /^([\w.-]+)\/([\w.-]+)#\d+$/;
 
 export interface WatchRuntime {
@@ -63,15 +62,7 @@ async function readSettingsAt(
   reader: CommitReader,
   sha: string,
 ): Promise<WatchSettings> {
-  try {
-    const text = await reader.readFileAtSha(sha, SETTINGS_PATH);
-    return parseWatchSettings(text);
-  } catch (err) {
-    if (err instanceof GithubFetchError && err.status === 404) {
-      return parseWatchSettings(null);
-    }
-    throw err;
-  }
+  return parseWatchSettings(await readSettingsText(reader, sha));
 }
 
 function isoNoMillis(date: Date): string {

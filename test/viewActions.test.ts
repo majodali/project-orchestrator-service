@@ -287,6 +287,8 @@ describe("closing a decision", () => {
     expect(event.session).toBe("the owner, in the view");
     expect(event.ref).toBe(SHA_A);
     expect(event.note).toBe("decision_close D001: git");
+    // P6-N011, F1/criterion 1: the view's own writes carry `kind`.
+    expect(event.kind).toBe("decision-close");
 
     // The panel and the node's own page fragment no longer carry
     // D001's own form, and the page fragment names the commit;
@@ -401,6 +403,9 @@ describe("acting on a node", () => {
     expect(journalAtHead(repo).at(-1)!.note).toBe(
       "node_update P1-N003: hold lifted. plan reviewed",
     );
+    // P6-N011, F1/criterion 1: the view's own node-action writes carry
+    // the action's own name as `kind`.
+    expect(journalAtHead(repo).at(-1)!.kind).toBe("lift-hold");
     expect(data.panel).not.toContain('data-node-action="lift-hold"');
     expect(data.main).not.toContain('data-node-action="lift-hold"');
     expect(attributeText(data.main!, "data-committed")).toContain(

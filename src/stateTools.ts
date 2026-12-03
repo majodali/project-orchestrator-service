@@ -23,6 +23,8 @@ import {
   COST_SOURCES,
   FENCE_NAME,
   FENCE_ROLES,
+  FINDINGS_MAX_ENTRIES,
+  FINDING_TEXT_MAX_CHARS,
   STAGES,
   STEPS,
   TASK_STATUSES,
@@ -132,6 +134,13 @@ import {
 } from "./watch/run.js";
 import { parseRunJournal } from "./model/runLedger.js";
 import { budgetStatus, nodeAndDescendants } from "./model/run.js";
+import { readSettingsText } from "./model/settingsFile.js";
+import {
+  DEFAULT_MEASURE_SETTINGS,
+  parseMeasureSettings,
+} from "./model/measureSettings.js";
+import { buildRunFigures, reduceRunFigures } from "./model/runFigures.js";
+import { parseStateWrittenLines } from "./fire/ledger.js";
 import { defaultTriagerRuntime } from "./triager/default.js";
 import { mayCloseAuthorizedAnswer } from "./triager/decide.js";
 import { parseTriagerSettings } from "./triager/settings.js";
@@ -467,6 +476,24 @@ export function registerStateTools(
   const triagerRuntime = (): TriagerRuntime | undefined =>
     options.triager ??
     (options.project ? defaultTriagerRuntime(options.project, now) : undefined);
+
+  /** The measure settings at `sha` (P6-N011, "The setting"): read
+   * through the fire runtime's own settings reader — the project's
+   * coordinating repository, the only one `orchestration/
+   * orchestrator.json` lives in — defaulting when neither a runtime
+   * nor a project was given to this server (a test supplying neither
+   * keeps running against the defaults, not failing). */
+  const measureSettings = async (sha: string) => {
+    try {
+      const runtime = fireRuntime();
+      if (!runtime) return DEFAULT_MEASURE_SETTINGS;
+      return parseMeasureSettings(
+        await readSettingsText(runtime.settingsReader, sha),
+      );
+    } catch {
+      return DEFAULT_MEASURE_SETTINGS;
+    }
+  };
 
   /** Runs the watch check for one committing write (P5-N043, criteria
    * 4 and 5): diffs the state just before and just after it — never
@@ -1669,6 +1696,18 @@ export function registerStateTools(
         ref: z.string().optional().describe("The commit the result landed at."),
         tokensIn: z.number().int().nonnegative().optional(),
         tokensOut: z.number().int().nonnegative().optional(),
+        findings: z
+          .array(
+            z.object({
+              kind: z.string().min(1),
+              text: z.string().min(1).max(FINDING_TEXT_MAX_CHARS),
+            }),
+          )
+          .max(FINDINGS_MAX_ENTRIES)
+          .optional()
+          .describe(
+            "A verify close's findings: each a kind from the project's set and one line of at most 200 characters, at most 20 entries. Refused on any step but verify, and a kind outside the set, naming it and the set.",
+          ),
         asks: z
           .array(
             z.object({
@@ -1753,6 +1792,11 @@ export function registerStateTools(
             );
           }
         }
+        // The project's own set of finding kinds (P6-N011, child A,
+        // criterion 7): read once, ahead of the write, the same way
+        // the mailbox check above reads the journal ahead of it.
+        const allowedFindingKinds = (await measureSettings(base.sha))
+          .findingKinds;
         // The pull request: opened here for a branch that has none,
         // and merged here when this close is the done decision. Both
         // run as `write`'s step, against the state the write itself
@@ -1832,6 +1876,7 @@ export function registerStateTools(
                 today(now),
                 timestamp(now),
                 nextDecisionId,
+                allowedFindingKinds,
               );
               if (leftOut.length > 0) {
                 closed.event.note += `; left out ${leftOut
@@ -2517,6 +2562,33 @@ export function registerStateTools(
             started !== undefined && node.budget !== undefined
               ? budgetStatus(state, node, started.ts, now())
               : undefined;
+          const settings = await measureSettings(read.sha);
+          const fig =
+            started === undefined
+              ? null
+              : (() => {
+                  const fireLines = parseJournal(journalText);
+                  return reduceRunFigures(
+                    buildRunFigures({
+                      state,
+                      nodeId: node.id,
+                      number,
+                      scope,
+                      tasksUnder,
+                      pullRequests,
+                      windowStart: started.ts,
+                      windowEnd: ended?.ts ?? null,
+                      settings,
+                      stateWritten: parseStateWrittenLines(journalText),
+                      viewFocus: parsed.viewFocus,
+                      runAttention: parsed.runAttention,
+                      prReverted: parsed.prReverted,
+                      mergeWatchOpens: fireLines.mergeWatchOpens,
+                      fired: fireLines.fired,
+                      firedSession: fireLines.firedSession,
+                    }),
+                  );
+                })();
           return ok({
             node: node.id,
             number,
@@ -2549,6 +2621,13 @@ export function registerStateTools(
                 question: d.question,
                 chosen: d.chosen,
               })),
+            figures: fig,
+            ...(fig === null
+              ? {
+                  figuresReason:
+                    "the run's start lies outside the journal months this read covers",
+                }
+              : {}),
           });
         }
 

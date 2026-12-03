@@ -35,7 +35,6 @@ import {
   getDefaultCommitReader,
 } from "../planRegister/defaultFetcher.js";
 import { parsePullRequestRef } from "../planRegister/pullRequests.js";
-import { GithubFetchError } from "../planRegister/registerFetcher.js";
 import type { CommitReader } from "../planRegister/registerFetcher.js";
 import {
   ACKNOWLEDGE_ANSWER,
@@ -46,6 +45,7 @@ import {
   type FireReport,
 } from "./decide.js";
 import { FireHttpError, type FireFn } from "./client.js";
+import { readSettingsText } from "../model/settingsFile.js";
 import {
   lastLineDecisionClose,
   mergeWatchCloseLine,
@@ -68,8 +68,6 @@ import { parseWatchSettings } from "../watch/settings.js";
 import type { MailboxComments } from "../wake/mailboxComment.js";
 import { ensureRunStarted, runBudgetFireCheck } from "./budgetRun.js";
 
-const SETTINGS_PATH = "orchestration/orchestrator.json";
-
 export interface FireRuntime {
   /** Reads `orchestration/orchestrator.json` from the project's own,
    * coordinating repository (the only repository it lives in). */
@@ -88,22 +86,6 @@ export interface FireRuntime {
     owner: string,
     repo: string,
   ) => MailboxComments;
-}
-
-/** `orchestration/orchestrator.json`'s raw text, or null when it does
- * not exist yet: read once and parsed for both the `fire` and the
- * `watch` sections (P6-N010's run shares the watch tier's mailbox and
- * cap), rather than reading the same file twice. */
-async function readSettingsText(
-  reader: CommitReader,
-  sha: string,
-): Promise<string | null> {
-  try {
-    return await reader.readFileAtSha(sha, SETTINGS_PATH);
-  } catch (err) {
-    if (err instanceof GithubFetchError && err.status === 404) return null;
-    throw err;
-  }
 }
 
 /** The text a fire carries (P2-N145): the node, the step and the

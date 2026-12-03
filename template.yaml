@@ -672,6 +672,43 @@ Resources:
       RouteKey: "POST /view/{owner}/{repo}/node/{id}/action"
       Target: !Sub "integrations/${McpIntegration}"
 
+  # P6-N011, child A — the three lines the view itself writes: the
+  # live page's focus post, the owner's attention estimate, and the
+  # owner's mark that a merged pull request was reverted. Each is a
+  # journal-only write (no state.json change), routed the same way
+  # the two write routes above are.
+  ViewFocusRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "POST /view/{owner}/{repo}/focus"
+      Target: !Sub "integrations/${McpIntegration}"
+
+  ViewNodeAttentionRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "POST /view/{owner}/{repo}/node/{id}/attention"
+      Target: !Sub "integrations/${McpIntegration}"
+
+  ViewNodeRevertedRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "POST /view/{owner}/{repo}/node/{id}/reverted"
+      Target: !Sub "integrations/${McpIntegration}"
+
+  # P6-N011, child A, criterion 2 — the live page's script reads the
+  # measure settings here, lazily, on load: under the same `/api/`
+  # scheme as the node panel, changed-since and tree-skeleton routes
+  # above.
+  ViewMeasureRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "GET /view/{owner}/{repo}/api/measure"
+      Target: !Sub "integrations/${McpIntegration}"
+
   # node P2-N069, criterion 1 — routing this one is the implementer's
   # choice: src/view/routes.ts's own `app.get("/view/*", ...)` already
   # answers "No page here yet" for any other GET under /view, so this

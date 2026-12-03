@@ -25,6 +25,7 @@ import {
   type State,
   type Step,
   type Task,
+  type TaskFinding,
   type TaskStatus,
   type Taken,
 } from "./schema.js";
@@ -807,6 +808,9 @@ export interface CloseInput {
    * `closed` must give it (design 1). */
   next?: Node["nextStep"];
   session?: string;
+  /** A verify close's findings (P6-N011, child A, criterion 7): each a
+   * kind and one line. Refused on any step but `verify`. */
+  findings?: TaskFinding[];
 }
 
 export interface CloseResult {
@@ -834,6 +838,7 @@ export function closeTask(
   today: string,
   timestamp: string,
   nextDecisionId: (state: State) => string,
+  allowedFindingKinds?: readonly string[],
 ): CloseResult {
   const task = state.tasks.find((t) => t.id === input.taskId);
   if (!task) throw new NotFoundError(`no task ${input.taskId}`);
@@ -874,9 +879,30 @@ export function closeTask(
     );
   }
 
+  if (input.findings !== undefined && input.findings.length > 0) {
+    if (task.step !== "verify") {
+      throw new NotFoundError(
+        `refused: findings go on a verify close, not ${task.step}. Nothing was committed.`,
+      );
+    }
+    if (allowedFindingKinds !== undefined) {
+      const outside = input.findings.find(
+        (f) => !allowedFindingKinds.includes(f.kind),
+      );
+      if (outside) {
+        throw new NotFoundError(
+          `refused: ${outside.kind} is not a finding kind this project's settings fix (${allowedFindingKinds.join(", ")}). Nothing was committed.`,
+        );
+      }
+    }
+  }
+
   task.status = status;
   task.closed = timestamp;
   task.summary = summary;
+  if (task.step === "verify" && input.findings !== undefined) {
+    task.findings = input.findings;
+  }
   if (input.pr !== undefined) task.pr = input.pr;
   if (input.ref !== undefined) task.ref = input.ref;
   if (input.tokensIn !== undefined) task.tokens.in = input.tokensIn;

@@ -15,7 +15,11 @@ import {
   openParkedDecisions,
   removeNode,
 } from "./loop.js";
-import { NotFoundError, type WriteEvent } from "./store.js";
+import {
+  NotFoundError,
+  type WriteEvent,
+  type WriteEventKind,
+} from "./store.js";
 import type { Decision, Hold, Node, Stage, State } from "./schema.js";
 
 export interface NodeUpdateInput {
@@ -52,6 +56,9 @@ export interface NodeUpdateInput {
   /** The open task the write is part of, when there is one. */
   task?: string;
   session?: string;
+  /** Set only by the view's own node-action route, the action's own
+   * name (P6-N011, F1): never set by `node_update` itself. */
+  kind?: WriteEventKind;
 }
 
 export interface NodeUpdateResult {
@@ -240,6 +247,7 @@ export function updateNode(
       node: n.id,
       session: input.session ?? null,
       note: `node_update ${n.id}: ${changes.join("; ")}. ${input.reason}`,
+      ...(input.kind !== undefined ? { kind: input.kind } : {}),
     },
   };
 }
@@ -260,6 +268,9 @@ export interface DecisionCloseInput {
    * a decision without a task). Recorded as `ownerWords`, null
    * otherwise (P5-N008). */
   ownerInstruction?: string;
+  /** Set only by the view's own decision-close route (P6-N011, F1):
+   * never set by the `decision_close` tool itself. */
+  kind?: "decision-close";
 }
 
 export interface DecisionCloseResult {
@@ -341,6 +352,7 @@ export function closeDecision(
       node: d.node,
       session: input.session ?? null,
       note: `decision_close ${d.id}: ${input.chosen}${moved.length > 0 ? ` (${moved.join("; ")})` : ""}`,
+      ...(input.kind !== undefined ? { kind: input.kind } : {}),
     },
   };
 }
@@ -450,10 +462,10 @@ export function nodeActionInput(
   const reason = note || NODE_ACTION_LABELS[action];
   switch (action) {
     case "approve-start":
-      return { nodeId, reason, start: "auto", session };
+      return { nodeId, reason, start: "auto", session, kind: action };
     case "lift-hold":
-      return { nodeId, reason, hold: null, session };
+      return { nodeId, reason, hold: null, session, kind: action };
     case "accept-review":
-      return { nodeId, reason, stage: "done", session };
+      return { nodeId, reason, stage: "done", session, kind: action };
   }
 }

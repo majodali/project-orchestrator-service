@@ -419,6 +419,9 @@ describe("node_update", () => {
         "node_update P1-N006: stage specified -> executing",
       ),
     });
+    // P6-N011, F1: `kind` is set only by the view's own writes, never
+    // by the `node_update` tool.
+    expect(JSON.parse(journal[1]!)).not.toHaveProperty("kind");
   });
 
   it("dates a node moved to done, lifts a hold, and changes start, outcome and dependencies", async () => {

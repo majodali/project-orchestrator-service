@@ -422,6 +422,38 @@ export function lastStateWriteTimestamps(text: string): Map<string, string> {
   return out;
 }
 
+/** One `state-written` line, as `src/model/store.ts`'s `write` builds
+ * it: `kind` is the owner's own action in the view (P6-N011, F1), null
+ * when the line carries none — every write that is not one of the
+ * view's own decision-close or node-action calls. */
+export interface StateWrittenLine {
+  readonly ts: string;
+  readonly node: string | null;
+  readonly session: string | null;
+  readonly kind: string | null;
+}
+
+/** Every `state-written` line of the journal's text, read as data
+ * (P6-N011, "Actions by kind"): the run's own figure filters these to
+ * its own window and to the view's session, by `kind`. */
+export function parseStateWrittenLines(text: string): StateWrittenLine[] {
+  const out: StateWrittenLine[] = [];
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.trim();
+    if (line === "") continue;
+    const obj = parseLine(line);
+    if (obj === null) continue;
+    if (obj.event !== "state-written" || !isString(obj.ts)) continue;
+    out.push({
+      ts: obj.ts,
+      node: isString(obj.node) ? obj.node : null,
+      session: isString(obj.session) ? obj.session : null,
+      kind: isString(obj.kind) ? obj.kind : null,
+    });
+  }
+  return out;
+}
+
 /** Every `state-written` line whose `note` begins `task_open `
  * (`src/model/loop.ts`'s `openTask`, whose event already carries
  * `task`, `node` and `session` at the top level — F1), skipping every
