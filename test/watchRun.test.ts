@@ -3,7 +3,11 @@ import { describe, expect, it } from "vitest";
 import { journalPathFor, StateStore } from "../src/model/store.js";
 import type { WriteDiff } from "../src/watch/decide.js";
 import { parseWatchJournal } from "../src/watch/ledger.js";
-import { runPullRequestWatchCheck, runWatchCheck } from "../src/watch/run.js";
+import {
+  runPullRequestWatchCheck,
+  runQuietWatchCheck,
+  runWatchCheck,
+} from "../src/watch/run.js";
 import type { MailboxComments } from "../src/wake/mailboxComment.js";
 import { sampleState, stateJson } from "./support/states.js";
 import { FakeRepository, SHA_A } from "./support/view.js";
@@ -352,6 +356,75 @@ describe("runPullRequestWatchCheck", () => {
       "P1-N999",
       "pull request merged",
     );
+    expect(mailboxComments.calls).toEqual([]);
+  });
+});
+
+describe("runQuietWatchCheck", () => {
+  const quietWatchSet = JSON.stringify({
+    ...JSON.parse(WATCH_SET_LINE),
+    condition: { type: "quiet", minutes: 60 },
+  });
+  const oldStateWrite = JSON.stringify({
+    ts: "2026-12-01T22:00:00Z",
+    event: "state-written",
+    task: null,
+    node: "P1-N001",
+    session: null,
+    note: "node_update P1-N001: something",
+  });
+  const recentStateWrite = JSON.stringify({
+    ts: "2026-12-01T23:30:00Z",
+    event: "state-written",
+    task: null,
+    node: "P1-N001",
+    session: null,
+    note: "node_update P1-N001: something else",
+  });
+
+  it("fires a quiet watch once its node has gone unwritten long enough (specification criterion 4, D335)", async () => {
+    const repo = repoWith([quietWatchSet, oldStateWrite].join("\n"));
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+    });
+    const mailboxComments = new FakeMailboxComments();
+    await runQuietWatchCheck(store, runtimeOver(repo, mailboxComments));
+    expect(mailboxComments.calls).toEqual([
+      { ref: "majodali/project-orchestrator#149", body: "WA-001" },
+    ]);
+    const parsed = parseWatchJournal(
+      await store.readJournalAt(await store.headSha()),
+    );
+    expect(parsed.watchFired[0]).toMatchObject({
+      cause: "quiet for 60 minutes",
+    });
+  });
+
+  it("does not fire while the node was written inside the stated minutes", async () => {
+    const repo = repoWith([quietWatchSet, recentStateWrite].join("\n"));
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+    });
+    const mailboxComments = new FakeMailboxComments();
+    await runQuietWatchCheck(store, runtimeOver(repo, mailboxComments));
+    expect(mailboxComments.calls).toEqual([]);
+  });
+
+  it("is a no-op while the watch tier is off", async () => {
+    const repo = repoWith([quietWatchSet, oldStateWrite].join("\n"), {
+      enabled: false,
+    });
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+    });
+    const mailboxComments = new FakeMailboxComments();
+    await runQuietWatchCheck(store, runtimeOver(repo, mailboxComments));
     expect(mailboxComments.calls).toEqual([]);
   });
 });

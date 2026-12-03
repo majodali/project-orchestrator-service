@@ -101,6 +101,7 @@ import { defaultFireRuntime } from "./fire/default.js";
 import {
   matchFiredFor,
   parseJournal,
+  parseTaskOpens,
   sessionBody,
   type FiredSessionLine,
 } from "./fire/ledger.js";
@@ -118,6 +119,10 @@ import {
   runWatchCheck,
   type WatchRuntime,
 } from "./watch/run.js";
+import { defaultTriagerRuntime } from "./triager/default.js";
+import { mayCloseAuthorizedAnswer } from "./triager/decide.js";
+import { parseTriagerSettings } from "./triager/settings.js";
+import { runTriagerCheck, type TriagerRuntime } from "./triager/run.js";
 
 /** What every enlisted session is told when it connects: the loop's
  * protocol, since nothing else reaches a session that was simply
@@ -170,6 +175,9 @@ export interface StateToolsOptions {
   /** Test-only: the watch check's runtime (P5-N043). Production
    * builds one from `project`, the same way `fire` does. */
   watch?: WatchRuntime;
+  /** Test-only: the triager check's runtime (P5-N044). Production
+   * builds one from `project`, the same way `fire` and `watch` do. */
+  triager?: TriagerRuntime;
 }
 
 type ToolResult = {
@@ -254,10 +262,18 @@ const authorityFields = {
 interface Authority {
   task?: string | undefined;
   ownerInstruction?: string | undefined;
+  /** `decision_close` only (P5-N044, specification criterion 13):
+   * true when the caller's own `chosen` is the one answer
+   * `triager.mayClose` and a fresh server-side check both authorize
+   * for this decision, with neither `task` nor `ownerInstruction`
+   * given — the tool handler refuses the two together before this is
+   * ever set, so `authorize` need not repeat that check. */
+  mayCloseVerified?: boolean;
 }
 
-/** The task a write is under, or the owner's instruction it rests on;
- * a write with neither is refused. */
+/** The task a write is under, the owner's instruction it rests on, or
+ * (`decision_close` only) a fresh `triager.mayClose` verification; a
+ * write with none of the three is refused. */
 function authorize(
   state: State,
   input: Authority,
@@ -277,6 +293,12 @@ function authorize(
     return {
       task: null,
       note: ` [no task; the owner's instruction: ${JSON.stringify(words)}]`,
+    };
+  }
+  if (input.mayCloseVerified) {
+    return {
+      task: null,
+      note: " [no task; the triager's mayClose (D334), verified fresh]",
     };
   }
   throw new NotFoundError(
@@ -429,6 +451,10 @@ export function registerStateTools(
     options.watch ??
     (options.project ? defaultWatchRuntime(options.project, now) : undefined);
 
+  const triagerRuntime = (): TriagerRuntime | undefined =>
+    options.triager ??
+    (options.project ? defaultTriagerRuntime(options.project, now) : undefined);
+
   /** Runs the watch check for one committing write (P5-N043, criteria
    * 4 and 5): diffs the state just before and just after it — never
    * on a timer or a poll — and fires whatever that touched. Never
@@ -514,11 +540,63 @@ export function registerStateTools(
     }
   };
 
-  /** `writeResult`, with the fire check and the watch check run
-   * first. Every write tool but `task_cost` returns through this: a
-   * task's measured cost never moves a node's stage, so no step is
-   * ever newly offered by it and nothing it touches can make a watch
-   * come true either. */
+  /** Runs the triager check after a write a tool call just committed
+   * (P5-N044, specification criterion 12): the same "after a write,
+   * never a timer or a poll" rule the fire check follows. Never lets
+   * a triager-check failure turn a successful write into a tool
+   * error. */
+  const checkTriager = async (session?: string): Promise<void> => {
+    let runtime: TriagerRuntime | undefined;
+    try {
+      runtime = triagerRuntime();
+    } catch (err) {
+      console.error("triager check failed:", describeError(err));
+      return;
+    }
+    if (!runtime) return;
+    try {
+      await runTriagerCheck(store(), runtime, { session: session ?? null });
+    } catch (err) {
+      console.error("triager check failed:", describeError(err));
+    }
+  };
+
+  /** The triager's settings at one commit, for `decision_close`'s own
+   * `mayClose` verification (P5-N044, criterion 13) — read through the
+   * same runtime `checkTriager` uses, so a test that injects
+   * `options.triager` exercises both with one fake. Any failure to
+   * read (no runtime available, or the file itself unreadable past a
+   * missing-file 404) answers null: `mayClose` is then unavailable,
+   * never guessed at. */
+  const readTriagerSettingsAt = async (
+    sha: string,
+  ): Promise<ReturnType<typeof parseTriagerSettings> | null> => {
+    let runtime: TriagerRuntime | undefined;
+    try {
+      runtime = triagerRuntime();
+    } catch {
+      return null;
+    }
+    if (!runtime) return null;
+    try {
+      const text = await runtime.settingsReader.readFileAtSha(
+        sha,
+        "orchestration/orchestrator.json",
+      );
+      return parseTriagerSettings(text);
+    } catch (err) {
+      if (err instanceof GithubFetchError && err.status === 404) {
+        return parseTriagerSettings(null);
+      }
+      return null;
+    }
+  };
+
+  /** `writeResult`, with the fire check, the watch check and the
+   * triager check run first. Every write tool but `task_cost` returns
+   * through this: a task's measured cost never moves a node's stage,
+   * so no step is ever newly offered by it and nothing it touches can
+   * make a watch or the triager's own events come true either. */
   const afterWrite = async (
     result: WriteResult,
     extra: Record<string, unknown>,
@@ -526,6 +604,7 @@ export function registerStateTools(
   ): Promise<ToolResult> => {
     await checkFire(session);
     await checkWatches(result);
+    await checkTriager(session);
     return writeResult(result, extra);
   };
 
@@ -1988,7 +2067,11 @@ export function registerStateTools(
         "Records the owner's answer to an open decision and commits. " +
         WARNINGS_NOTE +
         " On a project decision (its own node null), every warning is " +
-        "counted: there is no node to answer in full.",
+        "counted: there is no node to answer in full. A decision the " +
+        "triager may close on its own (`triager.mayClose`, D334) may be " +
+        "closed with neither `task` nor `ownerInstruction`, verified fresh " +
+        "against the journal each time; an `ownerInstruction` alongside " +
+        "such a close is refused (CLAUDE.md, Delegated tasks).",
       inputSchema: {
         decisionId: decisionIdField,
         chosen: z.string().min(1),
@@ -2003,9 +2086,57 @@ export function registerStateTools(
     },
     async (input) =>
       run(async () => {
+        // The one authority `decision_close` alone offers besides a
+        // task or the owner's words (P5-N044, specification criterion
+        // 13): a decision whose own kind is on `triager.mayClose`,
+        // verified fresh here rather than trusted from whenever the
+        // decision itself was opened — the one kind D334 keeps can
+        // turn eligible later than the report that raised it.
+        const read = await store().read();
+        if (read.state === null) {
+          return toolError(
+            `orchestration/state.json at ${read.sha} does not validate`,
+          );
+        }
+        const decision = read.state.decisions.find(
+          (d) => d.id === input.decisionId,
+        );
+        let mayCloseVerified = false;
+        if (decision && decision.chosen === null) {
+          const triagerSettings = await readTriagerSettingsAt(read.sha);
+          if (
+            triagerSettings &&
+            triagerSettings.enabled &&
+            triagerSettings.mayClose.length > 0
+          ) {
+            const journalText = await store().readJournalAt(read.sha);
+            const { fired, firedSession } = parseJournal(journalText);
+            const taskOpens = parseTaskOpens(journalText);
+            const authorizedAnswer = mayCloseAuthorizedAnswer(
+              decision.question,
+              triagerSettings.mayClose,
+              { fired, firedSession, taskOpens },
+            );
+            mayCloseVerified = authorizedAnswer === input.chosen;
+          }
+        }
+        if (mayCloseVerified && input.ownerInstruction !== undefined) {
+          return toolError(
+            "refused: this decision is eligible to close under triager.mayClose; " +
+              "an ownerInstruction may not accompany that close (CLAUDE.md, " +
+              "Delegated tasks). Nothing was committed.",
+          );
+        }
+
         let node: string | null = null;
         const result = await guardedWrite(
-          input,
+          {
+            ...input,
+            mayCloseVerified:
+              mayCloseVerified &&
+              input.task === undefined &&
+              input.ownerInstruction === undefined,
+          },
           `${input.decisionId}: ${input.chosen}`,
           (state) => {
             const applied = closeDecision(

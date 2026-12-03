@@ -17,6 +17,7 @@
 import type { StateStore } from "../model/store.js";
 import type { CommitReader } from "../planRegister/registerFetcher.js";
 import { GithubFetchError } from "../planRegister/registerFetcher.js";
+import { lastStateWriteTimestamps } from "../fire/ledger.js";
 import type { MailboxComments } from "../wake/mailboxComment.js";
 import {
   MailboxCommentError,
@@ -31,6 +32,7 @@ import {
 } from "./ledger.js";
 import {
   pullRequestWatchesToFire,
+  quietWatchesToFire,
   watchesToFire,
   type WatchFireMatch,
   type WriteDiff,
@@ -247,5 +249,33 @@ export async function runPullRequestWatchCheck(
 
   const live = liveWatches(parsed, now);
   const matches = pullRequestWatchesToFire(live, nodeId, cause);
+  await fireAll(store, runtime, settings, parsed, matches, now);
+}
+
+/**
+ * Evaluates every live `quiet` watch against how long its own node
+ * has gone unwritten (specification, "The five conditions"; P5-N044):
+ * the one condition never matched in the write path, read instead
+ * over the whole journal's `state-written` lines every time this
+ * runs. Meant for the triager's hourly Schedule-triggered run, its
+ * only evaluator (D335) — exposed as its own tool (`watch_check_quiet`,
+ * `src/watch/tools.ts`) rather than folded into `runWatchCheck`, which
+ * runs after a write this never is.
+ */
+export async function runQuietWatchCheck(
+  store: StateStore,
+  runtime: WatchRuntime,
+): Promise<void> {
+  const context = await readWatchState(store, runtime);
+  if (context === null) return;
+  const { settings, parsed, now } = context;
+
+  const read = await store.read();
+  if (read.state === null) return;
+  const journalText = await store.readJournalAt(read.sha);
+  const lastWriteByNode = lastStateWriteTimestamps(journalText);
+
+  const live = liveWatches(parsed, now);
+  const matches = quietWatchesToFire(live, lastWriteByNode, now);
   await fireAll(store, runtime, settings, parsed, matches, now);
 }

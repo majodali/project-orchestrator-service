@@ -394,6 +394,34 @@ export function parseJournal(text: string): ParsedJournal {
   };
 }
 
+/** The latest `state-written` line's timestamp for each node named at
+ * its top level (`src/model/store.ts`'s `write`, `event.node`): the
+ * quiet condition's own notion of "written" (P5-N044, `src/watch/
+ * decide.ts`'s `quietWatchesToFire`) — a node_update, a task open or
+ * close, a decision open or close on it, but never a watch-tier line
+ * (mailbox-registered, watch-set, watch-fired, …), which carries no
+ * `state-written` event and so is invisible here, matching "nothing
+ * is written on the node" (specification, "The five conditions"). */
+export function lastStateWriteTimestamps(text: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.trim();
+    if (line === "") continue;
+    const obj = parseLine(line);
+    if (obj === null) continue;
+    if (
+      obj.event !== "state-written" ||
+      !isString(obj.ts) ||
+      !isString(obj.node)
+    ) {
+      continue;
+    }
+    const current = out.get(obj.node);
+    if (current === undefined || obj.ts > current) out.set(obj.node, obj.ts);
+  }
+  return out;
+}
+
 /** Every `state-written` line whose `note` begins `task_open `
  * (`src/model/loop.ts`'s `openTask`, whose event already carries
  * `task`, `node` and `session` at the top level — F1), skipping every

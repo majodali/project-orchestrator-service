@@ -35,7 +35,7 @@ import {
 } from "./schema.js";
 import { parseWatchSettings } from "./settings.js";
 import { defaultWatchRuntime } from "./default.js";
-import type { WatchRuntime } from "./run.js";
+import { runQuietWatchCheck, type WatchRuntime } from "./run.js";
 
 const MAILBOX_REF = /^([\w.-]+)\/([\w.-]+)#\d+$/;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
@@ -404,6 +404,27 @@ export function registerWatchTools(
             reason: watch.reason,
           },
         });
+      }),
+  );
+
+  server.registerTool(
+    "watch_check_quiet",
+    {
+      title: "Evaluate the quiet condition",
+      description:
+        "Evaluates every live `quiet` watch against how long its node has " +
+        "gone unwritten, firing the wake comment for any that have come " +
+        "true. `quiet` is the one condition never matched by a write; this " +
+        "is its only evaluator (specification criterion 4, D335), meant for " +
+        "the triager's hourly Schedule-triggered run. A no-op while the " +
+        "watch tier is off. Takes no input and answers nothing useful to " +
+        "read; the caller learns what fired, if anything, from `watch_list`.",
+      inputSchema: {},
+    },
+    async () =>
+      run(async () => {
+        await runQuietWatchCheck(store(), runtime());
+        return ok({ checked: true });
       }),
   );
 }
