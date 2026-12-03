@@ -782,8 +782,8 @@ export function checkState(value: unknown): {
 
   // 13-15. Named fences (P6-N005, child A1). Invariant 12 — every
   // node's `fence` names a key of `fences` — is added by child A2
-  // together with the node field itself; no node carries one yet, so
-  // there is nothing for it to check here.
+  // together with the node field itself (D442); no node carries one
+  // yet, so there is nothing for it to check here.
   for (const [fenceId, fence] of Object.entries(state.fences ?? {})) {
     if (fence.derivesFrom === null) continue;
     if (!(fence.derivesFrom in (state.fences ?? {}))) {

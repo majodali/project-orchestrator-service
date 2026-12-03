@@ -179,8 +179,12 @@ describe("the matcher (criterion 3)", () => {
     ["src/**", "srcx/schema.ts", false],
     ["docs/", "docs/plans/x.md", true],
     ["docs/", "other/x.md", false],
+    ["docs/plan.md", "docs/plan.md", true],
+    ["docs/plan.md", "docs/other.md", false],
     ["!src/**/*.test.ts", "src/model/schema.test.ts", true],
+    ["!src/**/*.test.ts", "src/model/schema.ts", false],
     [".github/**", ".github/workflows/ci.yml", true],
+    [".github/**", "other/.github/workflows/ci.yml", false],
   ];
   for (const [pattern, path, expected] of table) {
     it(`${pattern} against ${path} is ${expected}`, () => {
