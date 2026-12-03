@@ -18,6 +18,7 @@ import {
   type NodeClass,
 } from "../model/check.js";
 import type { Decision, Node, State, Task } from "../model/schema.js";
+import type { Project } from "../projects.js";
 import { committedLine, decisionForm, nodeActionsSection } from "./actions.js";
 import type { PageCommit } from "./html.js";
 import {
@@ -25,6 +26,7 @@ import {
   escapeHtml,
   pageHeader,
   pageShell,
+  projectSelect,
   richText,
   sourceLine,
   viewLink,
@@ -329,12 +331,14 @@ export function renderNodePage(
   state: State,
   node: Node,
   commit: PageCommit,
+  projects: readonly Project[],
   committed?: string,
   failedWatches: readonly FailedWatch[] = [],
   liveWatches: readonly LiveWatch[] = [],
 ): string {
   const body = [
     pageHeader(commit, nodePagePath(commit.owner, commit.repo, node.id)),
+    projectSelect(projects, commit),
     failedWatchesSection(failedWatches, commit),
     sourceLine(commit, commit.sha),
     `<main data-node-main="${escapeHtml(node.id)}">`,

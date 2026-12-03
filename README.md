@@ -228,6 +228,7 @@ repository, the state file (the rebuild plan there,
 | `GET /view/<owner>/<repo>/node/<node ID>`                | the view cookie             | a node page: class and stage, outcome, position in the tree, what it waits on and what waits on it, documents at the SHA, decisions and tasks; `404` for an ID the state file lacks                                                                                                                                                              |
 | `GET /view/<owner>/<repo>/task/<task ID>`                | the view cookie             | a task page: the task's fields and notes from the state file; `404` for an ID it lacks                                                                                                                                                                                                                                                           |
 | `GET /view/app.js`                                       | the view cookie             | the view's one first-party script, served with a script content type                                                                                                                                                                                                                                                                             |
+| `GET /view/go?to=<owner>/<repo>`                         | the view cookie             | the project select's own target (node P5-N048): `302` to that project's tree; `400` for a malformed `to`, `404` for one outside the deployment's project list, reading and writing nothing                                                                                                                                                       |
 | `GET /view/<owner>/<repo>/version`                       | the view cookie             | that project's default branch's SHA, for the script to poll; answered from a short memory so several open tabs cost one read of GitHub                                                                                                                                                                                                           |
 | `POST /view/<owner>/<repo>/decision/<decision ID>/close` | the view cookie             | the owner's answer to an open decision, from the form under it: one commit through that project's store alone, then `303` back to the page naming the commit; `400`, `404`, `409`, `422` or `502` with nothing committed when the answer is empty, the decision unknown or closed, the branch moved twice, the invariants refuse, or GitHub does |
 | `POST /view/<owner>/<repo>/node/<node ID>/action`        | the view cookie             | one lifecycle action on a node, `approve-start`, `lift-hold` or `accept-review`, each a `node_update`: one commit through that project's store alone, then `303` back to the node page naming the commit; the same refusals as above                                                                                                             |
@@ -238,6 +239,14 @@ bookmark keeps working (node P2-N057, criterion 3); the bare
 `GET /view/version` they once polled keeps answering the first
 project's SHA, for a page cached from before this deployment moved to
 several projects.
+
+Every project-scoped page (the tree, a node, a task, and the error and
+not-found pages) carries a project select at its top, the same place
+whether the deployment serves one project or several: a plain `GET`
+form to `/view/go`, so choosing another project and pressing "Go"
+opens its tree with no script; where the script runs, choosing one
+submits the form at once (node P5-N048). The index itself (`GET /view`)
+already lists every project and carries no select of its own.
 
 The `/view` routes are the web view: server-rendered HTML, for a
 desktop browser (the rebuild plan, decision 9). Since node P2-N037
