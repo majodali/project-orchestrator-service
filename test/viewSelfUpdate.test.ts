@@ -1,11 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../src/httpApp.js";
-import { POLL_MS, VIEW_APP_SCRIPT } from "../src/view/appScript.js";
+import {
+  POLL_MS,
+  SAFETY_POLL_MS,
+  VIEW_APP_SCRIPT,
+} from "../src/view/appScript.js";
 import { VERSION_CACHE_MS } from "../src/view/routes.js";
+import { resetDefaultVersionMarkerForTests } from "../src/marker/default.js";
 import { sampleState, stateJson } from "./support/states.js";
 import {
   FakeRepository,
+  FakeVersionMarker,
   NOW,
   OWNER,
   REPO,
@@ -25,6 +31,7 @@ const ORIGINAL_ENV = { ...process.env };
 beforeEach(() => viewEnv());
 afterEach(() => {
   process.env = { ...ORIGINAL_ENV };
+  resetDefaultVersionMarkerForTests();
 });
 
 function sampleRepo(): FakeRepository {
@@ -113,6 +120,20 @@ describe("the two intervals that bound a commit's time to show (P5-N002, criteri
   });
 });
 
+describe("the safety poll's own bound (node P2-N025, C3, criterion 8)", () => {
+  it("is stated at sixty seconds, independent of the marker poll", () => {
+    expect(SAFETY_POLL_MS).toBe(60_000);
+  });
+
+  it("is, with the script's own round trip, the stated bound for a hand-made commit to reach an open page", () => {
+    // The bound criterion 8 asks be stated: at most one SAFETY_POLL_MS
+    // tick away, plus one ordinary round trip to `/view/<owner>/<repo>
+    // /version` (itself bounded by this stack's 29-second Lambda
+    // timeout, template.yaml, far under SAFETY_POLL_MS).
+    expect(SAFETY_POLL_MS).toBeGreaterThan(POLL_MS);
+  });
+});
+
 describe("the view's content-security policy (D085)", () => {
   it("allows script and connections only from the view's own origin, on every /view response", async () => {
     const app = createApp({ view: { reader: sampleRepo(), now: () => NOW } });
@@ -126,6 +147,73 @@ describe("the view's content-security policy (D085)", () => {
       expect(csp).not.toContain("'unsafe-inline'");
       expect(csp).not.toContain("'unsafe-eval'");
     }
+  });
+
+  it("widens connect-src by the marker bucket's own origin once STATE_BUCKET_NAME is configured (node P2-N025, C3)", async () => {
+    process.env.STATE_BUCKET_NAME = "plan-state-bucket";
+    process.env.AWS_REGION = "eu-west-1";
+    const app = createApp({ view: { reader: sampleRepo(), now: () => NOW } });
+    const res = await app.request("/view", {
+      headers: { Cookie: validCookie() },
+    });
+    const csp = res.headers.get("Content-Security-Policy") ?? "";
+    expect(csp).toContain("connect-src 'self'");
+    expect(csp).toContain(
+      "https://plan-state-bucket.s3.eu-west-1.amazonaws.com",
+    );
+  });
+});
+
+describe("the version marker's presigned URL on a live page (node P2-N025, C3)", () => {
+  it("carries data-marker-url when a marker is configured, and omits it otherwise", async () => {
+    const withMarker = createApp({
+      view: {
+        reader: sampleRepo(),
+        now: () => NOW,
+        marker: new FakeVersionMarker(),
+      },
+    });
+    const withMarkerRes = await withMarker.request(`/view/${OWNER}/${REPO}`, {
+      headers: { Cookie: validCookie() },
+    });
+    expect(await withMarkerRes.text()).toContain("data-marker-url=");
+
+    const withoutMarker = createApp({
+      view: { reader: sampleRepo(), now: () => NOW },
+    });
+    const withoutMarkerRes = await withoutMarker.request(
+      `/view/${OWNER}/${REPO}`,
+      { headers: { Cookie: validCookie() } },
+    );
+    expect(await withoutMarkerRes.text()).not.toContain("data-marker-url=");
+  });
+
+  it("asks the marker for a project's own URL, and omits the attribute, with nothing committed, when minting it fails", async () => {
+    const marker = new FakeVersionMarker();
+    marker.failNextPresign = "AWS is unreachable";
+    const app = createApp({
+      view: { reader: sampleRepo(), now: () => NOW, marker },
+    });
+    const res = await app.request(`/view/${OWNER}/${REPO}`, {
+      headers: { Cookie: validCookie() },
+    });
+    expect(res.status).toBe(200);
+    expect(await res.text()).not.toContain("data-marker-url=");
+    expect(marker.presignCalls).toEqual([{ owner: OWNER, repo: REPO }]);
+  });
+
+  it("carries no marker URL on a page pinned to a named ref: it does not poll", async () => {
+    const app = createApp({
+      view: {
+        reader: sampleRepo(),
+        now: () => NOW,
+        marker: new FakeVersionMarker(),
+      },
+    });
+    const res = await app.request(`/view/${OWNER}/${REPO}?ref=${SHA_A}`, {
+      headers: { Cookie: validCookie() },
+    });
+    expect(await res.text()).not.toContain("data-marker-url=");
   });
 });
 

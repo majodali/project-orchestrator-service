@@ -81,6 +81,7 @@ import {
   getDefaultPullRequestDetails,
   getDefaultPullRequests,
 } from "./planRegister/defaultFetcher.js";
+import { getDefaultVersionMarker } from "./marker/default.js";
 import { GitConflictError, GitWriteError } from "./planRegister/gitWriter.js";
 import {
   NotMergeableError,
@@ -426,6 +427,7 @@ export function registerStateTools(
         reader: getDefaultCommitReader(owner, repo),
         writer: getDefaultGitWriter(owner, repo),
         now,
+        marker: getDefaultVersionMarker(),
       });
     })();
 

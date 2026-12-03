@@ -129,6 +129,11 @@ import {
 } from "../planRegister/defaultFetcher.js";
 import { findProject, loadProjectList, parseProjectId } from "../projects.js";
 import type { Project } from "../projects.js";
+import {
+  defaultMarkerOrigin,
+  getDefaultVersionMarker,
+} from "../marker/default.js";
+import type { VersionMarker } from "../marker/default.js";
 import { GitConflictError, GitWriteError } from "../planRegister/gitWriter.js";
 import type { CommitReader } from "../planRegister/registerFetcher.js";
 import {
@@ -185,13 +190,13 @@ import {
 import {
   PROJECT_GO_PATH,
   VIEW_APP_SCRIPT_PATH,
-  VIEW_SECURITY_HEADERS,
   escapeHtml,
   pageHeader,
   pageShell,
   projectSelect,
   sourceLine,
   viewLink,
+  viewSecurityHeaders,
 } from "./html.js";
 import { renderNodeMain, renderNodePage } from "./nodePage.js";
 import {
@@ -230,6 +235,11 @@ export interface ProjectOverride {
   pullRequestDetails?: PullRequestDetails;
   checks?: CommitChecks;
   fire?: FireRuntime;
+  /** Test-only: the version marker (node P2-N025, C3). Production
+   * builds one over the configured bucket, or serves no marker URL
+   * and writes none when `STATE_BUCKET_NAME` is unset
+   * (src/marker/default.ts). */
+  marker?: VersionMarker;
 }
 
 export interface ViewOptions {
@@ -260,6 +270,10 @@ export interface ViewOptions {
   /** Test-only: per-project overrides, for a test over more than one
    * project (P2-N057). */
   projects?: ProjectOverride[];
+  /** Test-only: the version marker (node P2-N025, C3). Serves every
+   * project a `projects` entry does not name, the same way `store`
+   * above does. Production builds one over the configured bucket. */
+  marker?: VersionMarker;
 }
 
 const SIGN_IN_PATH = "/view/sign-in";
@@ -515,6 +529,18 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     options.reader ??
     getDefaultCommitReader(owner, repo);
 
+  /** The version marker (node P2-N025, C3): `undefined` for an
+   * unconfigured deployment, same as `getDefaultVersionMarker` itself
+   * (src/marker/default.ts) — every caller here already treats
+   * `undefined` as "serve/write no marker". */
+  const projectMarkerFn = (
+    owner: string,
+    repo: string,
+  ): VersionMarker | undefined =>
+    overrideFor(owner, repo)?.marker ??
+    options.marker ??
+    getDefaultVersionMarker();
+
   const projectStoreFn = (owner: string, repo: string): StateStore =>
     overrideFor(owner, repo)?.store ??
     options.store ??
@@ -522,7 +548,31 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       reader: projectReader(owner, repo),
       writer: getDefaultGitWriter(owner, repo),
       now,
+      marker: projectMarkerFn(owner, repo),
     });
+
+  /** The marker's presigned URL for a live page (node P2-N025, C3),
+   * or `undefined` with nothing read or written: no marker configured
+   * for this project, or minting the URL failed — either way the
+   * page still renders, and its script polls
+   * `/view/<owner>/<repo>/version` instead (src/view/appScript.ts),
+   * exactly as every page did before this node. */
+  async function markerUrlFor(
+    owner: string,
+    repo: string,
+  ): Promise<string | undefined> {
+    const marker = projectMarkerFn(owner, repo);
+    if (!marker) return undefined;
+    try {
+      return await marker.presignedUrl(owner, repo);
+    } catch (err) {
+      console.error(
+        "version marker presign failed:",
+        err instanceof Error ? err.message : String(err),
+      );
+      return undefined;
+    }
+  }
 
   const projectPullRequestsFn = (owner: string, repo: string): PullRequests =>
     overrideFor(owner, repo)?.pullRequests ??
@@ -736,11 +786,18 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   }
 
   // Headers first, so every `/view` response carries them, refusals
-  // and errors included (V11).
+  // and errors included (V11). `connect-src` widens by one origin
+  // (node P2-N025, C3) only when a marker bucket is configured: the
+  // live script's own fetch of the presigned marker URL names that
+  // bucket's host, not this response's own origin.
   const securityHeaders: MiddlewareHandler = async (c, next) => {
     if (!isViewPath(c.req.path)) return next();
     await next();
-    for (const [name, value] of Object.entries(VIEW_SECURITY_HEADERS)) {
+    const markerOrigin = defaultMarkerOrigin();
+    const headers = viewSecurityHeaders(
+      markerOrigin === undefined ? [] : [markerOrigin],
+    );
+    for (const [name, value] of Object.entries(headers)) {
       c.res.headers.set(name, value);
     }
   };
@@ -987,6 +1044,13 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       const commit = pageCommit(source, requestedRef, page);
       const checks = await checksOf(source, page.sha);
       if (checks !== undefined) commit.checks = checks;
+      // The marker URL (node P2-N025, C3) only on a live page: a page
+      // pinned to a named ref never polls (data-live="false"), so it
+      // needs no URL to poll with.
+      if (requestedRef === undefined) {
+        const markerUrl = await markerUrlFor(owner, repo);
+        if (markerUrl !== undefined) commit.markerUrl = markerUrl;
+      }
       return { ok: true, source, page, commit };
     } catch (err) {
       return {
