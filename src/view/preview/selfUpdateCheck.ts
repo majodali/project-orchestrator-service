@@ -293,6 +293,7 @@ function check(name: string, ok: boolean, detail = ""): void {
 
 async function main(): Promise<void> {
   process.env.VIEW_TOKEN = VIEW_TOKEN;
+  process.env.MCP_PROJECT = "majodali/project-orchestrator";
   delete process.env.MCP_AUTH_TOKEN;
 
   const repo = new InMemoryRepo();
@@ -331,7 +332,7 @@ async function main(): Promise<void> {
         },
       ]);
       const page = await context.newPage();
-      await page.goto(`${base}/view`);
+      await page.goto(`${base}/view/majodali/project-orchestrator`);
       const initialSha = await page.textContent("[data-sha]");
       check(
         "tree page loads at the first commit",
@@ -399,7 +400,7 @@ async function main(): Promise<void> {
         { name: VIEW_COOKIE_NAME, value: cookieValue, url: base },
       ]);
       const page = await context.newPage();
-      await page.goto(`${base}/view`);
+      await page.goto(`${base}/view/majodali/project-orchestrator`);
       const shaBefore = await page.textContent("[data-sha]");
 
       await page.fill('input[name="note"]', "typed but not sent");
@@ -449,7 +450,7 @@ async function main(): Promise<void> {
         { name: VIEW_COOKIE_NAME, value: cookieValue, url: base },
       ]);
       const page = await context.newPage();
-      const res = await page.goto(`${base}/view`);
+      const res = await page.goto(`${base}/view/majodali/project-orchestrator`);
       const status = res?.status();
       check(
         "the page renders with scripts disabled",
@@ -459,7 +460,9 @@ async function main(): Promise<void> {
 
       const before = repo.heads.get("main");
       await page.click('form[data-decision-form="D900"] button[type="submit"]');
-      await page.waitForURL(`${base}/view/decision/D900/close`);
+      await page.waitForURL(
+        `${base}/view/majodali/project-orchestrator/decision/D900/close`,
+      );
       check(
         "a form still posts and commits with scripts disabled",
         repo.heads.get("main") !== before,

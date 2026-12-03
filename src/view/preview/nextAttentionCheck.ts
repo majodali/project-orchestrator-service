@@ -282,6 +282,7 @@ async function detailsOpen(page: Page, nodeId: string): Promise<boolean> {
 
 async function main(): Promise<void> {
   process.env.VIEW_TOKEN = VIEW_TOKEN;
+  process.env.MCP_PROJECT = "majodali/project-orchestrator";
   delete process.env.MCP_AUTH_TOKEN;
 
   const repo = new InMemoryRepo();
@@ -315,7 +316,7 @@ async function main(): Promise<void> {
       const page = await context.newPage();
       // Everything but the roots folded, so the control's own
       // unfolding, not the server's default, is what is checked.
-      await page.goto(`${base}/view?open=roots`);
+      await page.goto(`${base}/view/majodali/project-orchestrator?open=roots`);
       check(
         "the control is present and enabled: something needs the owner",
         !(await page.isDisabled("[data-next-attention]")),
@@ -396,7 +397,7 @@ async function main(): Promise<void> {
         { name: VIEW_COOKIE_NAME, value: cookieValue, url: base2 },
       ]);
       const page = await context.newPage();
-      await page.goto(`${base2}/view`);
+      await page.goto(`${base2}/view/majodali/project-orchestrator`);
       check(
         "the control is disabled when nothing needs the owner",
         await page.isDisabled("[data-next-attention]"),

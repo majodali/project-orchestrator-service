@@ -50,6 +50,12 @@ import { signViewCookie, VIEW_COOKIE_NAME } from "../viewAuth.js";
 
 const VIEW_TOKEN = "preview-changed-since-check-token";
 
+/** The scoped `localStorage` key `appScript.ts`'s `scopedKey` builds
+ * for this check's one project (P2-N057, D224): the key name, a
+ * colon, and the project's own view path. */
+const LAST_SEEN_SHA_KEY =
+  "view-last-seen-sha:/view/majodali/project-orchestrator";
+
 /** The same shape as `test/support/view.ts`'s `FakeRepository`, kept
  * apart from `test/` (`nextAttentionCheck.ts`'s `InMemoryRepo`,
  * copied for the same reason it is not shared with `test/` or that
@@ -234,7 +240,10 @@ function check(name: string, ok: boolean, detail = ""): void {
 }
 
 async function rememberedSha(page: Page): Promise<string | null> {
-  return page.evaluate(() => window.localStorage.getItem("view-last-seen-sha"));
+  return page.evaluate(
+    (key) => window.localStorage.getItem(key),
+    LAST_SEEN_SHA_KEY,
+  );
 }
 
 async function pageSha(page: Page): Promise<string | null> {
@@ -246,6 +255,7 @@ async function pageSha(page: Page): Promise<string | null> {
 
 async function main(): Promise<void> {
   process.env.VIEW_TOKEN = VIEW_TOKEN;
+  process.env.MCP_PROJECT = "majodali/project-orchestrator";
   delete process.env.MCP_AUTH_TOKEN;
 
   const repo = new InMemoryRepo();
@@ -277,10 +287,10 @@ async function main(): Promise<void> {
 
     // 1. First visit: nothing remembered, nothing marked, the SHA is
     // now remembered.
-    await page.goto(`${base}/view`);
+    await page.goto(`${base}/view/majodali/project-orchestrator`);
     await page.waitForFunction(
-      () => !!window.localStorage.getItem("view-last-seen-sha"),
-      undefined,
+      (key) => !!window.localStorage.getItem(key),
+      LAST_SEEN_SHA_KEY,
       { timeout: 5000 },
     );
     check(
@@ -349,8 +359,8 @@ async function main(): Promise<void> {
     // has already seen this SHA.
     await page.reload();
     await page.waitForFunction(
-      () => !!window.localStorage.getItem("view-last-seen-sha"),
-      undefined,
+      (key) => !!window.localStorage.getItem(key),
+      LAST_SEEN_SHA_KEY,
       { timeout: 5000 },
     );
     check(

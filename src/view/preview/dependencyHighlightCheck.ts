@@ -308,6 +308,7 @@ let page: Page;
 
 async function main(): Promise<void> {
   process.env.VIEW_TOKEN = VIEW_TOKEN;
+  process.env.MCP_PROJECT = "majodali/project-orchestrator";
   delete process.env.MCP_AUTH_TOKEN;
 
   const repo = new InMemoryRepo();
@@ -339,7 +340,7 @@ async function main(): Promise<void> {
     page = await context.newPage();
     // `?open=all`: the subtree's rows are otherwise folded shut under
     // the default "owner" mode, since nothing in it needs the owner.
-    await page.goto(`${base}/view?open=all`);
+    await page.goto(`${base}/view/majodali/project-orchestrator?open=all`);
 
     // The hidden check node carries no row to select or mark.
     const noCheckRow = await page.evaluate(
