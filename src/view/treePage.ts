@@ -13,11 +13,12 @@
  *   behind a `<details>` (`data-provenance`) — the repository, the
  *   full commit, the requested ref, the fetch time and the source
  *   line's authority sentence appear only once it is opened;
- * - band 2 (`data-band="progress"`): the highlights panel (P5-N052),
- *   which merged ahead of this child onto the place the specification
- *   names for it; its own per-line progress, velocity figures and
- *   14-day chart wait for a later child (P5-N064, C4) — this child
- *   leaves that part empty rather than build it (D439);
+ * - band 2 (`data-band="progress"`): the left and middle are the
+ *   progress and velocity strip (P5-N066, C4) — the done-against-total
+ *   count and the per-line figures, and the velocity text and 14-day
+ *   chart; the right is the highlights panel (P5-N052), which merged
+ *   ahead of both children onto the place the specification names for
+ *   it;
  * - band 3 (`data-band="work"`): the tree left, the panel right, each
  *   its own scroll container, filling what bands 1 and 2 leave.
  *
@@ -61,7 +62,7 @@
  * analogy). The other three the old line carried — open decisions,
  * waiting on a dependency, done of total — have no home on this page
  * until a later child gives them one (band 2's "done against total",
- * C4): dropped for now, not carried over, per D439.
+ * C4, built by P5-N066): dropped for now, not carried over, per D439.
  */
 
 import {
@@ -80,6 +81,7 @@ import type { Project } from "../projects.js";
 import { committedLine, decisionForm } from "./actions.js";
 import { renderHighlightsPanel } from "./highlightsPanel.js";
 import type { PageCommit } from "./html.js";
+import { renderProgressStrip } from "./progressStrip.js";
 import {
   escapeHtml,
   pageHeader,
@@ -405,13 +407,12 @@ function bandOne(
   ].join("\n");
 }
 
-/** Band 2: the progress strip's own figures (per-line done/total, the
- * velocity figures, the 14-day chart) wait for a later child
- * (P5-N064, C4; D439: this child leaves that part empty rather than
- * build it). The highlights panel (P5-N052) merged ahead of this
- * child, onto the band 2 the specification names for it ("Right: the
- * highlights panel, its latest account in two lines"): it takes that
- * place now rather than being dropped, nothing shown before the
+/** Band 2: left and middle are the progress and velocity strip
+ * (P5-N066, C4, ./progressStrip.ts) — the done-against-total count,
+ * the per-line figures, the velocity text and the 14-day chart. The
+ * highlights panel (P5-N052) merged ahead of this child, onto the
+ * band 2 the specification names for it ("Right: the highlights
+ * panel, its latest account in two lines"); nothing shown before the
  * first `highlights_set` (`renderHighlightsPanel`'s own rule). */
 function bandTwo(
   state: State,
@@ -420,7 +421,10 @@ function bandTwo(
 ): string {
   return [
     '<div class="band2" data-band="progress">',
+    renderProgressStrip(state, classes, nowMs),
+    '<div class="progress-right">',
     renderHighlightsPanel(state, classes, nowMs),
+    "</div>",
     "</div>",
   ].join("");
 }
