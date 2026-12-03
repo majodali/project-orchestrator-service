@@ -90,7 +90,7 @@ async function call(
   name: string,
   args: Record<string, unknown> = {},
 ) {
-  const res = await app.request("/mcp", {
+  const res = await app.request("/mcp/majodali/project-orchestrator", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -1086,7 +1086,7 @@ describe("the way a task was taken (P5-N010)", () => {
     app: ReturnType<typeof createApp>,
     args: Record<string, unknown>,
   ) {
-    const res = await app.request("/mcp", {
+    const res = await app.request("/mcp/majodali/project-orchestrator", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
