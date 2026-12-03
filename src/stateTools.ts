@@ -112,14 +112,22 @@ import {
   runMergeWatchCheck,
   type FireRuntime,
 } from "./fire/run.js";
+import { runDoneEndCheck } from "./fire/budgetRun.js";
 import { defaultWatchRuntime } from "./watch/default.js";
 import { registeredMailboxes, parseWatchJournal } from "./watch/ledger.js";
+import { parseWatchSettings } from "./watch/settings.js";
 import { diffForWatches } from "./watch/decide.js";
 import {
   runPullRequestWatchCheck,
   runWatchCheck,
   type WatchRuntime,
 } from "./watch/run.js";
+import {
+  activeRun,
+  parseRunJournal,
+  type RunEndedLine,
+} from "./model/runLedger.js";
+import { budgetStatus } from "./model/run.js";
 import { defaultTriagerRuntime } from "./triager/default.js";
 import { mayCloseAuthorizedAnswer } from "./triager/decide.js";
 import { parseTriagerSettings } from "./triager/settings.js";
@@ -481,6 +489,51 @@ export function registerStateTools(
     }
   };
 
+  /** Ends a budgeted node's own run when the write just finished it
+   * (P6-N010, criterion 8's "done" end): the same before/after diff
+   * `checkWatches` reads. Never lets a failure here turn a successful
+   * write into a tool error. */
+  const checkRunDone = async (
+    result: WriteResult,
+    session?: string,
+  ): Promise<void> => {
+    let runtime: FireRuntime | undefined;
+    try {
+      runtime = fireRuntime();
+    } catch (err) {
+      console.error("run check failed:", describeError(err));
+      return;
+    }
+    if (!runtime) return;
+    try {
+      const before = await store().readStateAt(result.parentSha);
+      const after = await store().readStateAt(result.sha);
+      if (before.state === null || after.state === null) return;
+      if (!after.state.nodes.some((n) => n.budget !== undefined)) return;
+      const settingsText = await (async () => {
+        try {
+          return await runtime!.settingsReader.readFileAtSha(
+            result.sha,
+            "orchestration/orchestrator.json",
+          );
+        } catch (err) {
+          if (err instanceof GithubFetchError && err.status === 404) {
+            return null;
+          }
+          throw err;
+        }
+      })();
+      await runDoneEndCheck(store(), result.sha, before.state, after.state, {
+        watchSettings: parseWatchSettings(settingsText),
+        getMailboxComments: runtime.getMailboxComments,
+        now: now(),
+        session: session ?? null,
+      });
+    } catch (err) {
+      console.error("run check failed:", describeError(err));
+    }
+  };
+
   /** Fires the `pull-request` watches of a node whose pull request
    * just merged (P5-N033, "the node reaches... its pull requests
    * merge"): called right after `appendMergeWatchLines`, never a
@@ -605,6 +658,7 @@ export function registerStateTools(
   ): Promise<ToolResult> => {
     await checkFire(session);
     await checkWatches(result);
+    await checkRunDone(result, session);
     await checkTriager(session);
     return writeResult(result, extra);
   };

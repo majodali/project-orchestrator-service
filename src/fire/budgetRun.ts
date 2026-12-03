@@ -153,7 +153,8 @@ async function endRun(
   store: StateStore,
   node: Node,
   run: RunStartedLine,
-  status: { reached: boolean; figures: { pullRequests: number; untilPassed: boolean } },
+  reason: "budget" | "done",
+  figures: { pullRequests: number; untilPassed: boolean },
   mailbox: string | null,
   watchSettings: WatchSettings,
   getMailboxComments: ((owner: string, repo: string) => MailboxComments) | undefined,
@@ -169,13 +170,18 @@ async function endRun(
       node: node.id,
       number: run.number,
       startedAt: run.ts,
-      reason: "budget",
-      figures: status.figures,
+      reason,
+      figures,
       mailbox,
     }),
   );
 
-  await openRunDecision(store, node, runQuestion(node, status.figures), session);
+  // Only a reached budget is the anomaly the one decision reports
+  // (P6-N010, "The one decision"): a run ending because its node is
+  // simply done needs no question for the owner.
+  if (reason === "budget") {
+    await openRunDecision(store, node, runQuestion(node, figures), session);
+  }
 
   const writeUnanswered = async (
     unansweredReason: RunWakeUnansweredLine["reason"],
@@ -294,7 +300,8 @@ export async function runBudgetFireCheck(
       store,
       node,
       run,
-      status,
+      "budget",
+      status.figures,
       mailbox,
       options.watchSettings,
       options.getMailboxComments,
@@ -338,4 +345,63 @@ export async function ensureRunStarted(
     JSON.stringify({ event: "run-started", ...line }),
   );
   runStarted.push(line);
+}
+
+export interface RunDoneCheckOptions {
+  readonly watchSettings: WatchSettings;
+  readonly getMailboxComments?: (owner: string, repo: string) => MailboxComments;
+  readonly now: Date;
+  readonly session: string | null;
+}
+
+/**
+ * Ends a budgeted node's own run when the node itself just reached
+ * `done` (P6-N010, criterion 8's second end): called with the state
+ * just before and just after a committing write, the same shape
+ * `src/stateTools.ts`'s own watch-check diff uses. A no-op for a node
+ * under no budget, one whose run already ended, or one that was not
+ * newly done by this write.
+ */
+export async function runDoneEndCheck(
+  store: StateStore,
+  sha: string,
+  before: State,
+  after: State,
+  options: RunDoneCheckOptions,
+): Promise<void> {
+  const beforeById = new Map(before.nodes.map((n) => [n.id, n]));
+  const newlyDone = after.nodes.filter(
+    (n) =>
+      n.budget !== undefined &&
+      n.stage === "done" &&
+      beforeById.get(n.id)?.stage !== "done",
+  );
+  if (newlyDone.length === 0) return;
+
+  const journalText = await store.readJournalMonths(sha, RUN_JOURNAL_MONTHS);
+  const parsed = parseRunJournal(journalText);
+  const { mailboxRegistered } = parseWatchJournal(journalText);
+  const mailbox = latestMailbox(mailboxRegistered);
+  let postedToday =
+    wakesPostedToday(parseWatchJournal(journalText), options.now) +
+    runWakesPostedToday(parsed.runEnded, parsed.runWakeUnanswered, options.now);
+
+  for (const node of newlyDone) {
+    const run = activeRun(parsed.runStarted, parsed.runEnded, node.id);
+    if (run === undefined) continue;
+    const status = budgetStatus(after, node, run.ts, options.now);
+    postedToday = await endRun(
+      store,
+      node,
+      run,
+      "done",
+      status.figures,
+      mailbox,
+      options.watchSettings,
+      options.getMailboxComments,
+      postedToday,
+      options.now,
+      options.session,
+    );
+  }
 }
