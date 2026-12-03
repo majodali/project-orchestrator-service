@@ -6,7 +6,7 @@ import { parseTriagerJournal } from "../src/triager/ledger.js";
 import { runTriagerCheck, type TriagerRuntime } from "../src/triager/run.js";
 import { journalPathFor, StateStore } from "../src/model/store.js";
 import type { State } from "../src/model/schema.js";
-import { FakeRepository, NOW, SHA_A } from "./support/view.js";
+import { FakeRepository, NOW, SHA_A, SHA_B } from "./support/view.js";
 import { decision, node, stateJson } from "./support/states.js";
 
 const PROJECT = "majodali/project-orchestrator";
@@ -192,6 +192,88 @@ describe("runTriagerCheck", () => {
       session: null,
     });
     expect(fireCalls).toBe(1);
+  });
+
+  describe("highlights-stale (P5-N052, criterion 4)", () => {
+    const HIGHLIGHTS_ONLY = {
+      triager: { ...ENABLED_SETTINGS.triager, events: ["highlights-stale"] },
+    };
+
+    function repoWithHighlights(opts: {
+      changedSince: boolean;
+    }): FakeRepository {
+      const oldState = baseState();
+      oldState.decisions = [];
+      const current: State = {
+        ...oldState,
+        nodes: opts.changedSince
+          ? [
+              node({
+                id: "P1-N001",
+                title: "A node with an open decision",
+                stage: "executing",
+              }),
+            ]
+          : oldState.nodes,
+        highlights: {
+          text: "An account of progress.",
+          at: "2026-10-29T00:00:00Z", // 36h before NOW
+          session: "session_x",
+          sha: SHA_B,
+        },
+      };
+      const repo = new FakeRepository();
+      repo.heads.set("main", SHA_A);
+      repo.setFile(SHA_A, "orchestration/state.json", stateJson(current));
+      repo.setFile(SHA_A, journalPathFor(NOW), "");
+      repo.setFile(SHA_B, "orchestration/state.json", stateJson(oldState));
+      repo.setFile(
+        SHA_A,
+        "orchestration/orchestrator.json",
+        JSON.stringify(HIGHLIGHTS_ONLY),
+      );
+      return repo;
+    }
+
+    it("fires once the plan has changed since the highlights were written", async () => {
+      const repo = repoWithHighlights({ changedSince: true });
+      const store = new StateStore({
+        reader: repo,
+        writer: repo,
+        now: () => NOW,
+      });
+      let fireCalls = 0;
+      await runTriagerCheck(
+        store,
+        fakeRuntime(repo, async () => {
+          fireCalls += 1;
+          return OK_RESPONSE;
+        }),
+        { session: "session_x" },
+      );
+      expect(fireCalls).toBe(1);
+      const { fired } = parseTriagerJournal(journalAt(repo));
+      expect(fired[0]).toMatchObject({ events: ["highlights-stale"] });
+    });
+
+    it("does not fire while the plan is unchanged since the highlights were written", async () => {
+      const repo = repoWithHighlights({ changedSince: false });
+      const store = new StateStore({
+        reader: repo,
+        writer: repo,
+        now: () => NOW,
+      });
+      let fireCalls = 0;
+      await runTriagerCheck(
+        store,
+        fakeRuntime(repo, async () => {
+          fireCalls += 1;
+          return OK_RESPONSE;
+        }),
+        { session: "session_x" },
+      );
+      expect(fireCalls).toBe(0);
+    });
   });
 
   it("writes triager-no-session on a call failure that is not a 429", async () => {

@@ -371,6 +371,25 @@ export type RootFence = z.infer<typeof rootFenceSchema>;
 export type DerivedFence = z.infer<typeof derivedFenceSchema>;
 export type Fence = z.infer<typeof fenceSchema>;
 
+/** A text `highlights_set` accepts, at most this many characters
+ * (P5-N052, criterion 1). */
+export const HIGHLIGHTS_MAX_CHARS = 1200;
+
+/** The project's most recent "how is the project progressing" account
+ * (P5-N052): written by a session, stored and shown by the view, never
+ * parsed. `sha` is the commit the plan's own content (nodes, tasks,
+ * decisions) stood at when this was written — `highlights_set` changes
+ * nothing else, so that commit's content is this account's baseline —
+ * read back by the triager to tell whether the plan has changed since
+ * (`changedNodesSince`). */
+export const highlightsSchema = z.object({
+  text: z.string().min(1).max(HIGHLIGHTS_MAX_CHARS),
+  at: timestamp,
+  session: z.string().min(1),
+  sha: z.string().min(1),
+});
+export type Highlights = z.infer<typeof highlightsSchema>;
+
 export const stateSchema = z.object({
   schema: z.literal(SCHEMA_VERSION),
   /** The managed repository, `owner/name`. */
@@ -389,6 +408,9 @@ export const stateSchema = z.object({
    * the next one is above both this and every identifier in use.
    * Absent until something is removed. */
   highWater: z.record(z.string(), z.number().int().nonnegative()).optional(),
+  /** The project's highlights panel (P5-N052). Absent until the first
+   * `highlights_set`. */
+  highlights: highlightsSchema.optional(),
 });
 export type State = z.infer<typeof stateSchema>;
 

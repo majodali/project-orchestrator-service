@@ -23,6 +23,7 @@ import {
   COST_SOURCES,
   FENCE_NAME,
   FENCE_ROLES,
+  HIGHLIGHTS_MAX_CHARS,
   STAGES,
   STEPS,
   TASK_STATUSES,
@@ -53,6 +54,7 @@ import {
   repositoryForStep,
   repositoryOf,
   scopeOf,
+  setHighlights,
   staleTasks,
   STEP_ROLES,
   type Candidate,
@@ -1919,6 +1921,37 @@ export function registerStateTools(
           (state) => recordCost(state, input).event,
         );
         return writeResult(result, { taskId: input.taskId });
+      }),
+  );
+
+  server.registerTool(
+    "highlights_set",
+    {
+      title: "Set the highlights",
+      description:
+        "Replaces the project's highlights: the most recent short account of how " +
+        `the project is progressing, shown at the top of the view (at most ${HIGHLIGHTS_MAX_CHARS} ` +
+        "characters). Stored with the time and the session that wrote it; a later " +
+        "call replaces the previous one, and the journal keeps each. Needs no open " +
+        "task and no ownerInstruction, and changes nothing else.",
+      inputSchema: {
+        text: z.string().min(1).max(HIGHLIGHTS_MAX_CHARS),
+        session: z
+          .string()
+          .min(1)
+          .describe(
+            "Who is writing: the session's own name, recorded in the journal and shown in the panel.",
+          ),
+      },
+    },
+    async (input) =>
+      run(async () => {
+        const result = await store().write(
+          "highlights set",
+          (state, { baseSha }) =>
+            setHighlights(state, input, timestamp(now), baseSha).event,
+        );
+        return writeResult(result, {});
       }),
   );
 
