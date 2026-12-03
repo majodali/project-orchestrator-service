@@ -76,6 +76,41 @@ export function openCheckNodes(
   );
 }
 
+/** The nearest ancestor or descendant of `nodeId` that already carries
+ * a `budget` (docs/process/runs.md): no node may nest under another's
+ * run (P6-N010, criterion 6). Checked at write time, by `node_add` and
+ * `node_update`, never by the schema: the invariants stay the file's
+ * own, and the importer's files keep validating unchanged. */
+export function budgetedNeighbor(
+  state: State,
+  nodeId: string,
+): Node | undefined {
+  const byId = nodesById(state);
+  const node = byId.get(nodeId);
+  if (!node) return undefined;
+  for (const a of ancestorsOf(node, byId)) {
+    if (a.budget !== undefined) return a;
+  }
+  const children = childrenOf(state);
+  const stack = [...(children.get(nodeId) ?? [])];
+  while (stack.length > 0) {
+    const n = stack.pop()!;
+    if (n.budget !== undefined) return n;
+    stack.push(...(children.get(n.id) ?? []));
+  }
+  return undefined;
+}
+
+/** A node's own open parked decisions (docs/process/runs.md): a
+ * parked decision stops no step (F1), but a `verify` close still
+ * defers the node's completion while one stands on it (P6-N010,
+ * criteria 3 to 5). */
+export function openParkedDecisions(state: State, nodeId: string): Decision[] {
+  return state.decisions.filter(
+    (d) => d.node === nodeId && d.chosen === null && d.parked === true,
+  );
+}
+
 /**
  * The check node of a node whose verification failed: a reviewer
  * closed it `blocked`, which holds it `blocked`. A check node held
@@ -133,7 +168,7 @@ export function offerOn(
   if (task !== undefined)
     return { offered: false, why: { reason: "open-task", task } };
   const decisions = state.decisions
-    .filter((d) => d.node === node.id && d.chosen === null)
+    .filter((d) => d.node === node.id && d.chosen === null && d.parked !== true)
     .map((d) => d.id);
   if (decisions.length > 0)
     return { offered: false, why: { reason: "open-decision", decisions } };
@@ -746,6 +781,10 @@ export interface Ask {
   question: string;
   options?: string[];
   default: string;
+  /** Parks the decision this ask opens (docs/process/runs.md): kept
+   * in the plan, stopping no step. Refused on anything but a `closed`
+   * close, naming the status (P6-N010, criterion 2). */
+  parked?: boolean;
 }
 
 export interface CloseInput {
@@ -829,6 +868,12 @@ export function closeTask(
     stop = `scope changed during ${task.id}; the owner confirms the result and lifts the hold`;
   }
 
+  if (status !== "closed" && (input.asks ?? []).some((a) => a.parked)) {
+    throw new NotFoundError(
+      `refused: a parked ask needs a closed close, not ${status}. Nothing was committed.`,
+    );
+  }
+
   task.status = status;
   task.closed = timestamp;
   task.summary = summary;
@@ -850,6 +895,11 @@ export function closeTask(
   const decisions: string[] = [];
   const openAsks = (on: Node): void => {
     for (const ask of input.asks ?? []) {
+      if (ask.parked && on.stage === "done") {
+        throw new NotFoundError(
+          `refused: ${on.id} is done; a parked decision is never opened on a done node. Nothing was committed.`,
+        );
+      }
       const id = nextDecisionId(state);
       const decision: Decision = {
         id,
@@ -862,6 +912,7 @@ export function closeTask(
         rationale: `Asked by ${task.id} at close.`,
         standing: false,
         source: null,
+        ...(ask.parked ? { parked: true } : {}),
       };
       state.decisions.push(decision);
       decisions.push(id);
@@ -882,11 +933,13 @@ export function closeTask(
     ) {
       node.nextStep = input.next;
     }
-    moved.push(...closeOut(state, node, task, today));
     // A verification's questions go on the node it verified: its own
-    // check node is done now, and hidden.
+    // check node is done now, and hidden. Opened before `closeOut`, so
+    // a parked ask here is on the state a parked-decision check in
+    // `closeOut` itself reads (P6-N010, criterion 3).
     const on = verifies ?? node;
     openAsks(on);
+    moved.push(...closeOut(state, node, task, today));
     if (decisions.length > 0) {
       stop = `${decisions.join(", ")} opened on ${on.id}; the owner answers in the view${on.stage === "done" ? "" : " before the next step"}`;
     }
@@ -989,6 +1042,18 @@ function closeOut(
       const byId = nodesById(state);
       const parent = node.parent === null ? undefined : byId.get(node.parent);
       if (!parent) return [];
+      // A parked decision on the verified node defers the done move
+      // and the merge together (P6-N010, F2, criterion 3): the check
+      // node is held `gated`, naming each, and the parent stays
+      // `verifying` until the last one closes (criterion 4).
+      const parked = openParkedDecisions(state, parent.id);
+      if (parked.length > 0) {
+        node.hold = {
+          kind: "gated",
+          reason: `parked decision(s) ${parked.map((d) => d.id).join(", ")} open on ${parent.id}`,
+        };
+        return [`${node.id} held gated, parked decision(s) ${parked.map((d) => d.id).join(", ")}`];
+      }
       return completeNode(state, parent, today);
     }
   }
@@ -1010,6 +1075,10 @@ export interface AddInput {
   stage?: "identified" | "planned" | "specified";
   start?: Node["start"];
   note?: string;
+  /** The run's stop condition (docs/process/runs.md): refused with a
+   * budgeted ancestor, naming it (P6-N010, criterion 6) — a brand new
+   * node has no descendants yet to carry one of its own. */
+  budget?: Node["budget"];
   session?: string;
 }
 
@@ -1062,7 +1131,19 @@ export function addNode(
     docs: input.docs ?? { plan: null, spec: null },
     done: null,
     note: input.note ?? null,
+    ...(input.budget !== undefined ? { budget: input.budget } : {}),
   };
+  if (node.budget !== undefined) {
+    // A fresh node has no descendants of its own yet; only its
+    // ancestors can already carry a budget (P6-N010, criterion 6).
+    for (const a of ancestorsOf(node, nodesById(state))) {
+      if (a.budget !== undefined) {
+        throw new NotFoundError(
+          `refused: ${a.id} already carries a budget; no node nests under another's run. Nothing was committed.`,
+        );
+      }
+    }
+  }
   state.nodes.push(node);
   return {
     node,
@@ -1175,6 +1256,10 @@ export function mergesAtClose(
   if (task.step === "verify") {
     const check = state.nodes.find((n) => n.id === task.node);
     if (!check || check.kind !== "check" || check.parent === null) return [];
+    // A parked decision on the verified node defers the merge along
+    // with the done move (P6-N010, F2, criterion 3): both wait for it
+    // to close.
+    if (openParkedDecisions(state, check.parent).length > 0) return [];
     return pullRequestsOf(state, check.parent);
   }
   return pr === null ? [] : [pr];

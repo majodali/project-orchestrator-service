@@ -7,7 +7,14 @@
  * event's fields; a mutation that names nothing throws `NotFoundError`.
  */
 
-import { applyDocsOnMerge, enterVerifying, removeNode } from "./loop.js";
+import {
+  applyDocsOnMerge,
+  budgetedNeighbor,
+  completeNode,
+  enterVerifying,
+  openParkedDecisions,
+  removeNode,
+} from "./loop.js";
 import { NotFoundError, type WriteEvent } from "./store.js";
 import type { Decision, Hold, Node, Stage, State } from "./schema.js";
 
@@ -30,6 +37,10 @@ export interface NodeUpdateInput {
   note?: string | null;
   /** The full list of nodes this one waits for. */
   after?: string[];
+  /** The run's stop condition, or `null` to clear it (docs/process/
+   * runs.md): refused with a budgeted ancestor or descendant, naming
+   * it; not part of the node's scope (P6-N010, criterion 6). */
+  budget?: Node["budget"] | null;
   /** The node's documents, changed now: each a path or null. The file
    * must already be at the path on the default branch. */
   docs?: { plan?: string | null; spec?: string | null };
@@ -59,6 +70,27 @@ export function updateNode(
   const n = state.nodes.find((x) => x.id === input.nodeId);
   if (!n) throw new NotFoundError(`no node ${input.nodeId}`);
   const changes: string[] = [];
+  if (input.stage === "done") {
+    const parked = openParkedDecisions(state, n.id);
+    if (parked.length > 0) {
+      throw new NotFoundError(
+        `refused: ${parked.map((d) => d.id).join(", ")} ${parked.length > 1 ? "are" : "is"} parked and open on ${n.id}; it cannot become done while they stand. Nothing was committed.`,
+      );
+    }
+  }
+  if (
+    input.hold === null &&
+    n.kind === "check" &&
+    n.hold?.kind === "gated" &&
+    n.parent !== null
+  ) {
+    const parked = openParkedDecisions(state, n.parent);
+    if (parked.length > 0) {
+      throw new NotFoundError(
+        `refused: ${n.id} is held gated by ${parked.map((d) => d.id).join(", ")}, parked and open on ${n.parent}; the hold lifts itself once the last one closes. Nothing was committed.`,
+      );
+    }
+  }
   if (input.stage !== undefined && input.stage !== n.stage) {
     changes.push(`stage ${n.stage} -> ${input.stage}`);
     const openChecks = state.nodes.filter(
@@ -154,6 +186,23 @@ export function updateNode(
     changes.push(`after ${input.after.join(", ") || "nothing"}`);
     n.after = input.after;
   }
+  if (input.budget !== undefined) {
+    if (input.budget !== null) {
+      const neighbor = budgetedNeighbor(state, n.id);
+      if (neighbor) {
+        throw new NotFoundError(
+          `refused: ${neighbor.id} already carries a budget; no node nests under another's run. Nothing was committed.`,
+        );
+      }
+      changes.push(
+        `budget ${input.budget.pullRequests ?? "no"} pull request(s), until ${input.budget.until ?? "no date"}`,
+      );
+      n.budget = input.budget;
+    } else if (n.budget !== undefined) {
+      changes.push("budget cleared");
+      n.budget = undefined;
+    }
+  }
   for (const kind of ["plan", "spec"] as const) {
     const path = input.docs?.[kind];
     if (path !== undefined && path !== n.docs[kind]) {
@@ -216,6 +265,9 @@ export interface DecisionCloseInput {
 export interface DecisionCloseResult {
   event: WriteEvent;
   decision: Decision;
+  /** What moved by the deferred finish (P6-N010, criterion 4), when
+   * closing this decision was the node's last open parked one. */
+  moved: string[];
 }
 
 /** Applies a `decision_close`: the answer, today's date, the
@@ -257,13 +309,36 @@ export function closeDecision(
   d.answeredBy = input.answeredBy;
   d.ownerWords = input.ownerInstruction ?? null;
   if (old) old.replacedBy = d.id;
+  // Closing the last parked decision on a verifying node finishes the
+  // deferred close `mergesAtClose`/`closeOut` held open at `verify`
+  // (P6-N010, criterion 4): the merge itself runs as the caller's
+  // `write` step, against the same condition this checks.
+  const moved: string[] = [];
+  if (
+    d.parked === true &&
+    d.node !== null &&
+    openParkedDecisions(state, d.node).length === 0
+  ) {
+    const node = state.nodes.find((x) => x.id === d.node);
+    if (node && node.stage === "verifying") {
+      const check = state.nodes.find(
+        (c) =>
+          c.parent === node.id && c.kind === "check" && c.hold?.kind === "gated",
+      );
+      if (check) {
+        check.hold = null;
+        moved.push(...completeNode(state, node, today));
+      }
+    }
+  }
   return {
     decision: d,
+    moved,
     event: {
       task: null,
       node: d.node,
       session: input.session ?? null,
-      note: `decision_close ${d.id}: ${input.chosen}`,
+      note: `decision_close ${d.id}: ${input.chosen}${moved.length > 0 ? ` (${moved.join("; ")})` : ""}`,
     },
   };
 }
@@ -332,8 +407,14 @@ export const NODE_ACTION_LABELS: Readonly<Record<NodeAction, string>> = {
 };
 
 /** The actions open on a node as it stands: approve a start that
- * waits on the owner, lift a hold, accept a node under review. */
-export function nodeActions(node: Node): NodeAction[] {
+ * waits on the owner, lift a hold, accept a node under review. A
+ * parked decision open on `node` (or, for a check node, on its
+ * parent) withdraws `accept-review` and the `lift-hold` of the check
+ * node's own gated hold: both wait for the last one to close, which
+ * lifts the hold and finishes the node itself (P6-N010, criterion 5).
+ * `state` is optional only so a caller with no decisions to hand — none
+ * today — need not change; every real caller passes it. */
+export function nodeActions(node: Node, state?: State): NodeAction[] {
   const out: NodeAction[] = [];
   if (node.stage === "done" || node.stage === "parked") return out;
   if (node.start === "approve") out.push("approve-start");
@@ -342,8 +423,18 @@ export function nodeActions(node: Node): NodeAction[] {
   // that offer (2026-11-16, P4-N033). The owner who wants to overrule
   // it accepts the review on the node itself.
   const failedCheck = node.kind === "check" && node.hold?.kind === "blocked";
-  if (node.hold !== null && !failedCheck) out.push("lift-hold");
-  if (node.stage === "verifying") out.push("accept-review");
+  const parkedCheck =
+    state !== undefined &&
+    node.kind === "check" &&
+    node.hold?.kind === "gated" &&
+    node.parent !== null &&
+    openParkedDecisions(state, node.parent).length > 0;
+  if (node.hold !== null && !failedCheck && !parkedCheck) out.push("lift-hold");
+  if (node.stage === "verifying") {
+    const parked =
+      state !== undefined && openParkedDecisions(state, node.id).length > 0;
+    if (!parked) out.push("accept-review");
+  }
   return out;
 }
 

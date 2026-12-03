@@ -24,6 +24,7 @@ import {
   TASK_STATUSES,
   TAKEN_VALUES,
   holdSchema,
+  nodeSchema,
   type Decision,
   type Node,
   type State,
@@ -798,8 +799,9 @@ export function registerStateTools(
       title: "Update a node",
       description:
         "Changes one node's stage, hold, start, outcome, title, note, dependencies, " +
-        "repository or document paths and commits the state file. A node moved to " +
-        "`done` gains today's date. Refused, with nothing committed, when the result " +
+        "repository, budget or document paths and commits the state file. A node " +
+        "moved to `done` gains today's date, and is refused while a parked decision " +
+        "is open on it, naming it. Refused, with nothing committed, when the result " +
         "would violate an invariant. To move a linked document: name its new path in " +
         "`docsOnMerge` under your open execute task, then move the file in that " +
         "task's pull request. " +
@@ -842,6 +844,12 @@ export function registerStateTools(
           .array(nodeId)
           .optional()
           .describe("The full list of nodes this one waits for."),
+        budget: nodeSchema.shape.budget
+          .nullable()
+          .optional()
+          .describe(
+            "The run's stop condition, or null to clear it. Refused with a budgeted ancestor or descendant, naming it. Not part of the node's scope.",
+          ),
         docs: z
           .object({
             plan: z.string().min(1).nullable().optional(),
@@ -1577,6 +1585,12 @@ export function registerStateTools(
               question: z.string().min(1),
               options: z.array(z.string().min(1)).optional(),
               default: z.string().min(1),
+              parked: z
+                .boolean()
+                .optional()
+                .describe(
+                  "Parks the decision: kept in the plan, stopping no step. Refused on anything but a closed close, naming the status.",
+                ),
             }),
           )
           .optional()
@@ -1858,6 +1872,9 @@ export function registerStateTools(
         stage: z.enum(["identified", "planned", "specified"]).optional(),
         start: z.enum(["auto", "approve"]).optional(),
         note: z.string().optional(),
+        budget: nodeSchema.shape.budget.describe(
+          "The run's stop condition. Refused with a budgeted ancestor, naming it.",
+        ),
         ...authorityFields,
         session: sessionField,
       },
@@ -1987,6 +2004,12 @@ export function registerStateTools(
             "The identifier of one closed decision this one replaces. " +
               "Defaults this decision's node and question from it.",
           ),
+        parked: z
+          .boolean()
+          .optional()
+          .describe(
+            "Parks the decision: kept in the plan, stopping no step. Refused on a done node, naming the stage.",
+          ),
         ...authorityFields,
         session: sessionField,
       },
@@ -2016,11 +2039,21 @@ export function registerStateTools(
             }
             const resolvedNode =
               input.nodeId !== undefined ? input.nodeId : (old?.node ?? null);
-            if (
-              resolvedNode !== null &&
-              !state.nodes.some((x) => x.id === resolvedNode)
-            ) {
+            const resolvedNodeRecord =
+              resolvedNode === null
+                ? undefined
+                : state.nodes.find((x) => x.id === resolvedNode);
+            if (resolvedNode !== null && !resolvedNodeRecord) {
               throw new NotFoundError(`no node ${resolvedNode}`);
+            }
+            if (
+              input.parked &&
+              resolvedNodeRecord &&
+              resolvedNodeRecord.stage === "done"
+            ) {
+              throw new NotFoundError(
+                `refused: ${resolvedNodeRecord.id} is done; a parked decision is never opened on a done node. Nothing was committed.`,
+              );
             }
             const question =
               input.question !== undefined ? input.question : old?.question;
@@ -2045,6 +2078,7 @@ export function registerStateTools(
               source: input.source ?? null,
               replaces: input.replaces ?? null,
               replacedBy: null,
+              ...(input.parked ? { parked: true } : {}),
             };
             state.decisions.push(decision);
             return {
@@ -2129,28 +2163,101 @@ export function registerStateTools(
         }
 
         let node: string | null = null;
-        const result = await guardedWrite(
-          {
-            ...input,
-            mayCloseVerified:
-              mayCloseVerified &&
-              input.task === undefined &&
-              input.ownerInstruction === undefined,
-          },
-          `${input.decisionId}: ${input.chosen}`,
-          (state) => {
-            const applied = closeDecision(
-              state,
-              { ...input, answeredBy: input.session ?? null },
-              today(now),
+        let merged: string[] = [];
+        let mergeCommits: Array<{ ref: string; sha: string }> = [];
+        let leftOut: Array<{ ref: string; replacedBy: string }> = [];
+        // Closing the last parked decision on a verifying node finishes
+        // the deferred close (P6-N010, criterion 4): the merge runs as
+        // `write`'s step, against the condition `closeDecision` itself
+        // checks, so nothing irreversible happens for a close the
+        // invariants would refuse.
+        const finishes =
+          decision !== undefined &&
+          decision.parked === true &&
+          decision.node !== null &&
+          read.state.decisions.filter(
+            (d) =>
+              d.node === decision.node &&
+              d.chosen === null &&
+              d.parked === true &&
+              d.id !== decision.id,
+          ).length === 0 &&
+          read.state.nodes.find((n) => n.id === decision.node)?.stage ===
+            "verifying";
+        const step = finishes
+          ? async (state: State): Promise<void> => {
+              const nodeId = decision!.node!;
+              await requirePendingDocs(store(), pullRequests, state, nodeId);
+              const ensured = await ensureMerged(
+                pullRequests,
+                pullRequestsOf(state, nodeId),
+                undefined,
+                expectedHeads(state, nodeId),
+                supersededPullRequestsOf(state, nodeId),
+              );
+              merged = ensured.merged;
+              mergeCommits = ensured.mergeCommits;
+              leftOut = ensured.leftOut;
+            }
+          : undefined;
+        let result: WriteResult;
+        try {
+          result = await guardedWrite(
+            {
+              ...input,
+              mayCloseVerified:
+                mayCloseVerified &&
+                input.task === undefined &&
+                input.ownerInstruction === undefined,
+            },
+            `${input.decisionId}: ${input.chosen}`,
+            (state) => {
+              const applied = closeDecision(
+                state,
+                { ...input, answeredBy: input.session ?? null },
+                today(now),
+              );
+              node = applied.decision.node;
+              return applied.event;
+            },
+            step,
+          );
+        } catch (err) {
+          if (err instanceof WriteRefusedError && merged.length > 0) {
+            throw new WriteRefusedError(err.findings, merged);
+          }
+          if (err instanceof NotMergeableError) {
+            await appendMergeRefusalLine(
+              store(),
+              err,
+              {
+                node: decision?.node ?? null,
+                task: input.task ?? null,
+                session: input.session ?? null,
+              },
+              now(),
             );
-            node = applied.decision.node;
-            return applied.event;
-          },
-        );
+          }
+          throw err;
+        }
+        if (mergeCommits.length > 0) {
+          await appendMergeWatchLines(
+            store(),
+            mergeCommits,
+            node!,
+            input.task ?? null,
+            input.session ?? null,
+            now(),
+          );
+          await checkPullRequestWatches(node!, "pull request merged");
+        }
         return afterWrite(
           result,
-          { decisionId: input.decisionId, nodeId: node },
+          {
+            decisionId: input.decisionId,
+            nodeId: node,
+            ...(merged.length > 0 ? { merged, leftOut } : {}),
+          },
           input.session,
         );
       }),

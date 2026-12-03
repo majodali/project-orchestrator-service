@@ -150,6 +150,22 @@ export const nodeSchema = z.object({
   /** Short free text: dates, gate facts, what the register line carried
    * beyond title and links. Rendered in the plan, never parsed. */
   note: z.string().nullable(),
+  /** The run's stop condition (docs/process/runs.md): at least one of
+   * a pull-request count or a date, never neither. Set and cleared by
+   * `node_add` and `node_update`, which refuse a budgeted ancestor or
+   * descendant (no node may nest under another's run); not part of a
+   * node's scope (`scopeOf`), so raising it alone closes no open task.
+   * `.optional()` with no default, so it materialises on no existing
+   * record (P6-N010, F5). */
+  budget: z
+    .object({
+      pullRequests: z.number().int().positive().nullable(),
+      until: date.nullable(),
+    })
+    .refine((b) => b.pullRequests !== null || b.until !== null, {
+      message: "a budget needs pullRequests, until, or both, not neither",
+    })
+    .optional(),
 });
 export type Node = z.infer<typeof nodeSchema>;
 
@@ -251,6 +267,12 @@ export const decisionSchema = z.object({
    * `replaces` closes (P2-N129): it no longer governs, and this names
    * the one that does. Null, or absent before this field existed. */
   replacedBy: decisionId.nullable().optional(),
+  /** A parked decision (docs/process/runs.md) is kept in the plan but
+   * stops no step (P6-N010, F1): absent or false means gating, the
+   * ordinary kind. Written only when true, by `decision_open` or an
+   * ask of `task_close`; never set on an already-closed decision or
+   * changed at `decision_close`. `.optional()` with no default (F5). */
+  parked: z.boolean().optional(),
 });
 export type Decision = z.infer<typeof decisionSchema>;
 
