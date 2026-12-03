@@ -24,6 +24,7 @@ import {
   TASK_STATUSES,
   TAKEN_VALUES,
   holdSchema,
+  nodeSchema,
   type Decision,
   type Node,
   type State,
@@ -111,14 +112,22 @@ import {
   runMergeWatchCheck,
   type FireRuntime,
 } from "./fire/run.js";
+import { runDoneEndCheck, RUN_JOURNAL_MONTHS } from "./fire/budgetRun.js";
 import { defaultWatchRuntime } from "./watch/default.js";
-import { registeredMailboxes, parseWatchJournal } from "./watch/ledger.js";
+import {
+  registeredMailboxes,
+  registeredMailboxFor,
+  parseWatchJournal,
+} from "./watch/ledger.js";
+import { parseWatchSettings } from "./watch/settings.js";
 import { diffForWatches } from "./watch/decide.js";
 import {
   runPullRequestWatchCheck,
   runWatchCheck,
   type WatchRuntime,
 } from "./watch/run.js";
+import { parseRunJournal } from "./model/runLedger.js";
+import { budgetStatus, nodeAndDescendants } from "./model/run.js";
 import { defaultTriagerRuntime } from "./triager/default.js";
 import { mayCloseAuthorizedAnswer } from "./triager/decide.js";
 import { parseTriagerSettings } from "./triager/settings.js";
@@ -480,6 +489,51 @@ export function registerStateTools(
     }
   };
 
+  /** Ends a budgeted node's own run when the write just finished it
+   * (P6-N010, criterion 8's "done" end): the same before/after diff
+   * `checkWatches` reads. Never lets a failure here turn a successful
+   * write into a tool error. */
+  const checkRunDone = async (
+    result: WriteResult,
+    session?: string,
+  ): Promise<void> => {
+    let runtime: FireRuntime | undefined;
+    try {
+      runtime = fireRuntime();
+    } catch (err) {
+      console.error("run check failed:", describeError(err));
+      return;
+    }
+    if (!runtime) return;
+    try {
+      const before = await store().readStateAt(result.parentSha);
+      const after = await store().readStateAt(result.sha);
+      if (before.state === null || after.state === null) return;
+      if (!after.state.nodes.some((n) => n.budget !== undefined)) return;
+      const settingsText = await (async () => {
+        try {
+          return await runtime!.settingsReader.readFileAtSha(
+            result.sha,
+            "orchestration/orchestrator.json",
+          );
+        } catch (err) {
+          if (err instanceof GithubFetchError && err.status === 404) {
+            return null;
+          }
+          throw err;
+        }
+      })();
+      await runDoneEndCheck(store(), result.sha, before.state, after.state, {
+        watchSettings: parseWatchSettings(settingsText),
+        getMailboxComments: runtime.getMailboxComments,
+        now: now(),
+        session: session ?? null,
+      });
+    } catch (err) {
+      console.error("run check failed:", describeError(err));
+    }
+  };
+
   /** Fires the `pull-request` watches of a node whose pull request
    * just merged (P5-N033, "the node reaches... its pull requests
    * merge"): called right after `appendMergeWatchLines`, never a
@@ -604,6 +658,7 @@ export function registerStateTools(
   ): Promise<ToolResult> => {
     await checkFire(session);
     await checkWatches(result);
+    await checkRunDone(result, session);
     await checkTriager(session);
     return writeResult(result, extra);
   };
@@ -798,8 +853,9 @@ export function registerStateTools(
       title: "Update a node",
       description:
         "Changes one node's stage, hold, start, outcome, title, note, dependencies, " +
-        "repository or document paths and commits the state file. A node moved to " +
-        "`done` gains today's date. Refused, with nothing committed, when the result " +
+        "repository, budget or document paths and commits the state file. A node " +
+        "moved to `done` gains today's date, and is refused while a parked decision " +
+        "is open on it, naming it. Refused, with nothing committed, when the result " +
         "would violate an invariant. To move a linked document: name its new path in " +
         "`docsOnMerge` under your open execute task, then move the file in that " +
         "task's pull request. " +
@@ -842,6 +898,12 @@ export function registerStateTools(
           .array(nodeId)
           .optional()
           .describe("The full list of nodes this one waits for."),
+        budget: nodeSchema.shape.budget
+          .nullable()
+          .optional()
+          .describe(
+            "The run's stop condition, or null to clear it. Refused with a budgeted ancestor or descendant, naming it. Not part of the node's scope.",
+          ),
         docs: z
           .object({
             plan: z.string().min(1).nullable().optional(),
@@ -1577,6 +1639,12 @@ export function registerStateTools(
               question: z.string().min(1),
               options: z.array(z.string().min(1)).optional(),
               default: z.string().min(1),
+              parked: z
+                .boolean()
+                .optional()
+                .describe(
+                  "Parks the decision: kept in the plan, stopping no step. Refused on anything but a closed close, naming the status.",
+                ),
             }),
           )
           .optional()
@@ -1858,6 +1926,9 @@ export function registerStateTools(
         stage: z.enum(["identified", "planned", "specified"]).optional(),
         start: z.enum(["auto", "approve"]).optional(),
         note: z.string().optional(),
+        budget: nodeSchema.shape.budget.describe(
+          "The run's stop condition. Refused with a budgeted ancestor, naming it.",
+        ),
         ...authorityFields,
         session: sessionField,
       },
@@ -1987,6 +2058,12 @@ export function registerStateTools(
             "The identifier of one closed decision this one replaces. " +
               "Defaults this decision's node and question from it.",
           ),
+        parked: z
+          .boolean()
+          .optional()
+          .describe(
+            "Parks the decision: kept in the plan, stopping no step. Refused on a done node, naming the stage.",
+          ),
         ...authorityFields,
         session: sessionField,
       },
@@ -2016,11 +2093,21 @@ export function registerStateTools(
             }
             const resolvedNode =
               input.nodeId !== undefined ? input.nodeId : (old?.node ?? null);
-            if (
-              resolvedNode !== null &&
-              !state.nodes.some((x) => x.id === resolvedNode)
-            ) {
+            const resolvedNodeRecord =
+              resolvedNode === null
+                ? undefined
+                : state.nodes.find((x) => x.id === resolvedNode);
+            if (resolvedNode !== null && !resolvedNodeRecord) {
               throw new NotFoundError(`no node ${resolvedNode}`);
+            }
+            if (
+              input.parked &&
+              resolvedNodeRecord &&
+              resolvedNodeRecord.stage === "done"
+            ) {
+              throw new NotFoundError(
+                `refused: ${resolvedNodeRecord.id} is done; a parked decision is never opened on a done node. Nothing was committed.`,
+              );
             }
             const question =
               input.question !== undefined ? input.question : old?.question;
@@ -2045,6 +2132,7 @@ export function registerStateTools(
               source: input.source ?? null,
               replaces: input.replaces ?? null,
               replacedBy: null,
+              ...(input.parked ? { parked: true } : {}),
             };
             state.decisions.push(decision);
             return {
@@ -2129,30 +2217,241 @@ export function registerStateTools(
         }
 
         let node: string | null = null;
-        const result = await guardedWrite(
-          {
-            ...input,
-            mayCloseVerified:
-              mayCloseVerified &&
-              input.task === undefined &&
-              input.ownerInstruction === undefined,
-          },
-          `${input.decisionId}: ${input.chosen}`,
-          (state) => {
-            const applied = closeDecision(
-              state,
-              { ...input, answeredBy: input.session ?? null },
-              today(now),
+        let merged: string[] = [];
+        let mergeCommits: Array<{ ref: string; sha: string }> = [];
+        let leftOut: Array<{ ref: string; replacedBy: string }> = [];
+        // Closing the last parked decision on a verifying node finishes
+        // the deferred close (P6-N010, criterion 4): the merge runs as
+        // `write`'s step, against the condition `closeDecision` itself
+        // checks, so nothing irreversible happens for a close the
+        // invariants would refuse.
+        const finishes =
+          decision !== undefined &&
+          decision.parked === true &&
+          decision.node !== null &&
+          read.state.decisions.filter(
+            (d) =>
+              d.node === decision.node &&
+              d.chosen === null &&
+              d.parked === true &&
+              d.id !== decision.id,
+          ).length === 0 &&
+          read.state.nodes.find((n) => n.id === decision.node)?.stage ===
+            "verifying";
+        const step = finishes
+          ? async (state: State): Promise<void> => {
+              const nodeId = decision!.node!;
+              await requirePendingDocs(store(), pullRequests, state, nodeId);
+              const ensured = await ensureMerged(
+                pullRequests,
+                pullRequestsOf(state, nodeId),
+                undefined,
+                expectedHeads(state, nodeId),
+                supersededPullRequestsOf(state, nodeId),
+              );
+              merged = ensured.merged;
+              mergeCommits = ensured.mergeCommits;
+              leftOut = ensured.leftOut;
+            }
+          : undefined;
+        let result: WriteResult;
+        try {
+          result = await guardedWrite(
+            {
+              ...input,
+              mayCloseVerified:
+                mayCloseVerified &&
+                input.task === undefined &&
+                input.ownerInstruction === undefined,
+            },
+            `${input.decisionId}: ${input.chosen}`,
+            (state) => {
+              const applied = closeDecision(
+                state,
+                { ...input, answeredBy: input.session ?? null },
+                today(now),
+              );
+              node = applied.decision.node;
+              return applied.event;
+            },
+            step,
+          );
+        } catch (err) {
+          if (err instanceof WriteRefusedError && merged.length > 0) {
+            throw new WriteRefusedError(err.findings, merged);
+          }
+          if (err instanceof NotMergeableError) {
+            await appendMergeRefusalLine(
+              store(),
+              err,
+              {
+                node: decision?.node ?? null,
+                task: input.task ?? null,
+                session: input.session ?? null,
+              },
+              now(),
             );
-            node = applied.decision.node;
-            return applied.event;
-          },
-        );
+          }
+          throw err;
+        }
+        if (mergeCommits.length > 0) {
+          await appendMergeWatchLines(
+            store(),
+            mergeCommits,
+            node!,
+            input.task ?? null,
+            input.session ?? null,
+            now(),
+          );
+          await checkPullRequestWatches(node!, "pull request merged");
+        }
         return afterWrite(
           result,
-          { decisionId: input.decisionId, nodeId: node },
+          {
+            decisionId: input.decisionId,
+            nodeId: node,
+            ...(merged.length > 0 ? { merged, leftOut } : {}),
+          },
           input.session,
         );
+      }),
+  );
+
+  server.registerTool(
+    "run_read",
+    {
+      title: "Read a run",
+      description:
+        "`node` with an optional `number` answers that run: the node, the " +
+        "number, the start, the end and its reason, the budget, the tasks, " +
+        "nodes and pull requests under it, and its parked decisions. " +
+        "`session` alone answers the runs woken to that session's mailbox " +
+        "in the last six hours, as `watch_list` does. A run whose " +
+        "`run-started` line lies outside the six months read is answered " +
+        "unreadable, its start null.",
+      inputSchema: {
+        node: nodeId.optional(),
+        number: z.number().int().positive().optional(),
+        session: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Whose runs to answer: matched by session body."),
+      },
+    },
+    async (input) =>
+      run(async () => {
+        if (input.node === undefined && input.session === undefined) {
+          return toolError("refused: give `node` or `session`.");
+        }
+        const read = await store().read();
+        if (read.state === null) {
+          return toolError(
+            `orchestration/state.json at ${read.sha} does not validate`,
+          );
+        }
+        const state = read.state;
+
+        if (input.node !== undefined) {
+          const node = state.nodes.find((n) => n.id === input.node);
+          if (!node) return toolError(`no node ${input.node}`);
+          const journalText = await store().readJournalMonths(
+            read.sha,
+            RUN_JOURNAL_MONTHS,
+          );
+          const parsed = parseRunJournal(journalText);
+          const starts = parsed.runStarted
+            .filter((r) => r.node === node.id)
+            .sort((a, b) => a.number - b.number);
+          const ends = parsed.runEnded
+            .filter((e) => e.node === node.id)
+            .sort((a, b) => a.number - b.number);
+          const number =
+            input.number ??
+            starts[starts.length - 1]?.number ??
+            ends[ends.length - 1]?.number;
+          if (number === undefined) {
+            return toolError(`no run on ${node.id}`);
+          }
+          const started = starts.find((r) => r.number === number);
+          const ended = ends.find((e) => e.number === number);
+          const scope = nodeAndDescendants(state, node.id);
+          const tasksUnder = state.tasks.filter(
+            (t) =>
+              scope.has(t.node) &&
+              (started === undefined ||
+                (t.opened !== null && t.opened >= started.ts)),
+          );
+          const pullRequests = [
+            ...new Set(
+              tasksUnder.filter((t) => t.pr !== null).map((t) => t.pr!),
+            ),
+          ];
+          const budget = started?.budget ?? node.budget ?? null;
+          const liveStatus =
+            started !== undefined && node.budget !== undefined
+              ? budgetStatus(state, node, started.ts, now())
+              : undefined;
+          return ok({
+            node: node.id,
+            number,
+            start: started?.ts ?? null,
+            budget,
+            end: ended
+              ? {
+                  endedAt: ended.ts,
+                  reason: ended.reason,
+                  figures: ended.figures,
+                  mailbox: ended.mailbox,
+                }
+              : null,
+            ...(ended === undefined && liveStatus
+              ? { figuresSoFar: liveStatus.figures }
+              : {}),
+            nodes: [...scope],
+            tasks: tasksUnder.map((t) => ({
+              id: t.id,
+              node: t.node,
+              step: t.step,
+              status: t.status,
+              pr: t.pr,
+            })),
+            pullRequests,
+            parkedDecisions: state.decisions
+              .filter((d) => d.node === node.id && d.parked === true)
+              .map((d) => ({
+                id: d.id,
+                question: d.question,
+                chosen: d.chosen,
+              })),
+          });
+        }
+
+        const body = sessionBody(input.session!);
+        if (body === null) return ok({ runs: [] });
+        const journalText = await store().readJournalMonths(
+          read.sha,
+          RUN_JOURNAL_MONTHS,
+        );
+        const parsed = parseRunJournal(journalText);
+        const { mailboxRegistered } = parseWatchJournal(journalText);
+        const mailbox = registeredMailboxFor(mailboxRegistered, body);
+        if (mailbox === null) return ok({ runs: [] });
+        const windowStart = new Date(
+          now().getTime() - 6 * 3600_000,
+        ).toISOString();
+        const runs = parsed.runEnded.filter(
+          (e) => e.mailbox === mailbox && e.ts > windowStart,
+        );
+        return ok({
+          runs: runs.map((e) => ({
+            node: e.node,
+            number: e.number,
+            reason: e.reason,
+            figures: e.figures,
+            endedAt: e.ts,
+          })),
+        });
       }),
   );
 }

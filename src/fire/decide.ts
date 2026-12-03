@@ -185,6 +185,12 @@ export function decideFires(
   firedSession: readonly FiredSessionLine[] = [],
   taskOpens: readonly TaskOpenLine[] = [],
   fireNoSession: readonly FireNoSessionLine[] = [],
+  /** Node identifiers a reached budget stops (P6-N010, criterion 7):
+   * the budgeted node itself and its descendants, never anywhere
+   * else. Fires nothing under one, reports nothing, and leaves its
+   * open tasks untouched — the run and its one decision are
+   * `src/fire/budgetRun.ts`'s own concern, not this plan's. */
+  stoppedUnder: ReadonlySet<string> = new Set(),
 ): FirePlan {
   if (!settings.enabled) return NO_PLAN;
 
@@ -209,6 +215,7 @@ export function decideFires(
 
   for (const candidate of candidates(state)) {
     if (attempts.length >= MAX_FIRES_PER_WRITE) break;
+    if (stoppedUnder.has(candidate.node.id)) continue;
     // candidates() only ever answers a step from STEP_ROLES, whose
     // three values are exactly FireRole's.
     const role = candidate.role as FireRole;

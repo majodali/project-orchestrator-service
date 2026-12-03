@@ -6,6 +6,7 @@
  */
 
 import { getDefaultCommitReader } from "../planRegister/defaultFetcher.js";
+import { getDefaultMailboxComments } from "../wake/default.js";
 import { fireRoutine } from "./client.js";
 import type { FireRuntime } from "./run.js";
 import { getFireToken } from "./secrets.js";
@@ -18,6 +19,9 @@ export function defaultFireRuntime(
     settingsReader: getDefaultCommitReader(project.owner, project.repo),
     getToken: (secretName) => getFireToken(secretName),
     fire: fireRoutine,
+    // The run's own wake (P6-N010, criterion 9): the same mailbox
+    // comment client the watch tier posts a watch's wake with.
+    getMailboxComments: getDefaultMailboxComments,
     now,
   };
 }

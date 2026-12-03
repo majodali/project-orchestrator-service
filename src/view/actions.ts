@@ -181,7 +181,7 @@ export function nodeActionForms(
   repo: string,
   pullRequests?: readonly PullRequestPanelInfo[],
 ): string {
-  const actions = nodeActions(node);
+  const actions = nodeActions(node, state);
   if (actions.length === 0) return "";
   return actions
     .map((action: NodeAction) =>

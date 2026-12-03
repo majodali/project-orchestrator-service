@@ -356,13 +356,31 @@ export class StateStore {
    * in order, each "" when it does not exist there yet (P2-N133,
    * criterion 3). The frozen pre-rotation journal is not read here. */
   async readJournalAt(sha: string): Promise<string> {
+    return this.readJournalMonths(sha, 2);
+  }
+
+  /**
+   * The journal's content at one commit, bounded at `count` calendar
+   * months counting back from the current one, concatenated oldest
+   * first, each "" when it does not exist there yet (P6-N010, F7,
+   * criterion 10): `readJournalAt`'s own two-month read stays as it
+   * was, now expressed in terms of this; the fire check and `run_read`
+   * both read six, so a run's own `run-started` line is not lost to a
+   * budget left open across a run of quiet months. The frozen
+   * pre-rotation journal is not read here.
+   */
+  async readJournalMonths(sha: string, count: number): Promise<string> {
     const now = this.now();
-    const previous = await this.readOptional(
-      sha,
-      journalPathFor(previousMonth(now)),
-    );
-    const current = await this.readOptional(sha, journalPathFor(now));
-    return previous + current;
+    const months: Date[] = [now];
+    for (let i = 1; i < count; i += 1) {
+      months.push(previousMonth(months[months.length - 1]!));
+    }
+    months.reverse();
+    let out = "";
+    for (const month of months) {
+      out += await this.readOptional(sha, journalPathFor(month));
+    }
+    return out;
   }
 
   /**

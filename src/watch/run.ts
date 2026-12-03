@@ -31,6 +31,12 @@ import {
   type ParsedWatchJournal,
 } from "./ledger.js";
 import {
+  parseRunJournal,
+  runWakesPostedToday,
+  type RunEndedLine,
+  type RunWakeUnansweredLine,
+} from "../model/runLedger.js";
+import {
   pullRequestWatchesToFire,
   quietWatchesToFire,
   watchesToFire,
@@ -160,8 +166,14 @@ async function fireAll(
   parsed: ParsedWatchJournal,
   matches: readonly WatchFireMatch[],
   now: Date,
+  runEnded: readonly RunEndedLine[] = [],
+  runWakeUnanswered: readonly RunWakeUnansweredLine[] = [],
 ): Promise<void> {
-  let postedToday = wakesPostedToday(parsed, now);
+  // The run's own wake shares this cap (P6-N010, F8): counted here too,
+  // so an ordinary watch fired right after one still respects it.
+  let postedToday =
+    wakesPostedToday(parsed, now) +
+    runWakesPostedToday(runEnded, runWakeUnanswered, now);
   for (const match of matches) {
     postedToday = await fireOne(
       store,
@@ -183,6 +195,8 @@ export async function readWatchState(
 ): Promise<{
   settings: WatchSettings;
   parsed: ParsedWatchJournal;
+  runEnded: readonly RunEndedLine[];
+  runWakeUnanswered: readonly RunWakeUnansweredLine[];
   now: Date;
 } | null> {
   const read = await store.read();
@@ -190,9 +204,14 @@ export async function readWatchState(
   const settings = await readSettingsAt(runtime.settingsReader, read.sha);
   if (!settings.enabled) return null;
   const journalText = await store.readJournalAt(read.sha);
+  // Read from the same two-month text as the watch-tier lines: only
+  // today's count matters for the shared cap, always well inside it.
+  const { runEnded, runWakeUnanswered } = parseRunJournal(journalText);
   return {
     settings,
     parsed: parseWatchJournal(journalText),
+    runEnded,
+    runWakeUnanswered,
     now: runtime.now(),
   };
 }
@@ -211,11 +230,20 @@ export async function runWatchCheck(
 ): Promise<void> {
   const context = await readWatchState(store, runtime);
   if (context === null) return;
-  const { settings, parsed, now } = context;
+  const { settings, parsed, runEnded, runWakeUnanswered, now } = context;
 
   const live = liveWatches(parsed, now);
   const matches = watchesToFire(live, diff);
-  await fireAll(store, runtime, settings, parsed, matches, now);
+  await fireAll(
+    store,
+    runtime,
+    settings,
+    parsed,
+    matches,
+    now,
+    runEnded,
+    runWakeUnanswered,
+  );
 
   for (const stale of expiredUnansweredFires(parsed, now)) {
     await store.appendJournalLine(`${stale.id}: unanswered, expired`, () =>
@@ -245,11 +273,20 @@ export async function runPullRequestWatchCheck(
 ): Promise<void> {
   const context = await readWatchState(store, runtime);
   if (context === null) return;
-  const { settings, parsed, now } = context;
+  const { settings, parsed, runEnded, runWakeUnanswered, now } = context;
 
   const live = liveWatches(parsed, now);
   const matches = pullRequestWatchesToFire(live, nodeId, cause);
-  await fireAll(store, runtime, settings, parsed, matches, now);
+  await fireAll(
+    store,
+    runtime,
+    settings,
+    parsed,
+    matches,
+    now,
+    runEnded,
+    runWakeUnanswered,
+  );
 }
 
 /**
@@ -268,7 +305,7 @@ export async function runQuietWatchCheck(
 ): Promise<void> {
   const context = await readWatchState(store, runtime);
   if (context === null) return;
-  const { settings, parsed, now } = context;
+  const { settings, parsed, runEnded, runWakeUnanswered, now } = context;
 
   const read = await store.read();
   if (read.state === null) return;
@@ -277,5 +314,14 @@ export async function runQuietWatchCheck(
 
   const live = liveWatches(parsed, now);
   const matches = quietWatchesToFire(live, lastWriteByNode, now);
-  await fireAll(store, runtime, settings, parsed, matches, now);
+  await fireAll(
+    store,
+    runtime,
+    settings,
+    parsed,
+    matches,
+    now,
+    runEnded,
+    runWakeUnanswered,
+  );
 }
