@@ -73,6 +73,11 @@ export interface CreateMcpServerOptions {
    * repository. Absent only in a test that supplies its own store and
    * pull request client. */
   project?: { owner: string; repo: string };
+  /** The caller's own remaining time, forwarded into the state tools'
+   * post-commit checks (P2-N171, criterion 1): production wraps the
+   * Lambda context's `getRemainingTimeInMillis` (src/httpApp.ts);
+   * absent outside Lambda. */
+  getRemainingTimeMs?: () => number;
 }
 
 export const TOOL_NAMES = [
@@ -142,6 +147,8 @@ export function createMcpServer(
   registerStateTools(server, {
     ...options.state,
     project: options.state?.project ?? options.project,
+    getRemainingTimeMs:
+      options.state?.getRemainingTimeMs ?? options.getRemainingTimeMs,
   });
 
   registerWakeTools(server, options.wake);
