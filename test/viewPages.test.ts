@@ -608,18 +608,42 @@ describe("the highlights panel (P5-N052)", () => {
     );
   });
 
-  it("names how long ago it was written and by which session, not stale under 24 hours", async () => {
+  it("names how long ago it was written and by which kind of session, not stale under 24 hours", async () => {
     const { html } = await get(
       appOver(repoWith(stateWithHighlights("2026-10-30T10:00:00Z"))),
       `/view/${OWNER}/${REPO}`,
     );
     const meta = attributeText(html, "data-highlights-meta") ?? "";
     expect(meta).toContain("2 hours ago");
-    expect(meta).toContain("session_01BoUauR49MCSqFvb32nEK2Q");
+    // The kind, not the raw identifier: a Claude session is named as
+    // one, never shown by its bare session id.
+    expect(meta).toContain("a Claude session");
+    expect(meta).not.toContain("session_01BoUauR49MCSqFvb32nEK2Q");
+    expect(html).toContain(
+      'href="https://claude.ai/code/session_01BoUauR49MCSqFvb32nEK2Q"',
+    );
     // The page's own <style> names the `data-stale` selector regardless
     // of whether anything carries it, so the check is on the body, not
     // the whole page.
     expect(html.slice(html.indexOf("<body>"))).not.toContain("data-stale");
+  });
+
+  it("names the owner when the highlights were written in the view itself", async () => {
+    const state = stateWithHighlights("2026-10-30T10:00:00Z");
+    const { html } = await get(
+      appOver(
+        repoWith({
+          ...state,
+          highlights: {
+            ...state.highlights!,
+            session: "the owner, in the view",
+          },
+        }),
+      ),
+      `/view/${OWNER}/${REPO}`,
+    );
+    const meta = attributeText(html, "data-highlights-meta") ?? "";
+    expect(meta).toContain("the owner, in the view");
   });
 
   it("marks the panel stale past 24 hours", async () => {

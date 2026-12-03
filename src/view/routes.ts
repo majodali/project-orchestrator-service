@@ -203,6 +203,7 @@ import {
   nodePagePath,
   projectPath,
   taskPagePath,
+  VIEW_SESSION,
   type PullRequestPanelInfo,
 } from "./parts.js";
 import { STATE_PATH, stateAtPage } from "./stateRead.js";
@@ -263,8 +264,6 @@ export interface ViewOptions {
 }
 
 const SIGN_IN_PATH = "/view/sign-in";
-/** The journal's `session` for a write made in the view. */
-const VIEW_SESSION = "the owner, in the view";
 const DECISION_CLOSE = /^\/view\/[^/]+\/[^/]+\/decision\/[^/]+\/close$/;
 const NODE_ACTION = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/action$/;
 const SHA = /^[0-9a-f]{40}$/;

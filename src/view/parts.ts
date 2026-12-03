@@ -91,6 +91,22 @@ export function claudeSessionUrl(session: string): string | null {
   return m ? `https://claude.ai/code/${m[0]}` : null;
 }
 
+/** The journal's `session` for a write made in the view itself
+ * (./routes.ts), rather than by a Claude session. */
+export const VIEW_SESSION = "the owner, in the view";
+
+/** A session's kind, in place of its raw identifier (P5-N052,
+ * criterion 2): the owner acting directly in the view; a Claude
+ * session, linked when it names one; or, naming neither, the text it
+ * was given, already a description on its own (e.g. "claude-code"). */
+export function sessionKindLine(session: string): string {
+  if (session === VIEW_SESSION) return escapeHtml(VIEW_SESSION);
+  const url = claudeSessionUrl(session);
+  return url
+    ? `<a href="${escapeHtml(url)}">a Claude session</a>`
+    : escapeHtml(session);
+}
+
 /** One open `merge-watch-failed` report: the repository, the short
  * commit, each failing check named and linked, and the node that
  * merge completed (P2-N080, C2, criterion 1). */

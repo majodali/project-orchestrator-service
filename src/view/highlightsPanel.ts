@@ -1,17 +1,18 @@
 /**
  * The highlights panel (node P5-N052): the project's most recent
  * "how is the project progressing" account, at the top of a project's
- * tree, with when it was written and by which session — marked stale
- * past 24 hours — beside the figures the service computes itself at
- * each read, so they are never stale. The text is shown as text: no
- * markup in it is rendered (`escapeHtml`, never `richText`).
+ * tree, with when it was written and by which kind of session —
+ * marked stale past 24 hours — beside the figures the service
+ * computes itself at each read, so they are never stale. The text is
+ * shown as text: no markup in it is rendered (`escapeHtml`, never
+ * `richText`).
  */
 
 import { nodesFinishedWithinDays, QUASI_STATUS_HOURS } from "../model/check.js";
 import type { NodeClass } from "../model/check.js";
 import type { State } from "../model/schema.js";
 import { escapeHtml } from "./html.js";
-import { claudeSessionUrl } from "./parts.js";
+import { sessionKindLine } from "./parts.js";
 
 /** Past this many hours old, the highlights are marked stale: the same
  * window the view's own quasi-status uses (D222), so one constant
@@ -25,16 +26,6 @@ function agoText(atMs: number, nowMs: number): string {
   if (hours < 24) return `${hours} hour${hours === 1 ? "" : "s"} ago`;
   const days = Math.round(hours / 24);
   return `${days} day${days === 1 ? "" : "s"} ago`;
-}
-
-/** The session that wrote the highlights, linked when it names a
- * Claude session, otherwise shown as the plain text it was given
- * (mirrors how a task's own session is shown, ./taskPage.ts). */
-function sessionLine(session: string): string {
-  const url = claudeSessionUrl(session);
-  return url
-    ? `<a href="${escapeHtml(url)}">${escapeHtml(session)}</a>`
-    : escapeHtml(session);
 }
 
 /** The figures the panel shows beside the text (criterion 3), reusing
@@ -83,7 +74,7 @@ export function renderHighlightsPanel(
   return [
     `<section class="highlights" data-highlights${stale ? " data-stale" : ""}>`,
     `<p class="pre" data-highlights-text>${escapeHtml(h.text)}</p>`,
-    `<p class="note" data-highlights-meta>Written ${escapeHtml(agoText(atMs, nowMs))} by ${sessionLine(h.session)}${
+    `<p class="note" data-highlights-meta>Written ${escapeHtml(agoText(atMs, nowMs))} by ${sessionKindLine(h.session)}${
       stale
         ? ' · <span class="badge c-blocked" data-highlights-stale>stale</span>'
         : ""
