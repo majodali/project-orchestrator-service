@@ -115,7 +115,11 @@ import {
   PreviewDispatchError,
   type PreviewDispatch,
 } from "./planRegister/previewDispatch.js";
-import { findPreviewDeploy, loadPreviewDeploys } from "./previewDeploys.js";
+import {
+  findPreviewDeploy,
+  loadPreviewDeploys,
+  type PreviewDeploy,
+} from "./previewDeploys.js";
 import {
   boundReading,
   readPreview,
@@ -127,11 +131,16 @@ import { requirePendingDocs } from "./pendingDocs.js";
 import { defaultFireRuntime } from "./fire/default.js";
 import { getFireToken } from "./fire/secrets.js";
 import {
+  activePreviewReservation,
   matchFiredFor,
   parseJournal,
   parseTaskOpens,
+  previewReleasedLine,
+  previewReservedLine,
   sessionBody,
   type FiredSessionLine,
+  type PreviewReleasedLine,
+  type PreviewReservedLine,
 } from "./fire/ledger.js";
 import {
   appendMergeWatchLines,
@@ -438,6 +447,48 @@ function writeResult(
       : {}),
     ...extra,
   });
+}
+
+/** What a check node resolves to for a preview: the verified node, its
+ * repository, its own pull requests, and the repository's deploy
+ * configuration — shared by a `verify` claim (never dispatching,
+ * P2-N074/P2-N194) and `preview_reserve` (always dispatching). `"none"`
+ * is not a refusal of its own (D067, P2-N194): a task whose `step` is
+ * `verify` is always a check node's, so it collapses into the same
+ * "no preview configured" refusal `"no-deploy"` and `"misconfigured"`
+ * already name. */
+type PreviewTargetResolution =
+  | { readonly kind: "none" }
+  | { readonly kind: "misconfigured"; readonly error: string }
+  | { readonly kind: "no-deploy" }
+  | {
+      readonly kind: "ok";
+      readonly target: {
+        readonly verified: Node;
+        readonly repository: string;
+        readonly refs: readonly string[];
+        readonly deploy: PreviewDeploy;
+      };
+    };
+
+function resolvePreviewTarget(
+  state: State,
+  node: Node,
+): PreviewTargetResolution {
+  if (node.kind !== "check" || node.parent === null) return { kind: "none" };
+  const verified = state.nodes.find((n) => n.id === node.parent);
+  if (!verified) return { kind: "none" };
+  const refs = pullRequestsOf(state, verified.id);
+  if (refs.length === 0) return { kind: "none" };
+  const loaded = loadPreviewDeploys();
+  if (!loaded.ok) {
+    return { kind: "misconfigured", error: loaded.missing.join("; ") };
+  }
+  const repository = repositoryOf(verified, state);
+  const [owner, repo] = repository.split("/") as [string, string];
+  const deploy = findPreviewDeploy(loaded.deploys, owner, repo);
+  if (!deploy) return { kind: "no-deploy" };
+  return { kind: "ok", target: { verified, repository, refs, deploy } };
 }
 
 export function registerStateTools(
@@ -1319,16 +1370,13 @@ export function registerStateTools(
     }
   };
 
-  /** For a `verify` step's claim only (P2-N074, criterion 3: never
-   * `task_next`'s preview): when the verified node's repository has a
-   * preview configured in `PREVIEW_DEPLOYS` and carries a pull
-   * request, starts that pull request's preview run. A deployment
-   * with no preview configured for that repository answers exactly as
-   * it did before this node (criterion 6: `undefined`, so the caller
-   * adds no `preview` field at all). A failed dispatch, or a
-   * misconfigured `PREVIEW_DEPLOYS`, is named in the result instead of
-   * thrown: the claim has already committed, and never fails for this
-   * (criterion 7).
+  /** The verified node's pull requests as preview-run entries, entry
+   * for entry — shared by a `verify` claim (`dispatch: false`, never
+   * calling `workflow_dispatch`, P2-N194 criterion 7) and
+   * `preview_reserve` (`dispatch: true`, this is its own dispatch,
+   * P2-N194 criterion 3). Eligibility (owner/repo match, a pull
+   * request already known merged or closed) and the nested reading
+   * (P2-N127) are the same either way.
    *
    * `verification` is the same read `brief()` makes of the verified
    * node's pull requests (P2-N087) — passed in rather than read again,
@@ -1336,32 +1384,12 @@ export function registerStateTools(
    * never dispatched, and one this call could not read is dispatched
    * anyway, its reason already named in the claim's own `pullRequests`
    * field (criterion 3, "says it could not check"). */
-  const previewForVerify = async (
-    state: State,
-    node: Node,
+  const previewRunEntries = async (
+    deploy: PreviewDeploy,
+    refs: readonly string[],
     verification: PullRequestDetailsAnswer | undefined,
-  ): Promise<Record<string, unknown> | undefined> => {
-    if (node.kind !== "check" || node.parent === null) return undefined;
-    const verified = state.nodes.find((n) => n.id === node.parent);
-    if (!verified) return undefined;
-    const refs = pullRequestsOf(state, verified.id);
-    if (refs.length === 0) return undefined;
-
-    const loaded = loadPreviewDeploys();
-    if (!loaded.ok) {
-      return {
-        preview: {
-          error: `preview not checked: ${loaded.missing.join("; ")}`,
-        },
-      };
-    }
-    const [owner, repo] = repositoryOf(verified, state).split("/") as [
-      string,
-      string,
-    ];
-    const deploy = findPreviewDeploy(loaded.deploys, owner, repo);
-    if (!deploy) return undefined;
-
+    dispatch: boolean,
+  ): Promise<Record<string, unknown>[]> => {
     const runs: Record<string, unknown>[] = [];
     for (const ref of refs) {
       const pr = parsePullRequestRef(ref);
@@ -1373,21 +1401,20 @@ export function registerStateTools(
       if (!pr) {
         runs.push({
           pullRequest: ref,
-          dispatched: false,
           error: `${ref} is not owner/repo#number`,
           manualDispatch,
         });
         continue;
       }
-      // Criterion 2: a pull request of the verified node can be in a
-      // repository other than the one `PREVIEW_DEPLOYS` configured for
-      // it (P2-N099, fault B) — `deploy` names only one repository's
-      // workflow and endpoint, and this pull request's number means
-      // nothing there. Named as not previewed; nothing is dispatched.
+      // Criterion 2 (P2-N074): a pull request of the verified node can
+      // be in a repository other than the one `PREVIEW_DEPLOYS`
+      // configured for it (P2-N099, fault B) — `deploy` names only one
+      // repository's workflow and endpoint, and this pull request's
+      // number means nothing there. Named as not previewed; nothing is
+      // dispatched.
       if (pr.owner !== deploy.owner || pr.repo !== deploy.repo) {
         runs.push({
           pullRequest: ref,
-          dispatched: false,
           previewed: false,
           error:
             `${ref} is not in the previewed repository ` +
@@ -1395,56 +1422,67 @@ export function registerStateTools(
         });
         continue;
       }
-      // Criterion 3: skip a pull request already known (from
-      // `verification`, read once above) to be merged or closed — a
-      // preview only ever deploys an open pull request, and dispatching
-      // one would only fail at the workflow's own gate. A pull request
-      // this could not read is dispatched anyway; its reason is in this
-      // claim's own `pullRequests.unreadable` (P2-N087).
+      // Criterion 3 (P2-N074): skip a pull request already known
+      // (from `verification`, read once above) to be merged or closed
+      // — a preview only ever deploys an open pull request, and
+      // dispatching one would only fail at the workflow's own gate. A
+      // pull request this could not read is dispatched anyway; its
+      // reason is in this claim's own `pullRequests.unreadable`
+      // (P2-N087).
       const known = verification?.readable.find((d) => d.ref === ref);
       if (known !== undefined && !known.open) {
         runs.push({
           pullRequest: ref,
-          dispatched: false,
           error: `${ref} is not open (merged or closed); a preview deploys an open pull request.`,
         });
         continue;
       }
       let entry: Record<string, unknown>;
-      try {
-        await previewDispatch().dispatch({
-          owner: deploy.owner,
-          repo: deploy.repo,
-          workflowFile: deploy.workflowFile,
-          pullRequestNumber: pr.number,
-        });
+      if (!dispatch) {
         entry = {
           pullRequest: ref,
           endpoint: deploy.endpoint,
           workflow: `${deploy.owner}/${deploy.repo} ${deploy.workflowFile}`,
-          dispatched: true,
           runsUrl,
-          note:
-            "workflow_dispatch answers no run identifier; the run takes a " +
-            "moment to appear in the list at runsUrl. The service does not poll for it.",
         };
-      } catch (err) {
-        entry = {
-          pullRequest: ref,
-          endpoint: deploy.endpoint,
-          workflow: `${deploy.owner}/${deploy.repo} ${deploy.workflowFile}`,
-          dispatched: false,
-          error: describeError(err),
-          manualDispatch,
-        };
+      } else {
+        try {
+          await previewDispatch().dispatch({
+            owner: deploy.owner,
+            repo: deploy.repo,
+            workflowFile: deploy.workflowFile,
+            pullRequestNumber: pr.number,
+          });
+          entry = {
+            pullRequest: ref,
+            endpoint: deploy.endpoint,
+            workflow: `${deploy.owner}/${deploy.repo} ${deploy.workflowFile}`,
+            dispatched: true,
+            runsUrl,
+            note:
+              "workflow_dispatch answers no run identifier; the run takes a " +
+              "moment to appear in the list at runsUrl. The service does not poll for it.",
+          };
+        } catch (err) {
+          entry = {
+            pullRequest: ref,
+            endpoint: deploy.endpoint,
+            workflow: `${deploy.owner}/${deploy.repo} ${deploy.workflowFile}`,
+            dispatched: false,
+            error: describeError(err),
+            manualDispatch,
+          };
+        }
       }
-      // Criterion 8: a reading nested in this entry, after its own
-      // dispatch — only when a reading is configured for this
-      // repository (criterion 9: otherwise this entry, and this
-      // whole claim, answers exactly as before this node) — bounded
-      // by `ANSWER_BUDGETS.claimReading` and never a named call
-      // (that is `preview_read`'s alone). A reading that throws is
-      // never let fail the claim.
+      // Criterion 8 of P2-N127: a reading nested in this entry — only
+      // when a reading is configured for this repository (criterion 9
+      // of P2-N127: otherwise this entry, and this whole claim,
+      // answers exactly as before that node) — bounded by
+      // `ANSWER_BUDGETS.claimReading` and never a named call (that is
+      // `preview_read`'s alone). A reading that throws is never let
+      // fail the claim, and runs the same whether this call dispatches
+      // or not (P2-N194 criterion 7: "whichever of the two lands
+      // second leaves the other's fields as they were").
       if (deploy.tokenSecret && deploy.projectPath) {
         try {
           const expectedCommit = known?.mergeCommitSha ?? null;
@@ -1468,7 +1506,75 @@ export function registerStateTools(
       }
       runs.push(entry);
     }
-    return { preview: runs };
+    return runs;
+  };
+
+  /** For a `verify` step's claim only (P2-N074, criterion 3; P2-N194,
+   * criterion 7: never `task_next`'s preview, and never dispatching —
+   * that is `preview_reserve`'s own job now, D473): when the verified
+   * node's repository has a preview configured in `PREVIEW_DEPLOYS`
+   * and carries a pull request, answers its preview entries (minus
+   * `dispatched` and the `workflow_dispatch` note, both facts about a
+   * dispatch that no longer happens here) alongside `previewReservation`
+   * — the repository, free or the holder's task, node, session and
+   * since, the commit this was read at (F2), and `preview_reserve` as
+   * what takes the stack. A deployment with no preview configured for
+   * that repository answers exactly as it did before P2-N074
+   * (criterion 6: `undefined`, so the caller adds no `preview` field
+   * at all). A misconfigured `PREVIEW_DEPLOYS` is named in the result
+   * instead of thrown: the claim has already committed, and never
+   * fails for this (criterion 7 of P2-N074).
+   *
+   * `previewReserved` and `previewReleased` are the same journal read
+   * the caller already made at `readAt` (`preRead.sha`, before this
+   * claim's own commit, F2) for `fired` and `firedSession` — read
+   * once, never again here. */
+  const previewForVerify = async (
+    state: State,
+    node: Node,
+    verification: PullRequestDetailsAnswer | undefined,
+    previewReserved: readonly PreviewReservedLine[],
+    previewReleased: readonly PreviewReleasedLine[],
+    readAt: string,
+  ): Promise<Record<string, unknown> | undefined> => {
+    const resolution = resolvePreviewTarget(state, node);
+    if (resolution.kind === "none") return undefined;
+    if (resolution.kind === "misconfigured") {
+      return {
+        preview: {
+          error: `preview not checked: ${resolution.error}`,
+        },
+      };
+    }
+    if (resolution.kind === "no-deploy") return undefined;
+    const { repository, refs, deploy } = resolution.target;
+    const runs = await previewRunEntries(deploy, refs, verification, false);
+    const openTaskIds = new Set(
+      state.tasks.filter((t) => t.status === "open").map((t) => t.id),
+    );
+    const holder = activePreviewReservation(
+      previewReserved,
+      previewReleased,
+      repository,
+      openTaskIds,
+    );
+    return {
+      preview: runs,
+      previewReservation: {
+        repository,
+        commit: readAt,
+        note: "preview_reserve takes this stack, and releases it.",
+        ...(holder === null
+          ? { free: true }
+          : {
+              free: false,
+              task: holder.task,
+              node: holder.node,
+              session: holder.session,
+              since: holder.ts,
+            }),
+      },
+    };
   };
 
   /** `task_next`'s `firedFor` (P2-N122, design 1): the node and step a
@@ -1825,9 +1931,8 @@ export function registerStateTools(
             `orchestration/state.json at ${preRead.sha} does not validate:\n${findingsText(preRead.findings)}`,
           );
         }
-        const { fired, firedSession } = parseJournal(
-          await store().readJournalAt(preRead.sha),
-        );
+        const { fired, firedSession, previewReserved, previewReleased } =
+          parseJournal(await store().readJournalAt(preRead.sha));
         let opened: OpenResult | null = null;
         let after: State | null = null;
         const result = await store().write(
@@ -1880,11 +1985,231 @@ export function registerStateTools(
               },
             )),
             ...(input.step === "verify"
-              ? ((await previewForVerify(state, node, verification)) ?? {})
+              ? ((await previewForVerify(
+                  state,
+                  node,
+                  verification,
+                  previewReserved,
+                  previewReleased,
+                  preRead.sha,
+                )) ?? {})
               : {}),
           },
           input.session,
         );
+      }),
+  );
+
+  server.registerTool(
+    "preview_reserve",
+    {
+      title: "Reserve the preview stack",
+      description:
+        "Takes the preview stack for the check node whose open `verify` task " +
+        "the caller holds (D473, P2-N194): on a free stack, writes " +
+        "`preview-reserved` and dispatches the run for each of the verified " +
+        "node's pull requests, answering `{ preview, reservation }` — " +
+        "`preview` the array a `verify` claim answers today, entry for " +
+        "entry, plus `reservation` naming the repository, task, node, pull " +
+        "request, session and time taken. A second call from the holder " +
+        "re-dispatches and writes no second line. With `release: true` it " +
+        "writes `preview-released` and answers `{ released }`, dispatching " +
+        "nothing. Refused, nothing written: the call gives no session, or " +
+        "the task holding the node records none; the node has no open " +
+        "`verify` task, or its task's session is another; another task " +
+        "already holds the stack, named with its node, its session and the " +
+        "time taken; `release` from a caller that does not hold it, naming " +
+        "who does or that the stack is free; or the verified node's " +
+        "repository has no preview in `PREVIEW_DEPLOYS`, or that setting is " +
+        "malformed, named as `loadPreviewDeploys` names it.",
+      inputSchema: {
+        node: nodeId.describe(
+          "The check node whose open `verify` task the caller holds.",
+        ),
+        session: sessionField,
+        release: z
+          .boolean()
+          .optional()
+          .describe(
+            "Releases the stack instead of reserving it: nothing is dispatched.",
+          ),
+      },
+    },
+    async (input) =>
+      run(async () => {
+        const read = await store().read();
+        if (read.state === null) {
+          return toolError(
+            `orchestration/state.json at ${read.sha} does not validate:\n${findingsText(read.findings)}`,
+          );
+        }
+        const state = read.state;
+        const node = state.nodes.find((n) => n.id === input.node);
+        if (!node) {
+          return toolError(
+            `refused: no node ${input.node}. Nothing was written.`,
+          );
+        }
+        if (!input.session) {
+          return toolError(
+            "refused: the call gives no session. Nothing was written.",
+          );
+        }
+        const task = state.tasks.find(
+          (t) => t.node === input.node && t.status === "open",
+        );
+        if (!task) {
+          return toolError(
+            `refused: ${input.node} has no open task. Nothing was written.`,
+          );
+        }
+        if (task.step !== "verify") {
+          return toolError(
+            `refused: ${input.node}'s open task ${task.id} is a ${task.step} step, not verify. Nothing was written.`,
+          );
+        }
+        if (task.session === null) {
+          return toolError(
+            `refused: ${task.id} on ${input.node} records no session, so it can never be held. Nothing was written.`,
+          );
+        }
+        if (task.session !== input.session) {
+          return toolError(
+            `refused: ${task.id} on ${input.node} is held by session ${task.session}, not ${input.session}. Nothing was written.`,
+          );
+        }
+
+        const resolution = resolvePreviewTarget(state, node);
+        if (resolution.kind === "misconfigured") {
+          return toolError(
+            `refused: PREVIEW_DEPLOYS (${resolution.error}). Nothing was written.`,
+          );
+        }
+        if (resolution.kind !== "ok") {
+          return toolError(
+            `refused: ${repositoryOf(node, state)} has no preview in PREVIEW_DEPLOYS. Nothing was written.`,
+          );
+        }
+        const { repository, refs, deploy } = resolution.target;
+
+        const openTaskIds = new Set(
+          state.tasks.filter((t) => t.status === "open").map((t) => t.id),
+        );
+        const { previewReserved, previewReleased } = parseJournal(
+          await store().readJournalAt(read.sha),
+        );
+        const holder = activePreviewReservation(
+          previewReserved,
+          previewReleased,
+          repository,
+          openTaskIds,
+        );
+
+        if (input.release === true) {
+          if (holder === null) {
+            return toolError(
+              `refused: ${repository}'s preview is already free. Nothing was written.`,
+            );
+          }
+          if (holder.task !== task.id) {
+            return toolError(
+              `refused: ${repository}'s preview is held by task ${holder.task} ` +
+                `on ${holder.node}, session ${holder.session ?? "none"}, since ` +
+                `${holder.ts}; not ${task.id}. Nothing was written.`,
+            );
+          }
+          await store().appendJournalLine(
+            `${input.node}: preview released`,
+            () =>
+              previewReleasedLine({
+                ts: timestamp(now),
+                repository,
+                task: task.id,
+              }),
+          );
+          return ok({ released: true });
+        }
+
+        if (holder !== null && holder.task !== task.id) {
+          return toolError(
+            `refused: ${repository}'s preview is held by task ${holder.task} ` +
+              `on ${holder.node}, session ${holder.session ?? "none"}, since ` +
+              `${holder.ts}. Nothing was written.`,
+          );
+        }
+
+        let reservedSince: string;
+        if (holder !== null) {
+          // The caller's own task already holds it: a re-dispatch,
+          // writing no second line (criterion 6).
+          reservedSince = holder.ts;
+        } else {
+          const ts = timestamp(now);
+          const written = await store().appendJournalLine(
+            `${input.node}: preview reserved`,
+            () =>
+              previewReservedLine({
+                ts,
+                repository,
+                pr: refs[0]!,
+                node: input.node,
+                task: task.id,
+                session: input.session!,
+              }),
+          );
+          // Derive again at the commit just made (F1): a concurrent
+          // caller that also found the stack free may have committed
+          // its own line first. If so, release this task's own line
+          // and refuse, naming the earlier holder.
+          const reread = parseJournal(await store().readJournalAt(written.sha));
+          const holderAfter = activePreviewReservation(
+            reread.previewReserved,
+            reread.previewReleased,
+            repository,
+            openTaskIds,
+          );
+          if (holderAfter !== null && holderAfter.task !== task.id) {
+            await store().appendJournalLine(
+              `${input.node}: preview released`,
+              () =>
+                previewReleasedLine({
+                  ts: timestamp(now),
+                  repository,
+                  task: task.id,
+                }),
+            );
+            return toolError(
+              `refused: ${repository}'s preview is held by task ${holderAfter.task} ` +
+                `on ${holderAfter.node}, session ${holderAfter.session ?? "none"}, ` +
+                `since ${holderAfter.ts}, taken before this reservation. This ` +
+                `task's own reservation was released. Nothing stands from this call.`,
+            );
+          }
+          reservedSince = ts;
+        }
+
+        let verification: PullRequestDetailsAnswer | undefined;
+        try {
+          verification = await pullRequestDetails().describe(refs);
+        } catch (err) {
+          const reason = describeError(err);
+          verification = {
+            readable: [],
+            unreadable: refs.map((ref) => ({ ref, reason })),
+          };
+        }
+        const runs = await previewRunEntries(deploy, refs, verification, true);
+        return ok({
+          preview: runs,
+          reservation: {
+            repository,
+            task: task.id,
+            node: input.node,
+            pr: refs[0]!,
+            session: input.session,
+            since: reservedSince,
+          },
+        });
       }),
   );
 

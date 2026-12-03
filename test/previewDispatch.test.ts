@@ -32,8 +32,11 @@ function readingFetch(commit = "a".repeat(40)): typeof fetch {
 /**
  * At `task_open` of a `verify` step, when the verified node's
  * repository has a preview configured in `PREVIEW_DEPLOYS` and
- * carries a pull request, the service dispatches that pull request's
- * preview run (P2-N074).
+ * carries a pull request, the claim answers its preview entries
+ * (P2-N074) — but, since P2-N194 (D473), never dispatches: dispatching
+ * is `preview_reserve`'s own job now, so the claim's entries carry
+ * neither `dispatched` nor the `workflow_dispatch` note (P2-N194,
+ * criterion 7).
  */
 
 const ORIGINAL_ENV = { ...process.env };
@@ -158,8 +161,8 @@ afterEach(() => {
   process.env = { ...ORIGINAL_ENV };
 });
 
-describe("a verify claim's preview dispatch (P2-N074)", () => {
-  it("dispatches the pull request's preview run when the repository has one configured", async () => {
+describe("a verify claim's preview entries, with no dispatch (P2-N074, P2-N194 criterion 7)", () => {
+  it("answers the pull request's preview entry, dispatching nothing", async () => {
     process.env.PREVIEW_DEPLOYS = DEPLOY;
     const repo = repoWith(plan());
     const prs = new FakePullRequests();
@@ -170,46 +173,15 @@ describe("a verify claim's preview dispatch (P2-N074)", () => {
       step: "verify",
     });
     expect(opened.isError).toBeFalsy();
-    expect(dispatch.calls).toEqual([
-      {
-        owner: "majodali",
-        repo: "project-orchestrator",
-        workflowFile: WORKFLOW,
-        pullRequestNumber: 51,
-      },
-    ]);
+    expect(dispatch.calls).toEqual([]);
     expect(opened.structuredContent!.preview).toEqual([
       {
         pullRequest: PR,
         endpoint: ENDPOINT,
         workflow: `majodali/project-orchestrator ${WORKFLOW}`,
-        dispatched: true,
         runsUrl: `https://github.com/majodali/project-orchestrator/actions/workflows/${WORKFLOW}`,
-        note: expect.stringContaining("answers no run identifier"),
       },
     ]);
-  });
-
-  it("names a failed dispatch, with the manual fallback, and still commits the claim", async () => {
-    process.env.PREVIEW_DEPLOYS = DEPLOY;
-    const repo = repoWith(plan());
-    const prs = new FakePullRequests();
-    const dispatch = new FakePreviewDispatch();
-    dispatch.failNext("could not dispatch: HTTP 403");
-    const app = await executed(repo, prs, dispatch);
-    const opened = await call(app, "task_open", {
-      nodeId: "P1-N003",
-      step: "verify",
-    });
-    expect(opened.isError).toBeFalsy();
-    expect(opened.structuredContent!.taskId).toBe("T002");
-    const preview = opened.structuredContent!.preview as Array<
-      Record<string, unknown>
-    >;
-    expect(preview[0]!.dispatched).toBe(false);
-    expect(preview[0]!.error).toContain("could not dispatch: HTTP 403");
-    expect(preview[0]!.manualDispatch).toContain("gh workflow run");
-    expect(preview[0]!.manualDispatch).toContain("-f pull_request_number=51");
   });
 
   it("answers exactly as it did before this node when no preview is configured", async () => {
@@ -289,7 +261,7 @@ describe("a verify claim's preview dispatch (P2-N074)", () => {
     expect(dispatch.calls).toEqual([]);
   });
 
-  it("dispatches each of a node's several pull requests", async () => {
+  it("answers each of a node's several pull requests, dispatching nothing", async () => {
     process.env.PREVIEW_DEPLOYS = DEPLOY;
     const SECOND_PR = "majodali/project-orchestrator#52";
     const state = plan();
@@ -316,14 +288,15 @@ describe("a verify claim's preview dispatch (P2-N074)", () => {
       step: "verify",
     });
     expect(opened.isError).toBeFalsy();
-    expect(dispatch.calls.map((c) => c.pullRequestNumber)).toEqual([51, 52]);
+    expect(dispatch.calls).toEqual([]);
     const preview = opened.structuredContent!.preview as Array<
       Record<string, unknown>
     >;
     expect(preview.map((p) => p.pullRequest)).toEqual([PR, SECOND_PR]);
+    expect(preview.every((p) => !("dispatched" in p))).toBe(true);
   });
 
-  it("does not dispatch a pull request in another repository, naming it not previewed (P2-N099, fault B)", async () => {
+  it("names a pull request in another repository as not previewed, dispatching nothing (P2-N099, fault B)", async () => {
     process.env.PREVIEW_DEPLOYS = DEPLOY;
     const OTHER_REPO_PR = "majodali/another-repo#52";
     const state = plan();
@@ -350,26 +323,18 @@ describe("a verify claim's preview dispatch (P2-N074)", () => {
       step: "verify",
     });
     expect(opened.isError).toBeFalsy();
-    // Only the pull request in the previewed repository is dispatched.
-    expect(dispatch.calls).toEqual([
-      {
-        owner: "majodali",
-        repo: "project-orchestrator",
-        workflowFile: WORKFLOW,
-        pullRequestNumber: 51,
-      },
-    ]);
+    // Nothing is dispatched by the claim (P2-N194, criterion 7).
+    expect(dispatch.calls).toEqual([]);
     const preview = opened.structuredContent!.preview as Array<
       Record<string, unknown>
     >;
     const other = preview.find((p) => p.pullRequest === OTHER_REPO_PR)!;
-    expect(other.dispatched).toBe(false);
     expect(other.previewed).toBe(false);
     expect(other.error).toContain("not in the previewed repository");
     expect(other.error).toContain("majodali/project-orchestrator");
   });
 
-  it("dispatches nothing, naming it not previewed, when a node's only pull request is in another repository (P2-N099, fault B)", async () => {
+  it("names a node's only pull request as not previewed when it is in another repository (P2-N099, fault B)", async () => {
     process.env.PREVIEW_DEPLOYS = DEPLOY;
     const OTHER_REPO_PR = "majodali/another-repo#52";
     const state = plan();
@@ -402,13 +367,12 @@ describe("a verify claim's preview dispatch (P2-N074)", () => {
     expect(preview).toEqual([
       expect.objectContaining({
         pullRequest: OTHER_REPO_PR,
-        dispatched: false,
         previewed: false,
       }),
     ]);
   });
 
-  it("does not dispatch a pull request already known merged or closed (P2-N099, fault B)", async () => {
+  it("names a pull request already known merged or closed, dispatching nothing (P2-N099, fault B)", async () => {
     process.env.PREVIEW_DEPLOYS = DEPLOY;
     const state = plan();
     state.tasks.push(
@@ -439,11 +403,11 @@ describe("a verify claim's preview dispatch (P2-N074)", () => {
     const preview = opened.structuredContent!.preview as Array<
       Record<string, unknown>
     >;
-    expect(preview[0]!.dispatched).toBe(false);
+    expect(preview[0]).not.toHaveProperty("dispatched");
     expect(preview[0]!.error).toContain("not open");
   });
 
-  it("dispatches a pull request it could not check, naming why in its own pullRequests field (P2-N099, fault B)", async () => {
+  it("answers a pull request it could not check, naming why in its own pullRequests field, dispatching nothing (P2-N099, fault B)", async () => {
     process.env.PREVIEW_DEPLOYS = DEPLOY;
     const state = plan();
     state.tasks.push(
@@ -470,11 +434,12 @@ describe("a verify claim's preview dispatch (P2-N074)", () => {
       step: "verify",
     });
     expect(opened.isError).toBeFalsy();
-    expect(dispatch.calls.map((c) => c.pullRequestNumber)).toEqual([51]);
+    expect(dispatch.calls).toEqual([]);
     const preview = opened.structuredContent!.preview as Array<
       Record<string, unknown>
     >;
-    expect(preview[0]!.dispatched).toBe(true);
+    expect(preview[0]).not.toHaveProperty("dispatched");
+    expect(preview[0]!.endpoint).toBe(ENDPOINT);
     const pullRequests = opened.structuredContent!.pullRequests as {
       unreadable: Array<{ ref: string; reason: string }>;
     };
@@ -489,7 +454,7 @@ describe("a reading nested in the claim's preview entry (P2-N127)", () => {
   const PROJECT_PATH = "majodali/orchestrator-preview";
   const DEPLOY_WITH_READING = `${DEPLOY}|${TOKEN_SECRET}|${PROJECT_PATH}`;
 
-  it("nests a reading in the dispatched entry, leaving the dispatch's own fields unchanged", async () => {
+  it("nests a reading in the claim's entry, which dispatches nothing (P2-N194, criterion 7)", async () => {
     process.env.PREVIEW_DEPLOYS = DEPLOY_WITH_READING;
     const repo = repoWith(plan());
     const prs = new FakePullRequests();
@@ -514,7 +479,8 @@ describe("a reading nested in the claim's preview entry (P2-N127)", () => {
     const preview = opened.structuredContent!.preview as Array<
       Record<string, unknown>
     >;
-    expect(preview[0]!.dispatched).toBe(true);
+    expect(dispatch.calls).toEqual([]);
+    expect(preview[0]).not.toHaveProperty("dispatched");
     expect(preview[0]!.endpoint).toBe(ENDPOINT);
     const reading = preview[0]!.reading as Record<string, unknown>;
     expect(reading.serves).toBe(true);
@@ -573,7 +539,7 @@ describe("a reading nested in the claim's preview entry (P2-N127)", () => {
     const preview = opened.structuredContent!.preview as Array<
       Record<string, unknown>
     >;
-    expect(preview[0]!.dispatched).toBe(true);
+    expect(preview[0]).not.toHaveProperty("dispatched");
     expect(preview[0]!.reading).toBeUndefined();
   });
 

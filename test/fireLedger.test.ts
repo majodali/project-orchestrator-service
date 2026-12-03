@@ -5,6 +5,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
+  activePreviewReservation,
   answeredFires,
   lastLineDecisionClose,
   matchFiredFor,
@@ -13,6 +14,7 @@ import {
   parseTaskOpens,
   sessionBody,
   type FiredSessionLine,
+  type PreviewReservedLine,
   type TaskOpenLine,
 } from "../src/fire/ledger.js";
 
@@ -76,6 +78,8 @@ describe("parseJournal", () => {
       fireNoSession: [],
       mergeWatchOpens: [],
       mergeWatchCloses: [],
+      previewReserved: [],
+      previewReleased: [],
     });
   });
 
@@ -205,6 +209,159 @@ describe("parseJournal", () => {
     });
     const { mergeWatchCloses } = parseJournal(line);
     expect(mergeWatchCloses[0]).not.toHaveProperty("failing");
+  });
+
+  it("reads preview-reserved and preview-released lines (P2-N194, section 1)", () => {
+    const text = [
+      JSON.stringify({
+        ts: "2026-12-03T10:00:00Z",
+        event: "preview-reserved",
+        repository: "majodali/project-orchestrator-service",
+        pr: "majodali/project-orchestrator-service#200",
+        node: "P2-N127",
+        task: "T717",
+        session: "session_abc",
+      }),
+      JSON.stringify({
+        ts: "2026-12-03T10:05:00Z",
+        event: "preview-released",
+        repository: "majodali/project-orchestrator-service",
+        task: "T717",
+      }),
+    ].join("\n");
+    const { previewReserved, previewReleased } = parseJournal(text);
+    expect(previewReserved).toEqual([
+      {
+        ts: "2026-12-03T10:00:00Z",
+        repository: "majodali/project-orchestrator-service",
+        pr: "majodali/project-orchestrator-service#200",
+        node: "P2-N127",
+        task: "T717",
+        session: "session_abc",
+      },
+    ]);
+    expect(previewReleased).toEqual([
+      {
+        ts: "2026-12-03T10:05:00Z",
+        repository: "majodali/project-orchestrator-service",
+        task: "T717",
+      },
+    ]);
+  });
+
+  it("defaults a preview-reserved line's session to null when absent", () => {
+    const { previewReserved } = parseJournal(
+      JSON.stringify({
+        ts: "2026-12-03T10:00:00Z",
+        event: "preview-reserved",
+        repository: "majodali/project-orchestrator-service",
+        pr: "majodali/project-orchestrator-service#200",
+        node: "P2-N127",
+        task: "T717",
+      }),
+    );
+    expect(previewReserved[0]?.session).toBeNull();
+  });
+
+  it("skips a preview-reserved or preview-released line missing a field, never guessing at it", () => {
+    const text = [
+      JSON.stringify({
+        ts: "2026-12-03T10:00:00Z",
+        event: "preview-reserved",
+        repository: "majodali/project-orchestrator-service",
+        node: "P2-N127",
+        task: "T717",
+        // no pr
+      }),
+      JSON.stringify({
+        ts: "2026-12-03T10:00:00Z",
+        event: "preview-released",
+        repository: "majodali/project-orchestrator-service",
+        // no task
+      }),
+    ].join("\n");
+    const { previewReserved, previewReleased } = parseJournal(text);
+    expect(previewReserved).toEqual([]);
+    expect(previewReleased).toEqual([]);
+  });
+});
+
+/** The stack's holder, derived from the journal's two line types
+ * alone plus the state's own open tasks (P2-N194, section 1, F1):
+ * never the latest line, the earliest one still standing. */
+describe("activePreviewReservation (P2-N194, F1)", () => {
+  const REPO = "majodali/project-orchestrator-service";
+  const openTasks = new Set(["T001", "T002"]);
+
+  function reserved(task: string, ts: string): PreviewReservedLine {
+    return {
+      ts,
+      repository: REPO,
+      pr: `${REPO}#1`,
+      node: "P2-N001",
+      task,
+      session: "session_abc",
+    };
+  }
+
+  it("is null for a free stack: no preview-reserved line at all", () => {
+    expect(activePreviewReservation([], [], REPO, openTasks)).toBeNull();
+  });
+
+  it("is the one preview-reserved line whose task is open and unreleased", () => {
+    const line = reserved("T001", "2026-12-03T10:00:00Z");
+    expect(activePreviewReservation([line], [], REPO, openTasks)).toEqual(line);
+  });
+
+  it("is null once a preview-released line names the same repository and task", () => {
+    const line = reserved("T001", "2026-12-03T10:00:00Z");
+    const release = {
+      ts: "2026-12-03T10:05:00Z",
+      repository: REPO,
+      task: "T001",
+    };
+    expect(
+      activePreviewReservation([line], [release], REPO, openTasks),
+    ).toBeNull();
+  });
+
+  it("is null once the holder's task is no longer open, with no release line needed (F1: every close status frees it)", () => {
+    const line = reserved("T003", "2026-12-03T10:00:00Z");
+    expect(activePreviewReservation([line], [], REPO, openTasks)).toBeNull();
+  });
+
+  it("is the earliest unreleased, open-task line, regardless of array order", () => {
+    const early = reserved("T001", "2026-12-03T09:00:00Z");
+    const late = reserved("T002", "2026-12-03T10:00:00Z");
+    expect(
+      activePreviewReservation([late, early], [], REPO, openTasks),
+    ).toEqual(early);
+  });
+
+  it("breaks a tie on identical ts by the lower task number", () => {
+    const t1 = reserved("T001", "2026-12-03T10:00:00Z");
+    const t2 = reserved("T002", "2026-12-03T10:00:00Z");
+    expect(activePreviewReservation([t2, t1], [], REPO, openTasks)).toEqual(t1);
+  });
+
+  it("never matches another repository's lines", () => {
+    const line = reserved("T001", "2026-12-03T10:00:00Z");
+    expect(
+      activePreviewReservation([line], [], "majodali/other", openTasks),
+    ).toBeNull();
+  });
+
+  it("a reservation released, then re-reserved by another task at a later ts, is held by the new reservation", () => {
+    const first = reserved("T001", "2026-12-03T10:00:00Z");
+    const release = {
+      ts: "2026-12-03T10:05:00Z",
+      repository: REPO,
+      task: "T001",
+    };
+    const second = reserved("T002", "2026-12-03T10:06:00Z");
+    expect(
+      activePreviewReservation([first, second], [release], REPO, openTasks),
+    ).toEqual(second);
   });
 });
 
