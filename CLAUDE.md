@@ -82,7 +82,8 @@ shared by both entry points below), `planRegister/` (the GitHub App
 reader and writer), `fire/` (the scheduled-task fire check that runs
 after a write, P2-N048), `wake/` (the mailbox comment the watch tier
 wakes a session with, P5-N043), `marker/` (the version marker the
-view polls in place of a GitHub read, P2-N025 C3), `view/` (the web
+view polls in place of a GitHub read, P2-N025 C3), `webhook/` (the
+GitHub App's signed `push` webhook route, P2-N025 C5), `view/` (the web
 view), `auth.ts`,
 `serviceInfo.ts`, `localServer.ts` (local dev entry point), `lambda.ts`
 (AWS Lambda entry point). `template.yaml`

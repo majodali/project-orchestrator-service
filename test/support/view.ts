@@ -34,6 +34,7 @@ import type {
 import { PreviewDispatchError } from "../../src/planRegister/previewDispatch.js";
 import type { PreviewDispatch } from "../../src/planRegister/previewDispatch.js";
 import type {
+  StoredVersionMarker,
   VersionMarker,
   VersionMarkerData,
 } from "../../src/marker/s3Marker.js";
@@ -353,10 +354,17 @@ export class FakeVersionMarker implements VersionMarker {
     data: VersionMarkerData;
   }> = [];
   readonly presignCalls: Array<{ owner: string; repo: string }> = [];
-  /** Set to make the next `write` or `presignedUrl` call throw, as a
-   * real AWS failure would — cleared after it throws once. */
+  /** The marker's own current content, by `owner/repo` (node P2-N025,
+   * C5): merged with the same defaults `S3VersionMarker.write` applies
+   * (`version`/`unexpected` default to `null`), so `read` after a
+   * `write` behaves the same way the real S3 object would. */
+  readonly content = new Map<string, StoredVersionMarker>();
+  /** Set to make the next `write`, `presignedUrl` or `read` call
+   * throw, as a real AWS failure would — cleared after it throws
+   * once. */
   failNextWrite: string | undefined;
   failNextPresign: string | undefined;
+  failNextRead: string | undefined;
 
   async write(
     owner: string,
@@ -369,6 +377,11 @@ export class FakeVersionMarker implements VersionMarker {
       throw new Error(reason);
     }
     this.writes.push({ owner, repo, data });
+    this.content.set(`${owner}/${repo}`, {
+      version: null,
+      unexpected: null,
+      ...data,
+    });
   }
 
   async presignedUrl(owner: string, repo: string): Promise<string> {
@@ -379,6 +392,15 @@ export class FakeVersionMarker implements VersionMarker {
       throw new Error(reason);
     }
     return `https://fake-bucket.s3.fake-region.amazonaws.com/version/${owner}/${repo}.json?X-Amz-Signature=fake`;
+  }
+
+  async read(owner: string, repo: string): Promise<StoredVersionMarker | null> {
+    if (this.failNextRead !== undefined) {
+      const reason = this.failNextRead;
+      this.failNextRead = undefined;
+      throw new Error(reason);
+    }
+    return this.content.get(`${owner}/${repo}`) ?? null;
   }
 }
 

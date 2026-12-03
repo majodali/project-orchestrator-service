@@ -7,10 +7,18 @@
  * `GET /view/<owner>/<repo>/version` — no second API type, no public
  * object, no Lambda call per poll (the plan, decision A7 / D263).
  *
- * `version` and `unexpected` are the marker's own fields the
- * specification names for C4 (the held state's version number) and
- * C5 (a push the service did not make); this node writes neither, and
- * reads nothing into them here — `null` until those nodes land.
+ * `version` is the marker's own field the specification names for C4
+ * (the held state's version number); this node writes nothing into
+ * it, and reads nothing into it here — `null` until C4 lands.
+ *
+ * `unexpected` is written by node P2-N025, C5
+ * (src/webhook/route.ts), the only writer besides `write` itself:
+ * `write` always carries it through its `data` argument (`undefined`
+ * answers `null` below), so the service's own next write — the
+ * commit that answers the divergence, or simply the next unrelated
+ * one — clears whatever C5 set, exactly as the specification's "C5 —
+ * GitHub's notifications" asks ("before any write of the service's
+ * meets it").
  */
 
 import {
@@ -31,23 +39,54 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
  * push connection in place of polling ... not specified here"). */
 export const MARKER_URL_EXPIRES_SECONDS = 3600;
 
+/** An unexpected commit (node P2-N025, C5): a push to the default
+ * branch that touched an owned path and that the service did not
+ * make, noted when the push arrived. */
+export interface UnexpectedCommit {
+  sha: string;
+  at: string;
+  paths: readonly string[];
+}
+
 export interface VersionMarkerData {
   sha: string;
   writtenAt: string;
-  serviceSha: string;
+  /** The last SHA the service itself wrote, carried unchanged by a
+   * C5 write (src/webhook/route.ts): one of the two ways the webhook
+   * knows a push was its own (the specification of P2-N025, "C5 —
+   * GitHub's notifications"). `null` only when the service has never
+   * written this project's marker. */
+  serviceSha: string | null;
+  /** Set by a C5 write to report an unexpected commit; left out (not
+   * merely `undefined` with no effect) by every write `StateStore`
+   * makes, so it always answers `null` there. */
+  unexpected?: UnexpectedCommit | null;
 }
 
 /** Written by `StateStore` after every commit it makes (P2-N133's
  * `appendJournalLine` included: a journal-only commit still moves the
- * branch head, so the marker still needs to say so). */
+ * branch head, so the marker still needs to say so), and by the
+ * webhook route (C5) on an unexpected commit. */
 export interface VersionMarkerWriter {
   write(owner: string, repo: string, data: VersionMarkerData): Promise<void>;
 }
 
 /** Read by the view's page routes to hand the browser a URL it can
- * poll with no Lambda call (src/view/routes.ts). */
+ * poll with no Lambda call (src/view/routes.ts), and by the webhook
+ * route (C5) to learn the last SHA the service wrote before deciding
+ * whether a push was its own. */
 export interface VersionMarkerReader {
   presignedUrl(owner: string, repo: string): Promise<string>;
+  /** The marker's current content, read directly rather than through
+   * the presigned URL the browser uses. `null` when nothing has been
+   * written for this project yet. */
+  read(owner: string, repo: string): Promise<StoredVersionMarker | null>;
+}
+
+/** The marker object's own shape on disk: `VersionMarkerData` plus
+ * `version` (C4's field, `null` until that node lands). */
+export interface StoredVersionMarker extends VersionMarkerData {
+  version: number | null;
 }
 
 export type VersionMarker = VersionMarkerWriter & VersionMarkerReader;
@@ -103,5 +142,22 @@ export class S3VersionMarker implements VersionMarker {
       }),
       { expiresIn: MARKER_URL_EXPIRES_SECONDS },
     );
+  }
+
+  async read(owner: string, repo: string): Promise<StoredVersionMarker | null> {
+    let body: string;
+    try {
+      const res = await this.client.send(
+        new GetObjectCommand({
+          Bucket: this.bucket,
+          Key: markerKey(owner, repo),
+        }),
+      );
+      body = (await res.Body?.transformToString()) ?? "";
+    } catch (err) {
+      if (err instanceof Error && err.name === "NoSuchKey") return null;
+      throw err;
+    }
+    return JSON.parse(body) as StoredVersionMarker;
   }
 }

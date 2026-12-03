@@ -77,8 +77,10 @@ decision 2 of the rebuild plan, never a personal access token.
    and opens one for a branch that has none; and **Checks:
    Read-only**, so the view's header can show the check status of
    the commit it reads (without it the header says "unavailable" and
-   everything else works). No webhook is needed — uncheck "Active"
-   under Webhook, or leave the URL blank.
+   everything else works). Leave the Webhook section as it is for
+   now — uncheck "Active" or leave the URL blank — the service's own
+   route needs the deployed endpoint (Step 3) before it can be
+   pointed at it: see "Configure the GitHub webhook" under Step 3.
 2. Generate a private key for the App (App settings → **Generate a
    private key**) — this downloads a `.pem` file once; it cannot be
    downloaded again later.
@@ -125,6 +127,44 @@ export VIEW_TOKEN_SECRET_NAME=project-orchestrator-service/view-token   # from O
 `VIEW_TOKEN_SECRET_NAME` names the web view's token (node P2-N021).
 Without it the script warns, and `sam deploy` refuses the update for
 the missing `ViewTokenSecretName` parameter, which has no default.
+
+### Configure the GitHub webhook (O-N025-3, node P2-N025, C5)
+
+The App's Webhook (left unconfigured in Step 2, since the endpoint did
+not exist yet) now points at the service's own signed route,
+`POST /github/webhook`: a push to a served project's default branch
+that touches an owned path and that the service did not make shows in
+the view as an alert on the next poll (criterion 18). This is **owner
+action O-N025-3** — a credential only the owner holds — done once per
+App, any time after this step's first deploy.
+
+1. Mint the secret and store it, the same pattern as Step 1's token,
+   under the `agent/project-orchestrator*` prefix the function's
+   execution role already reads (template.yaml's `ReadFireTokens`
+   statement, shared with the fire and triager tokens — no template
+   change for this):
+
+   ```sh
+   WEBHOOK_SECRET=$(openssl rand -base64 32)
+   aws secretsmanager create-secret \
+     --region "$AWS_REGION" \
+     --name agent/project-orchestrator/github-webhook \
+     --secret-string "$WEBHOOK_SECRET"
+   ```
+
+2. On the App's settings page (Step 2) → **Webhook**: check
+   **Active**, set **Webhook URL** to `$ENDPOINT/github/webhook` and
+   **Content type** to `application/json`, and paste `$WEBHOOK_SECRET`
+   into **Secret**. Under **Permissions & events** → **Subscribe to
+   events**, check **Push** only.
+
+**Verify:** the App's **Advanced** settings page, **Recent Deliveries**
+— GitHub sends one test delivery when you save the webhook, and it
+shows **200**. A push to a served project's default branch that an
+agent session, not this App, makes by hand (R10's exercise) shows a
+`200` delivery here too, and the pushed project's version marker
+object (`version/<owner>/<repo>.json` in `PlanStateBucket`) carries a
+fresh `unexpected`.
 
 ### Adding a project (node P2-N054)
 

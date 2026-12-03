@@ -14,11 +14,16 @@
  *   carries one; otherwise (or once that URL answers 403, expired —
  *   there is no second mechanism to mint it a fresh one without a
  *   reload) `GET /view/<owner>/<repo>/version`, as every page polled
- *   before this node (criteria 6, 7). A second, independent poll of
- *   that same route, `versionPath()`, runs every `SAFETY_POLL_MS`
- *   regardless — the "safety poll" the specification of P2-N025
- *   names — so a commit made on GitHub by hand, which the marker is
- *   never told about, still reaches an open page (criterion 8).
+ *   before this node (criteria 6, 7). A commit made on GitHub by hand
+ *   reaches an open page through the same poll, not a second one: the
+ *   webhook route (node P2-N025, C5, src/webhook/route.ts) moves the
+ *   marker's own `sha` for a push that touches an owned path, so there
+ *   is no longer a "safety poll" of `versionPath()` on its own slower
+ *   interval — C5 removed it, the one GitHub read an open page used to
+ *   cause on its own (criterion 6's "zero" target, now exact).
+ * - When the marker names an unexpected commit (`unexpected`, C5) not
+ *   yet shown, a banner names its SHA and the owned paths it touched,
+ *   left until a later poll answers a different one or none.
  * - When the answered SHA differs from the page's own `data-sha`, it
  *   fetches the skeleton (`data-tree-base`, node P5-N020, X3) rather
  *   than the whole page and patches each existing row's badge, title,
@@ -137,24 +142,11 @@ export const POLL_MS = 3000;
 /** How long an action form waits for the service to answer before it
  * gives up and lets the owner try again (criterion 9). */
 export const ACTION_TIMEOUT_MS = 15000;
-/** The safety poll's own period (node P2-N025, C3; the specification
- * of P2-N025, "C3 — the view off GitHub"): a slower, independent
- * check of `versionPath()` — the one call that still reads GitHub
- * (src/view/routes.ts, src/planRegister/registerFetcher.ts's
- * `fetchDefaultBranch` and `resolveCommitSha`) — so a commit made on
- * GitHub by hand, which never updates the marker (only a write this
- * service makes does, src/model/store.ts), still reaches an open page
- * (criterion 8). Runs beside the marker poll below, not instead of
- * it: the marker poll alone would never notice a commit the marker
- * itself was never told about. Exported so a test can check the
- * stated bound without parsing the script. */
-export const SAFETY_POLL_MS = 60000;
 
 export const VIEW_APP_SCRIPT = `(function () {
   "use strict";
 
   var POLL_MS = ${POLL_MS};
-  var SAFETY_POLL_MS = ${SAFETY_POLL_MS};
   var ACTION_TIMEOUT_MS = ${ACTION_TIMEOUT_MS};
   var TEXT_FIELDS = 'input[type="text"], input:not([type]), textarea';
   var ACTION_FORMS = "form.decide, form.act";
@@ -872,26 +864,49 @@ export const VIEW_APP_SCRIPT = `(function () {
     }
   }
 
+  /** An unexpected commit the marker names (node P2-N025, C5):
+   * \`{sha, at, paths}\`, or falsy to clear a banner a previous poll
+   * showed (the service's own next write clears the marker's own
+   * field the same way, src/marker/s3Marker.ts). One banner, kept or
+   * removed by \`data-unexpected-sha\` so a repeated poll answering the
+   * same one does not duplicate it. */
+  function applyUnexpected(info) {
+    var shown = document.querySelector("[data-unexpected-alert]");
+    if (!info) {
+      if (shown && shown.parentNode) shown.parentNode.removeChild(shown);
+      return;
+    }
+    if (shown && shown.getAttribute("data-unexpected-sha") === info.sha) return;
+    if (!shown) {
+      var main = document.querySelector("main");
+      if (!main) return;
+      shown = document.createElement("p");
+      shown.className = "error";
+      shown.setAttribute("data-unexpected-alert", "");
+      main.insertBefore(shown, main.firstChild);
+    }
+    shown.setAttribute("data-unexpected-sha", info.sha);
+    shown.textContent =
+      "An unexpected commit, " +
+      info.sha.slice(0, 7) +
+      ", changed " +
+      info.paths.join(", ") +
+      " directly on GitHub, not through this service.";
+  }
+
   /** The main poll via \`versionPath()\` (the Lambda route, same as
    * every page before this node): the fallback once the marker URL
    * has expired, and the whole mechanism on a page with no marker
-   * configured. \`safety\`, set only by \`safetyPoll\` below, marks the
-   * request so the server answers it from its own slow, per-project
-   * cache (\`SAFETY_POLL_MS\`) rather than the fast one this call would
-   * otherwise share with the main poll — so the route's own GitHub
-   * reads stay flat at criterion 8's bound whatever the number of open
-   * tabs, each running this same interval on its own clock. */
-  function pollVersionPath(safety) {
-    var path = versionPath();
-    if (safety) {
-      path += (path.indexOf("?") === -1 ? "?" : "&") + "poll=safety";
-    }
-    fetch(path, { credentials: "same-origin" })
+   * configured. */
+  function pollVersionPath() {
+    fetch(versionPath(), { credentials: "same-origin" })
       .then(function (res) {
         return res.ok ? res.json() : null;
       })
       .then(function (data) {
-        if (data && data.sha) applySha(data.sha);
+        if (!data) return;
+        if (data.sha) applySha(data.sha);
+        applyUnexpected(data.unexpected);
       })
       .catch(function () {
         // Network error: the next tick tries again.
@@ -915,7 +930,9 @@ export const VIEW_APP_SCRIPT = `(function () {
         return res.ok ? res.json() : null;
       })
       .then(function (data) {
-        if (data && data.sha) applySha(data.sha);
+        if (!data) return;
+        if (data.sha) applySha(data.sha);
+        applyUnexpected(data.unexpected);
       })
       .catch(function () {
         // Network error, not necessarily expiry: keep trying the
@@ -933,26 +950,10 @@ export const VIEW_APP_SCRIPT = `(function () {
     }
   }
 
-  /** The safety poll (node P2-N025, C3, criterion 8): always via
-   * \`versionPath()\`, on its own slower interval, so a commit made on
-   * GitHub by hand still reaches an open page even while the main
-   * poll above is reading the marker and seeing nothing change.
-   * Skipped once \`markerExpired\`: the main poll already covers
-   * \`versionPath()\` at the faster \`POLL_MS\` cadence by then, so a
-   * second, slower check of the same route would only add Lambda
-   * calls with nothing left for it to catch sooner. */
-  function safetyPoll() {
-    if (!isLive() || markerExpired) return;
-    pollVersionPath(true);
-  }
-
   if (isLive()) {
     window.setInterval(function () {
       if (document.visibilityState === "visible") poll();
     }, POLL_MS);
-    window.setInterval(function () {
-      if (document.visibilityState === "visible") safetyPoll();
-    }, SAFETY_POLL_MS);
     document.addEventListener("visibilitychange", function () {
       if (document.visibilityState === "visible") poll();
     });
