@@ -511,6 +511,7 @@ describe("a verify claim's pull requests (P2-N087)", () => {
           merged: false,
           mergeable: true,
           mergeableState: "clean",
+          mergeCommitSha: null,
           checks: [
             { name: "build", conclusion: "success" },
             { name: "lint", conclusion: "failure" },
@@ -585,6 +586,7 @@ describe("a verify claim's pull requests (P2-N087)", () => {
           merged: false,
           mergeable: true,
           mergeableState: "clean",
+          mergeCommitSha: null,
           checks: [{ name: "build", conclusion: "success" }],
         },
         {
@@ -598,6 +600,7 @@ describe("a verify claim's pull requests (P2-N087)", () => {
           merged: false,
           mergeable: true,
           mergeableState: "clean",
+          mergeCommitSha: null,
           checks: [{ name: "build", conclusion: "success" }],
         },
       ],

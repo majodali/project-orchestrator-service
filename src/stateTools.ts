@@ -116,9 +116,16 @@ import {
   type PreviewDispatch,
 } from "./planRegister/previewDispatch.js";
 import { findPreviewDeploy, loadPreviewDeploys } from "./previewDeploys.js";
+import {
+  boundReading,
+  readPreview,
+  type PreviewReadRuntime,
+} from "./previewReading.js";
+import { ANSWER_BUDGETS } from "./model/answerBudgets.js";
 import { GithubFetchError } from "./planRegister/registerFetcher.js";
 import { requirePendingDocs } from "./pendingDocs.js";
 import { defaultFireRuntime } from "./fire/default.js";
+import { getFireToken } from "./fire/secrets.js";
 import {
   matchFiredFor,
   parseJournal,
@@ -190,6 +197,11 @@ export interface StateToolsOptions {
    * step's claim on a node with a preview configured. Production uses
    * the App. */
   previewDispatch?: PreviewDispatch;
+  /** Test-only: the preview reading's runtime (P2-N127) — the token
+   * read and the clock `preview_read` and a verify claim's own
+   * reading use. Production reads the token from Secrets Manager
+   * through `getFireToken`, which already caches it. */
+  previewRead?: PreviewReadRuntime;
   /** Test-only: the showcase file reader (P5-N056), for `task_close`'s
    * check that a showcase path is in the pull request's tree at its
    * head. Production uses the App. */
@@ -473,6 +485,12 @@ export function registerStateTools(
       const { owner, repo } = requireProject();
       return getDefaultPreviewDispatch(owner, repo);
     })();
+
+  const previewReadRuntime = (): PreviewReadRuntime =>
+    options.previewRead ?? {
+      getToken: (secretName: string) => getFireToken(secretName),
+      now,
+    };
 
   const showcaseFiles = (): ShowcaseFileReader =>
     options.showcaseFiles ?? getDefaultShowcaseFiles();
@@ -935,6 +953,166 @@ export function registerStateTools(
   );
 
   server.registerTool(
+    "preview_read",
+    {
+      title: "Read a preview",
+      description:
+        "Reads a pull request's preview for a reviewer (P2-N127): `GET /health`, " +
+        "the identity (commit, project, invoked qualifier) `service_identity` " +
+        "answers, the pull request's expected commit (its `merge_commit_sha`) " +
+        "and whether the two agree, and, when named, one further call's own " +
+        "result (D297: any tool the preview serves, writes included). Answers " +
+        "only for a check node whose `verify` task the calling session holds " +
+        "open, refusing any other node or caller by naming why; never carries " +
+        "the token. One reading per call: it polls nothing. A disagreeing " +
+        "commit is not an error — the answer names both commits and the " +
+        "seconds to wait before reading again.",
+      inputSchema: {
+        nodeId: nodeId.describe("The check node, or the node it verifies."),
+        session: z
+          .string()
+          .min(1)
+          .describe(
+            "Who is calling: must match the open verify task's own session " +
+              "(self-asserted, as every session in the journal is).",
+          ),
+        pullRequest: z
+          .string()
+          .optional()
+          .describe(
+            "Which of the verified node's pull requests to read; required " +
+              "when it carries more than one.",
+          ),
+        call: z
+          .object({
+            name: z.string().min(1),
+            arguments: z.record(z.string(), z.unknown()).optional(),
+          })
+          .optional()
+          .describe(
+            "One further tool call to make against the preview, after the " +
+              "identity call, answered as `call` under this answer's own budget.",
+          ),
+      },
+    },
+    async ({ nodeId: nId, session, pullRequest, call }) =>
+      run(async () => {
+        const read = await store().read();
+        if (read.state === null) {
+          return toolError(
+            `orchestration/state.json at ${read.sha} does not validate:\n${findingsText(read.findings)}`,
+          );
+        }
+        const state = read.state;
+        const named = state.nodes.find((n) => n.id === nId);
+        if (!named) return toolError(`no node ${nId}`);
+        const checkNode =
+          named.kind === "check"
+            ? named
+            : state.nodes.find(
+                (n) => n.kind === "check" && n.parent === named.id,
+              );
+        if (!checkNode) {
+          return toolError(
+            `${nId}: neither it nor its parent is a check node; preview_read ` +
+              "answers a reading only for a check node's own verify task",
+          );
+        }
+        const openTask = state.tasks.find(
+          (t) => t.node === checkNode.id && t.status === "open",
+        );
+        if (!openTask) {
+          return toolError(`${checkNode.id} has no open task`);
+        }
+        if (openTask.step !== "verify") {
+          return toolError(
+            `${checkNode.id}'s open task (${openTask.id}) is ${openTask.step}, not verify`,
+          );
+        }
+        if (!openTask.session || openTask.session !== session) {
+          return toolError(
+            `${checkNode.id}'s open task (${openTask.id}) was not opened by this session`,
+          );
+        }
+        const verifiedId = checkNode.parent;
+        if (verifiedId === null) {
+          return toolError(`${checkNode.id} has no parent to verify`);
+        }
+        const verified = state.nodes.find((n) => n.id === verifiedId);
+        if (!verified) return toolError(`no node ${verifiedId}`);
+        const refs = pullRequestsOf(state, verifiedId);
+        if (refs.length === 0) {
+          return toolError(`${verifiedId} has no pull request`);
+        }
+        let ref: string;
+        if (refs.length > 1) {
+          if (!pullRequest) {
+            return toolError(
+              `${verifiedId} has more than one pull request (${refs.join(", ")}); ` +
+                "name one as pullRequest",
+            );
+          }
+          if (!refs.includes(pullRequest)) {
+            return toolError(
+              `${pullRequest} is not one of ${verifiedId}'s pull requests (${refs.join(", ")})`,
+            );
+          }
+          ref = pullRequest;
+        } else {
+          ref = refs[0]!;
+          if (pullRequest && pullRequest !== ref) {
+            return toolError(
+              `${pullRequest} is not one of ${verifiedId}'s pull requests (${ref})`,
+            );
+          }
+        }
+        const [owner, repo] = repositoryOf(verified, state).split("/") as [
+          string,
+          string,
+        ];
+        const loaded = loadPreviewDeploys();
+        if (!loaded.ok) {
+          return toolError(`preview not checked: ${loaded.missing.join("; ")}`);
+        }
+        const deploy = findPreviewDeploy(loaded.deploys, owner, repo);
+        if (!deploy) {
+          return toolError(`no PREVIEW_DEPLOYS item for ${owner}/${repo}`);
+        }
+        if (!deploy.tokenSecret || !deploy.projectPath) {
+          return toolError(
+            `${owner}/${repo}: no reading configured (PREVIEW_DEPLOYS has no ` +
+              "token secret and project path for it)",
+          );
+        }
+        const expectedCommit = await (async (): Promise<string | null> => {
+          try {
+            const details = await pullRequestDetails().describe([ref]);
+            return (
+              details.readable.find((d) => d.ref === ref)?.mergeCommitSha ??
+              null
+            );
+          } catch {
+            return null;
+          }
+        })();
+        const reading = await readPreview(
+          {
+            endpoint: deploy.endpoint,
+            projectPath: deploy.projectPath,
+            tokenSecret: deploy.tokenSecret,
+          },
+          expectedCommit,
+          ref,
+          previewReadRuntime(),
+          call,
+        );
+        return ok({
+          ...boundReading(reading, ANSWER_BUDGETS.previewReading.bytes!),
+        });
+      }),
+  );
+
+  server.registerTool(
     "node_update",
     {
       title: "Update a node",
@@ -1232,6 +1410,7 @@ export function registerStateTools(
         });
         continue;
       }
+      let entry: Record<string, unknown>;
       try {
         await previewDispatch().dispatch({
           owner: deploy.owner,
@@ -1239,7 +1418,7 @@ export function registerStateTools(
           workflowFile: deploy.workflowFile,
           pullRequestNumber: pr.number,
         });
-        runs.push({
+        entry = {
           pullRequest: ref,
           endpoint: deploy.endpoint,
           workflow: `${deploy.owner}/${deploy.repo} ${deploy.workflowFile}`,
@@ -1248,17 +1427,46 @@ export function registerStateTools(
           note:
             "workflow_dispatch answers no run identifier; the run takes a " +
             "moment to appear in the list at runsUrl. The service does not poll for it.",
-        });
+        };
       } catch (err) {
-        runs.push({
+        entry = {
           pullRequest: ref,
           endpoint: deploy.endpoint,
           workflow: `${deploy.owner}/${deploy.repo} ${deploy.workflowFile}`,
           dispatched: false,
           error: describeError(err),
           manualDispatch,
-        });
+        };
       }
+      // Criterion 8: a reading nested in this entry, after its own
+      // dispatch — only when a reading is configured for this
+      // repository (criterion 9: otherwise this entry, and this
+      // whole claim, answers exactly as before this node) — bounded
+      // by `ANSWER_BUDGETS.claimReading` and never a named call
+      // (that is `preview_read`'s alone). A reading that throws is
+      // never let fail the claim.
+      if (deploy.tokenSecret && deploy.projectPath) {
+        try {
+          const expectedCommit = known?.mergeCommitSha ?? null;
+          const reading = await readPreview(
+            {
+              endpoint: deploy.endpoint,
+              projectPath: deploy.projectPath,
+              tokenSecret: deploy.tokenSecret,
+            },
+            expectedCommit,
+            ref,
+            previewReadRuntime(),
+          );
+          entry.reading = boundReading(
+            reading,
+            ANSWER_BUDGETS.claimReading.bytes!,
+          );
+        } catch (err) {
+          entry.reading = { reason: describeError(err) };
+        }
+      }
+      runs.push(entry);
     }
     return { preview: runs };
   };

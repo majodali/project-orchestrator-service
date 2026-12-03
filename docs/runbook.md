@@ -1704,6 +1704,30 @@ list instead and says the run takes a moment to appear there; the
 service does not poll for it. Only `task_open` ever dispatches —
 reading the offered work with `task_next` cannot start a deployment.
 
+**A reading, and `preview_read` (node P2-N127).** A `PREVIEW_DEPLOYS`
+item may carry a fourth and fifth field as a pair,
+`|<token secret>|<project path>` — the preview's own bearer-token
+secret name and the `<owner>/<repo>` it serves — so the service can
+answer a reading: `GET /health`, the commit `service_identity`
+answers, the pull request's expected commit (`merge_commit_sha`), and
+whether the two agree. `preview_read` answers one for a reviewer, for
+a check node whose `verify` task the calling session holds open; a
+verify claim's own `preview[]` entry carries one too, with no named
+call. A three-field item has no reading configured, exactly as
+before this node (criterion 9). The token is read at run time from
+Secrets Manager, the same way the fire check's own token is
+(`src/fire/secrets.ts`), through the function's execution role's
+`ReadPreviewToken` statement (template.yaml) — scoped to the
+secret-name prefix `project-orchestrator-service-preview/`, nothing
+beyond the preview deployment's own secrets. **A preview token
+secret's name must start with that prefix**, or the function's
+execution role cannot read it and every reading answers that the
+secret read was denied; O-prev-3's own secret,
+`project-orchestrator-service-preview/mcp-auth-token`, already does.
+This needs no change to `docs/deploy-role-permissions.md`: the inline
+policy is written by CloudFormation's own `iam:PutRolePolicy` call, as
+`ReadFireTokens` already is.
+
 This deployment's own one item, once O-prev-6 below sets it:
 
 ```
