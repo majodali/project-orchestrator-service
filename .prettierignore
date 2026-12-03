@@ -16,6 +16,15 @@ package-lock.json
 # emphasis-style rewriting or it stops being a verbatim copy.
 test/fixtures/plan-register.sample.md
 
+# A byte-for-byte copy of the coordinating repository's real
+# orchestration/state.json at commit f2c9d46 (the view's preview
+# fixture, src/view/preview/fixtureSet.ts, node P5-N063): formatted by
+# that repository's own `plan-state render`, which always expands an
+# array onto its own lines, not by Prettier's shorter-line collapsing.
+# Reformatting it here would make it drift from the real commit for
+# no reason other than this repository's own style config.
+test/fixtures/state.f2c9d46.json
+
 # A byte-for-byte copy of majodali/methodology-tools' real
 # docs/backlog.md (test/modelImportBacklog.test.ts's fixture, node
 # P4-N044) — must stay untouched by Prettier's Markdown rewriting or

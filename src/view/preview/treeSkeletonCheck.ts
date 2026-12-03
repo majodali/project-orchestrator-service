@@ -20,10 +20,14 @@
  *   1. toggling a node's fold by hand, then a real reload (no
  *      `?open=`), keeps that fold: the server's own default is
  *      overridden by what `localStorage` remembers;
- *   2. visiting `?open=all` remembers "all" as the new preference,
- *      and a further plain reload still shows every node open, with
- *      "everything" marked as the active mode, though the server's
- *      own default for a plain reload is "owner";
+ *   2. visiting `?open=all` remembers every node's own open state as
+ *      the new preference, and a further plain reload still shows
+ *      every node open, though the server's own default for a plain
+ *      reload is "owner" (node P5-N063, C1, retired the page's
+ *      visible fold-mode links this check used to read an "active
+ *      mode" from; what survives a reload is each node's own
+ *      open/closed state, never a named mode — D451, RU-014 by
+ *      analogy);
  *   3. a background update (a commit made while the tab is open, no
  *      typed text, no node added or removed) fetches the skeleton
  *      (`/api/tree`), not the whole page.
@@ -239,13 +243,6 @@ async function foldOf(page: Page, nodeId: string): Promise<boolean | null> {
   }, nodeId);
 }
 
-async function activeMode(page: Page): Promise<string | null> {
-  return page.evaluate(() => {
-    const el = document.querySelector("strong[data-open-mode]");
-    return el ? el.getAttribute("data-open-mode") : null;
-  });
-}
-
 async function main(): Promise<void> {
   process.env.VIEW_TOKEN = VIEW_TOKEN;
   process.env.MCP_PROJECT = "majodali/project-orchestrator";
@@ -326,10 +323,6 @@ async function main(): Promise<void> {
         "a plain reload after visiting '?open=all' still shows every node open",
         (await foldOf(page, "P1-N001")) === true &&
           (await foldOf(page, "P1-N010")) === true,
-      );
-      check(
-        "'everything' reads as the active mode, not the server's own 'owner' default",
-        (await activeMode(page)) === "all",
       );
 
       await context.close();

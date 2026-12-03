@@ -112,28 +112,31 @@ export const PAGE_CSS = [
   ".stage{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}",
   ".badge{display:inline-block;font-size:12px;line-height:1.4;padding:0 8px;border-radius:10px;border:1px solid currentColor;white-space:nowrap;vertical-align:middle}",
   ".c-done{color:var(--done)}.c-gated{color:var(--owner)}.c-blocked{color:var(--err)}.c-in-flight,.c-in-progress{color:var(--progress)}.c-waiting{color:var(--pending)}.c-actionable{color:var(--ready)}.c-parked,.c-paused{color:var(--muted)}",
-  ".legend{list-style:none;display:flex;flex-wrap:wrap;gap:4px 14px;padding:0;margin:0 0 10px;font-size:13px;color:var(--muted)}",
   "ul.tree{list-style:none;margin:0;padding:0;background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden}",
   "ul.tree ul{list-style:none;margin:0 0 0 10px;padding:0 0 0 10px;border-left:1px solid var(--line)}",
   "ul.tree li{margin:0}",
   "ul.tree>li+li{border-top:1px solid var(--line)}",
-  "summary,.leaf{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;padding:6px 10px;cursor:pointer;list-style:none}",
-  ".leaf{cursor:auto;padding-left:36px}",
+  // One line per row (node P5-N063, C1, criteria 1-3): tight padding
+  // and line-height instead of the old two-line row.
+  "summary,.leaf{display:flex;flex-wrap:nowrap;align-items:center;gap:6px;padding:3px 10px;line-height:1.3;cursor:pointer;list-style:none;overflow:hidden}",
+  ".leaf{cursor:auto;padding-left:34px}",
   "summary::-webkit-details-marker{display:none}",
-  "summary::before{content:'\\25B8';flex:none;width:18px;font-size:18px;line-height:22px;color:var(--muted);transition:transform .1s}",
+  "summary::before{content:'\\25B8';flex:none;width:16px;font-size:16px;line-height:20px;color:var(--muted);transition:transform .1s}",
   "details[open]>summary::before{transform:rotate(90deg)}",
   "summary:hover,.leaf:hover{background:var(--soft)}",
-  ".row-title{font-weight:600}",
-  ".row-outcome{flex-basis:100%;padding-left:26px;font-size:14px;color:var(--muted)}",
-  ".leaf .row-outcome{padding-left:0}",
-  ".hold{flex-basis:100%;padding-left:26px;font-size:13px;color:var(--owner)}",
-  ".leaf .hold{padding-left:0}",
+  ".row-title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
   ".counts{margin:0;font-size:14px}",
   ".flag{display:inline-block;font-size:12px;padding:0 7px;border-radius:10px;color:#fff}",
-  ".f-owner{background:var(--owner)}.f-flight{background:var(--progress)}",
-  ".f-ready{background:var(--ready)}.f-quasi{background:var(--done)}",
-  ".f-quasi-strong{background:var(--owner)}",
   ".f-changed{background:var(--pending)}",
+  // The decision count badge (criterion 4: at most two text elements
+  // besides the title — the identifier, and this count).
+  ".dcount{display:inline-block;flex:none;font-size:12px;line-height:1.4;padding:0 6px;border-radius:9px;background:var(--owner);color:#fff}",
+  // D222's quasi-status, kept as a visual edge, not a text flag
+  // (D438's "Nine classes six marks"): a green edge for a node that
+  // simply advanced, the stronger owner colour for one whose own task
+  // closed `needs-judgment` or `blocked`.
+  "li[data-node][data-quasi]>summary,li[data-node][data-quasi]>.leaf{box-shadow:inset 3px 0 0 var(--done)}",
+  "li[data-node][data-quasi-strong]>summary,li[data-node][data-quasi-strong]>.leaf{box-shadow:inset 3px 0 0 var(--owner)}",
   "[data-attention-control]{margin:0 0 10px}",
   "[data-next-attention]{font-size:14px;padding:6px 12px}",
   "[data-next-attention][disabled]{opacity:.5;cursor:default}",
@@ -205,6 +208,28 @@ export const PAGE_CSS = [
   "li[data-node].dep-required-by-indirect>summary,li[data-node].dep-required-by-indirect>.leaf{box-shadow:inset 3px 0 0 color-mix(in srgb,var(--dep-required-by) 45%,var(--card));background:color-mix(in srgb,var(--dep-required-by) 5%,var(--card))}",
   "button.linklike{background:none;border:none;color:var(--link);padding:0;font:inherit;font-size:inherit;cursor:pointer;text-decoration:none}",
   "button.linklike:hover{text-decoration:underline}",
+  // Screen-reader-only: the page's one heading, kept for a document
+  // outline with no visible text (node P5-N063, C1: band 1 replaces
+  // the visible title).
+  ".visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}",
+  // The landing page's three bands (node P5-N063, C1, criterion 1):
+  // the page itself never scrolls; band 3 (`main.band3`) fills what
+  // bands 1 and 2 leave, and its own tree and panel scroll on their
+  // own instead.
+  "body.landing{margin:0;padding:0;height:100vh;overflow:hidden;display:flex;flex-direction:column}",
+  ".band1{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;padding:4px 16px;border-bottom:1px solid var(--line);background:var(--card);max-height:40px;overflow:hidden}",
+  ".band1 [data-project-select]{margin:0}",
+  ".band2{flex:none}",
+  ".chips{display:flex;flex-wrap:nowrap;gap:6px}",
+  ".chip{font-size:12px;padding:2px 9px;border-radius:12px}",
+  ".provenance{font-size:12px;color:var(--muted);margin-left:auto}",
+  ".provenance summary{cursor:pointer;list-style:none}",
+  ".provenance summary::-webkit-details-marker{display:none}",
+  ".provenance-body{position:absolute;top:44px;right:16px;z-index:1;padding:8px 12px;background:var(--card);border:1px solid var(--line);border-radius:8px;font-size:13px;max-width:min(480px,calc(100vw - 32px))}",
+  "main.band3{flex:1;min-height:0;display:flex;flex-direction:column;padding:10px 16px;overflow:hidden}",
+  "main.band3 .split{flex:1;min-height:0}",
+  "body.landing .split>section{height:100%;overflow:auto}",
+  "body.landing aside[data-node-panel]{position:static;top:auto;max-height:none;height:100%;overflow:auto}",
   "@media (prefers-color-scheme:dark){:root{--fg:#e6edf3;--muted:#9198a1;--bg:#0d1117;--card:#151b23;--line:#3d444d;--soft:#212830;--link:#4493f8;--done:#3fb950;--owner:#f0883e;--progress:#4493f8;--pending:#ab7df8;--ready:#9198a1;--err:#ff7b72;--dep-requires:#22d3ee;--dep-required-by:#f472b6}}",
 ].join("\n");
 
@@ -390,7 +415,7 @@ export const VIEW_APP_SCRIPT_PATH = "/view/app.js";
 export function pageShell(
   title: string,
   body: string,
-  options: { script?: boolean } = {},
+  options: { script?: boolean; bodyClass?: string } = {},
 ): string {
   return [
     "<!doctype html>",
@@ -404,7 +429,9 @@ export function pageShell(
       ? `<script src="${VIEW_APP_SCRIPT_PATH}" defer></script>`
       : "",
     "</head>",
-    "<body>",
+    options.bodyClass
+      ? `<body class="${escapeHtml(options.bodyClass)}">`
+      : "<body>",
     body,
     "</body>",
     "</html>",

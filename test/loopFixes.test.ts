@@ -234,8 +234,12 @@ describe("a hold or a park above", () => {
       },
     );
     const html = await res.text();
+    // Node P5-N063 (C1) keeps which ancestor pauses a node as an
+    // attribute, no longer a text note on the row (criterion 4): the
+    // row carries no text besides its title, its identifier and, were
+    // it present, a decision count.
     expect(html).toContain('data-paused-by="P2-N001"');
-    expect(html).toContain("paused by Another line (P2-N001), parked");
+    expect(html).not.toContain("paused by Another line");
   });
 });
 
