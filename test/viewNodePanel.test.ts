@@ -716,6 +716,100 @@ describe("the node panel's iterations (P5-N057)", () => {
     expect(latest).toContain('data-iteration-open="verify"');
   });
 
+  it("pairs each round with the verify task that judged it, not by position (T633 rework)", async () => {
+    const state = sampleState();
+    const nodeId = "P1-N030";
+    state.nodes.push(
+      node({
+        id: nodeId,
+        title: "A node reworked once, re-asked along the way",
+        stage: "done",
+        done: "2026-10-30",
+      }),
+    );
+    state.nodes.push(
+      node({
+        id: CHECK_ID,
+        kind: "check",
+        title: "Verification",
+        stage: "done",
+        parent: nodeId,
+        outcome: null,
+        done: "2026-10-30",
+      }),
+    );
+    state.tasks.push(
+      task({
+        id: "T500",
+        node: nodeId,
+        summary: "First attempt.",
+        opened: "2026-10-28T10:00:00Z",
+        closed: "2026-10-28T11:00:00Z",
+      }),
+      // Re-asked of the owner before it could judge the round: no
+      // judgement of its own, so it must not consume the round's
+      // slot in the pairing.
+      task({
+        id: "T501",
+        node: CHECK_ID,
+        step: "verify",
+        role: "reviewer",
+        status: "needs-judgment",
+        summary: "Needs the owner before criterion 1 can be judged.",
+        opened: "2026-10-28T11:00:00Z",
+        closed: "2026-10-28T12:00:00Z",
+      }),
+      // The re-offered verify that actually judged the first round,
+      // once the owner answered.
+      task({
+        id: "T502",
+        node: CHECK_ID,
+        step: "verify",
+        role: "reviewer",
+        status: "blocked",
+        summary: "Criterion 1 was not met.",
+        opened: "2026-10-28T13:00:00Z",
+        closed: "2026-10-28T14:00:00Z",
+      }),
+      task({
+        id: "T503",
+        node: nodeId,
+        summary: "Second attempt, the rework.",
+        opened: "2026-10-29T10:00:00Z",
+        closed: "2026-10-29T11:00:00Z",
+      }),
+      task({
+        id: "T504",
+        node: CHECK_ID,
+        step: "verify",
+        role: "reviewer",
+        summary: "Every criterion was met.",
+        opened: "2026-10-29T11:00:00Z",
+        closed: "2026-10-29T12:00:00Z",
+      }),
+    );
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), panelPath(nodeId));
+
+    // Pairing by position would give the first round T501 (still
+    // needing the owner, no judgement) and the second round T502
+    // ("not met", really the first round's own result), dropping
+    // T503's "met" — the actual second-round judgement — entirely.
+    expect(html).toContain("Earlier iterations (1)");
+    const foldedAt = html.indexOf("data-iterations-earlier");
+    const folded = html.slice(foldedAt);
+    expect(folded).toContain('data-iteration-number="1"');
+    expect(folded).toContain("not met");
+    expect(folded).not.toContain("needs-judgment");
+    const latestAt = html.indexOf("data-iteration-latest");
+    const latest = html.slice(latestAt, foldedAt);
+    expect(latest).toContain('data-iteration-number="2"');
+    expect(latest).toContain('data-iteration-verify="met"');
+    expect(latest).toContain("Every criterion was met.");
+  });
+
   it("says which half is open and for how long, for an iteration in progress", async () => {
     const state = sampleState();
     const nodeId = "P1-N030";

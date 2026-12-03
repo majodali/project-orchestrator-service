@@ -212,6 +212,32 @@ function byOpened(a: Task, b: Task): number {
   );
 }
 
+/** One round's verify task, out of every verify task the check child
+ * ever carried (T633, the rework of this node's own first attempt):
+ * a round can be re-asked of the owner (`needs-judgment`) or time out
+ * (`stale`) one or more times before it closes `closed` or `blocked`
+ * — the task that actually judged the round — or, while still
+ * unresolved, it is the most recent of those re-asks, standing in for
+ * the round until one does. Pairing verify tasks with execute tasks
+ * positionally, one per closed execute, let a re-ask or a stale
+ * timeout consume a slot meant for the next round's own judgement,
+ * shifting or dropping every pairing after it. */
+function roundVerifies(verifyTasks: readonly Task[]): Task[] {
+  const rounds: Task[] = [];
+  let unresolved: Task[] = [];
+  for (const verify of verifyTasks) {
+    unresolved.push(verify);
+    if (verify.status === "closed" || verify.status === "blocked") {
+      rounds.push(verify);
+      unresolved = [];
+    }
+  }
+  if (unresolved.length > 0) {
+    rounds.push(unresolved[unresolved.length - 1]!);
+  }
+  return rounds;
+}
+
 /** A node's own tasks split into preparation (every non-`execute` step
  * task: a plan or specify before the first execute, by far the usual
  * case, and any other step found directly on a work node) and its
@@ -225,17 +251,19 @@ function iterationsOf(
   const prep = own.filter((t) => t.step !== "execute");
   const executeTasks = own.filter((t) => t.step === "execute");
   const check = (children.get(node.id) ?? []).find((c) => c.kind === "check");
-  const verifyTasks = check
-    ? state.tasks
-        .filter((t) => t.node === check.id && t.step === "verify")
-        .sort(byOpened)
-    : [];
-  let verifyIdx = 0;
+  const rounds = roundVerifies(
+    check
+      ? state.tasks
+          .filter((t) => t.node === check.id && t.step === "verify")
+          .sort(byOpened)
+      : [],
+  );
+  let roundIdx = 0;
   const iterations = executeTasks.map((execute, i): Iteration => {
     let verify: Task | null = null;
     if (execute.status === "closed") {
-      verify = verifyTasks[verifyIdx] ?? null;
-      verifyIdx += 1;
+      verify = rounds[roundIdx] ?? null;
+      roundIdx += 1;
     }
     return { number: i + 1, execute, verify };
   });
