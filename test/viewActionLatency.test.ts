@@ -10,6 +10,8 @@ import {
   FakePullRequests,
   FakeRepository,
   NOW,
+  OWNER,
+  REPO,
   SHA_A,
   validCookie,
   viewEnv,
@@ -160,7 +162,7 @@ describe("the round trips the owner's click causes, by part", () => {
         fire,
       },
     });
-    const res = await post(app, "/view/decision/D001/close", {
+    const res = await post(app, `/view/${OWNER}/${REPO}/decision/D001/close`, {
       chosen: "git",
     });
     expect(res.status).toBe(200);
@@ -211,7 +213,7 @@ describe("the round trips the owner's click causes, by part", () => {
         fire,
       },
     });
-    const res = await post(app, "/view/node/P1-N001/action", {
+    const res = await post(app, `/view/${OWNER}/${REPO}/node/P1-N001/action`, {
       action: "lift-hold",
       note: "plan reviewed",
     });
@@ -244,7 +246,10 @@ describe("the round trips the owner's click causes, by part", () => {
     const app = createApp({ view: { reader: repo, now: () => NOW } });
     const before = counts(repo);
     const sha = repo.heads.get("main")!;
-    const res = await get(app, `/view/node/P1-N003?committed=${sha}`);
+    const res = await get(
+      app,
+      `/view/${OWNER}/${REPO}/node/P1-N003?committed=${sha}`,
+    );
     expect(res.status).toBe(200);
     const after = counts(repo);
     // resolve + read(state) + read(journal, for the open

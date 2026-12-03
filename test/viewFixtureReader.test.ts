@@ -14,6 +14,8 @@ import {
 import { COMMIT_D4CBB7E, FILES_D4CBB7E } from "./support/fixturesd4cbb7e.js";
 import {
   FAKE_VIEW_TOKEN,
+  OWNER,
+  REPO,
   attributeText,
   expectLinksPinned,
   expectViewHeaders,
@@ -140,7 +142,11 @@ describe("previewViewOptions", () => {
 });
 
 describe("the preview serves the three reference pages from the directory", () => {
-  const PAGES = ["/view", "/view/node/P2-N021", "/view/task/T094"];
+  const PAGES = [
+    `/view/${OWNER}/${REPO}`,
+    `/view/${OWNER}/${REPO}/node/P2-N021`,
+    `/view/${OWNER}/${REPO}/task/T094`,
+  ];
 
   it.each(PAGES)(
     "%s answers 200 with the SHA in the header, the limit line and pinned links",

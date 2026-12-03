@@ -10,16 +10,27 @@ import { describeCondition } from "../watch/schema.js";
 import { escapeHtml, viewLink, type PageCommit } from "./html.js";
 import type { FailedWatch } from "./mergeWatchFailures.js";
 
-export function nodePagePath(id: string): string {
-  return `/view/node/${encodeURIComponent(id)}`;
+/** A project's own view paths live under this base (P2-N057, criterion
+ * 2): `/view/<owner>/<repo>`. */
+export function projectPath(owner: string, repo: string): string {
+  return `/view/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
 }
 
-export function taskPagePath(id: string): string {
-  return `/view/task/${encodeURIComponent(id)}`;
+export function nodePagePath(owner: string, repo: string, id: string): string {
+  return `${projectPath(owner, repo)}/node/${encodeURIComponent(id)}`;
 }
 
-export function nodeHref(id: string, requestedRef: string | undefined): string {
-  return viewLink(nodePagePath(id), requestedRef);
+export function taskPagePath(owner: string, repo: string, id: string): string {
+  return `${projectPath(owner, repo)}/task/${encodeURIComponent(id)}`;
+}
+
+export function nodeHref(
+  owner: string,
+  repo: string,
+  id: string,
+  requestedRef: string | undefined,
+): string {
+  return viewLink(nodePagePath(owner, repo, id), requestedRef);
 }
 
 /** The node panel's call (P5-N017, X1), under the scheme D225
@@ -94,7 +105,7 @@ function failedWatchLine(w: FailedWatch, commit: PageCommit): string {
               : escapeHtml(f.name),
           )
           .join(", ");
-  return `<li data-merge-watch-failed="${escapeHtml(w.decision)}"><code>${escapeHtml(w.repository)}</code>@<code>${escapeHtml(w.sha.slice(0, 7))}</code>: <span class="checks-failing">${failing}</span>, node <a href="${escapeHtml(nodeHref(w.node, commit.requestedRef))}">${escapeHtml(w.node)}</a></li>`;
+  return `<li data-merge-watch-failed="${escapeHtml(w.decision)}"><code>${escapeHtml(w.repository)}</code>@<code>${escapeHtml(w.sha.slice(0, 7))}</code>: <span class="checks-failing">${failing}</span>, node <a href="${escapeHtml(nodeHref(commit.owner, commit.repo, w.node, commit.requestedRef))}">${escapeHtml(w.node)}</a></li>`;
 }
 
 /** Every open `merge-watch-failed` report beside the commit-check line

@@ -7,6 +7,8 @@ import { sampleState, stateJson } from "./support/states.js";
 import {
   FakeRepository,
   NOW,
+  OWNER,
+  REPO,
   SHA_A,
   SHA_B,
   validCookie,
@@ -130,7 +132,7 @@ describe("the view's content-security policy (D085)", () => {
 describe("the tree, node and task pages", () => {
   it("load the view's script from its own path, with no inline script", async () => {
     const app = createApp({ view: { reader: sampleRepo(), now: () => NOW } });
-    const res = await app.request("/view", {
+    const res = await app.request(`/view/${OWNER}/${REPO}`, {
       headers: { Cookie: validCookie() },
     });
     const html = await res.text();
@@ -140,14 +142,14 @@ describe("the tree, node and task pages", () => {
 
   it("marks the header live at the default branch, and not live at a named ref", async () => {
     const app = createApp({ view: { reader: sampleRepo(), now: () => NOW } });
-    const live = await app.request("/view", {
+    const live = await app.request(`/view/${OWNER}/${REPO}`, {
       headers: { Cookie: validCookie() },
     });
-    expect(await live.text()).toContain('<header data-live="true">');
+    expect(await live.text()).toContain('<header data-live="true"');
 
-    const pinned = await app.request(`/view?ref=${SHA_A}`, {
+    const pinned = await app.request(`/view/${OWNER}/${REPO}?ref=${SHA_A}`, {
       headers: { Cookie: validCookie() },
     });
-    expect(await pinned.text()).toContain('<header data-live="false">');
+    expect(await pinned.text()).toContain('<header data-live="false"');
   });
 });

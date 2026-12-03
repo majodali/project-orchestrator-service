@@ -77,7 +77,7 @@ function all(html: string, attribute: string): string[] {
 
 describe("the tree page's panel container", () => {
   it("carries a hidden panel, its fetch base under the path scheme, and a select hook on every title", async () => {
-    const { html } = await get(appOver(sampleRepo()), "/view");
+    const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
     expect(html).toContain(
       `<aside data-node-panel hidden data-panel-base="/view/${OWNER}/${REPO}/api/node/" data-changed-since-base="/view/${OWNER}/${REPO}/api/changed-since/">`,
     );
@@ -119,7 +119,10 @@ describe("GET /view/<owner>/<repo>/api/node/<id>", () => {
   it("surfaces what needs the owner and the criteria far closer to the top than the node page does", async () => {
     const repo = sampleRepo();
     const { html: panel } = await get(appOver(repo), panelPath("P1-N003"));
-    const { html: nodePage } = await get(appOver(repo), "/view/node/P1-N003");
+    const { html: nodePage } = await get(
+      appOver(repo),
+      `/view/${OWNER}/${REPO}/node/P1-N003`,
+    );
     const panelFirstAction = panel.indexOf("data-hold");
     const pageFirstAction = nodePage.indexOf("data-hold");
     expect(panelFirstAction).toBeGreaterThanOrEqual(0);

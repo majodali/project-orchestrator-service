@@ -14,6 +14,8 @@ import {
   FakePullRequests,
   FakeRepository,
   NOW,
+  OWNER,
+  REPO,
   SHA_A,
   validCookie,
   viewEnv,
@@ -167,7 +169,7 @@ describe("a failed verification", () => {
     expect(nodeActions(s.nodes.find((n) => n.id === "P1-N002")!)).toEqual([
       "accept-review",
     ]);
-    const page = await app.request("/view/node/P1-N003", {
+    const page = await app.request(`/view/${OWNER}/${REPO}/node/P1-N003`, {
       headers: { Cookie: validCookie() },
     });
     const html = await page.text();
@@ -175,14 +177,17 @@ describe("a failed verification", () => {
     expect(html).toContain("starts without you");
     expect(html).not.toContain('data-node-action="lift-hold"');
     // The view refuses the lift even when it is posted by hand.
-    const lift = await app.request("/view/node/P1-N003/action", {
-      method: "POST",
-      headers: {
-        Cookie: validCookie(),
-        "Content-Type": "application/x-www-form-urlencoded",
+    const lift = await app.request(
+      `/view/${OWNER}/${REPO}/node/P1-N003/action`,
+      {
+        method: "POST",
+        headers: {
+          Cookie: validCookie(),
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({ action: "lift-hold", note: "" }).toString(),
       },
-      body: new URLSearchParams({ action: "lift-hold", note: "" }).toString(),
-    });
+    );
     expect(lift.status).not.toBe(303);
     expect(
       stateAtHead(repo).nodes.find((n) => n.id === "P1-N003")!.hold,
@@ -347,17 +352,20 @@ describe("commits on a pull request after its task closed", () => {
     const prs = new FakePullRequests();
     const app = await executed(repo, prs);
     prs.set(PR, { headSha: HEAD_2 });
-    const res = await app.request("/view/node/P1-N002/action", {
-      method: "POST",
-      headers: {
-        Cookie: validCookie(),
-        "Content-Type": "application/x-www-form-urlencoded",
+    const res = await app.request(
+      `/view/${OWNER}/${REPO}/node/P1-N002/action`,
+      {
+        method: "POST",
+        headers: {
+          Cookie: validCookie(),
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({
+          action: "accept-review",
+          note: "",
+        }).toString(),
       },
-      body: new URLSearchParams({
-        action: "accept-review",
-        note: "",
-      }).toString(),
-    });
+    );
     expect(res.status).not.toBe(303);
     expect(await res.text()).toContain("commits made after T001 closed");
     expect(prs.merges).toEqual([]);
@@ -386,7 +394,7 @@ describe("a node gated under a paused line", () => {
     expect(classes.get("P1-N001")).toBe("blocked");
     expect(classes.get("P1-N002")).toBe("paused");
     const app = appOver(repoWith(state));
-    const page = await app.request("/view", {
+    const page = await app.request(`/view/${OWNER}/${REPO}`, {
       headers: { Cookie: validCookie() },
     });
     const html = await page.text();

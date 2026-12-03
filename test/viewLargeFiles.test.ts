@@ -160,7 +160,7 @@ afterEach(() => {
 
 async function taskPage(reader: GithubAppRegisterFetcher) {
   const app = createApp({ view: { reader, now: () => NOW } });
-  const res = await app.request("/view/task/T999", {
+  const res = await app.request(`/view/${OWNER}/${REPO}/task/T999`, {
     headers: { Cookie: validCookie() },
   });
   expectViewHeaders(res);

@@ -550,17 +550,25 @@ used it for the view instead: the buttons and the live update only
 ever worked there. Node P2-N069 routed the missing paths at the
 gateway, so that gap is closed; use the production endpoint now.
 
-| Method and path                           | Answers                                                                                                                                                                                                                             |
-| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /view/sign-in`                       | the sign-in form                                                                                                                                                                                                                    |
-| `POST /view/sign-in`                      | the exchange of the view token for the view cookie                                                                                                                                                                                  |
-| `GET /view`                               | the tree page: every node in its tree with its class and outcome, what waits on the owner marked in context and unfolded, the problems `check` reports; `?ref=<branch, tag or SHA>` reads that ref, `?open=` picks what is unfolded |
-| `GET /view/node/<node ID>`                | a node page: class and stage, outcome, position, dependencies, documents, decisions and tasks                                                                                                                                       |
-| `GET /view/task/<task ID>`                | a task page: the task's fields and notes                                                                                                                                                                                            |
-| `GET /view/app.js`                        | the view's one first-party script, served with a script content type                                                                                                                                                                |
-| `GET /view/version`                       | the default branch's SHA, for the script to poll; answered from a 10-second memory so several tabs cost one read of GitHub                                                                                                          |
-| `POST /view/decision/<decision ID>/close` | the owner's answer to an open decision, committed through the store                                                                                                                                                                 |
-| `POST /view/node/<node ID>/action`        | one lifecycle action on a node (approve its start, lift its hold, accept its review), committed through the store                                                                                                                   |
+| Method and path                                          | Answers                                                                                                                                                                                                                                        |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /view/sign-in`                                      | the sign-in form                                                                                                                                                                                                                               |
+| `POST /view/sign-in`                                     | the exchange of the view token for the view cookie                                                                                                                                                                                             |
+| `GET /view`                                              | the index: one row per project this deployment serves, each with its offered, in-flight and waiting-on-the-owner counts and a link to its tree (node P2-N057)                                                                                  |
+| `GET /view/<owner>/<repo>`                               | that project's tree page: every node in its tree with its class and outcome, what waits on the owner marked in context and unfolded, the problems `check` reports; `?ref=<branch, tag or SHA>` reads that ref, `?open=` picks what is unfolded |
+| `GET /view/<owner>/<repo>/node/<node ID>`                | a node page: class and stage, outcome, position, dependencies, documents, decisions and tasks                                                                                                                                                  |
+| `GET /view/<owner>/<repo>/task/<task ID>`                | a task page: the task's fields and notes                                                                                                                                                                                                       |
+| `GET /view/app.js`                                       | the view's one first-party script, served with a script content type                                                                                                                                                                           |
+| `GET /view/<owner>/<repo>/version`                       | that project's default branch's SHA, for the script to poll; answered from a 10-second memory so several tabs cost one read of GitHub                                                                                                          |
+| `POST /view/<owner>/<repo>/decision/<decision ID>/close` | the owner's answer to an open decision, committed through that project's store alone                                                                                                                                                           |
+| `POST /view/<owner>/<repo>/node/<node ID>/action`        | one lifecycle action on a node (approve its start, lift its hold, accept its review), committed through that project's store alone                                                                                                             |
+
+Node P2-N057 moved the tree, node and task pages under a project path,
+one per project this deployment serves, and made `GET /view` the
+index over them. The old, single-project `GET /view/node/<node ID>`
+and `GET /view/task/<task ID>` redirect to the first project's, so a
+bookmark keeps working; the old `GET /view/version` they once polled
+keeps answering the first project's SHA.
 
 The view has its own credential, the **view token**. It is held in
 Secrets Manager apart from the MCP bearer token, and `/mcp` refuses
@@ -651,7 +659,8 @@ read. This repository's `main` was at `22fa51d`.
 1. Open `$ENDPOINT/view/sign-in`, the production endpoint from Step 3
    with `/view/sign-in` added.
 2. Paste the view token into the one field and press **Sign in**. The
-   page goes to the plan tree.
+   page goes to the index of this deployment's projects; follow a
+   project's own link to its plan tree.
 3. The cookie lasts 30 days on that browser. After that, or after a
    rotation, the tree sends you back to sign-in.
 
@@ -729,10 +738,15 @@ covers the new name.
 
 Measured against the production endpoint, `live`. Sign in once with
 curl to get a cookie, then time each page cold and warm. The commands
-below time `/view`; time the node page and the task page the same way,
-each after its own idle period, with `"$ENDPOINT/view/node/P2-N021"`
-and `"$ENDPOINT/view/task/T094"` in place of `"$ENDPOINT/view"`. Time
-the sign-in page with `"$ENDPOINT/view/sign-in"` and no cookie. From
+below time the coordinating repository's own tree,
+`"$ENDPOINT/view/majodali/project-orchestrator"`; time the node page
+and the task page the same way, each after its own idle period, with
+`"$ENDPOINT/view/majodali/project-orchestrator/node/P2-N021"` and
+`"$ENDPOINT/view/majodali/project-orchestrator/task/T094"` in its
+place. The bare `/view` (the index over this deployment's projects,
+node P2-N057) is a separate, cheaper page: one read per project, not
+the renderings below. Time the sign-in page with
+`"$ENDPOINT/view/sign-in"` and no cookie. From
 task E3, the tree page reads two files (the register and the Project
 model instance) and the node page five (the register, the Cost log, the
 journal, the plan its line links and the instance); the task page reads
@@ -743,10 +757,11 @@ node page reads four.
 printf '%s' "$VIEW_TOKEN" | curl -sS -o /dev/null -D /tmp/view-headers \
   -X POST "$ENDPOINT/view/sign-in" --data-urlencode "token@-"
 COOKIE=$(sed -n 's/^[Ss]et-[Cc]ookie: \(po_view=[^;]*\).*/\1/p' /tmp/view-headers | tr -d '\r')
+TREE="$ENDPOINT/view/majodali/project-orchestrator"
 # Leave the function idle at least 10 minutes, then (cold):
-curl -sS -o /dev/null -w '%{http_code} %{time_total}s\n' -H "Cookie: $COOKIE" "$ENDPOINT/view"
+curl -sS -o /dev/null -w '%{http_code} %{time_total}s\n' -H "Cookie: $COOKIE" "$TREE"
 # Immediately again (warm):
-curl -sS -o /dev/null -w '%{http_code} %{time_total}s\n' -H "Cookie: $COOKIE" "$ENDPOINT/view"
+curl -sS -o /dev/null -w '%{http_code} %{time_total}s\n' -H "Cookie: $COOKIE" "$TREE"
 rm /tmp/view-headers
 ```
 

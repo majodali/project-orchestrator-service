@@ -17,6 +17,8 @@ import {
 import {
   FakeRepository,
   NOW,
+  OWNER,
+  REPO,
   SHA_A,
   SHA_B,
   attributeText,
@@ -150,7 +152,7 @@ afterEach(() => {
 describe("the tree page", () => {
   it("reads the state file and the journal, at the SHA the ref resolved to", async () => {
     const repo = sampleRepo();
-    const { res, html } = await get(appOver(repo), "/view");
+    const { res, html } = await get(appOver(repo), `/view/${OWNER}/${REPO}`);
     expect(res.status).toBe(200);
     expectViewHeaders(res);
     // The journal read is for the open merge-watch-failed reports
@@ -170,7 +172,7 @@ describe("the tree page", () => {
   });
 
   it("opens with the counts and the project decisions, then the tree as the primary view, no lists ahead of it (P5-N019, X2)", async () => {
-    const { html } = await get(appOver(sampleRepo()), "/view");
+    const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
     expect(html).toContain('data-count-owner="2"');
     expect(html).toContain('data-count-decisions="2"');
     expect(html).toContain('data-count-flight="1"');
@@ -196,7 +198,7 @@ describe("the tree page", () => {
   });
 
   it("offers the control that moves to the next node that needs the owner, counted and enabled when something does", async () => {
-    const { html } = await get(appOver(sampleRepo()), "/view");
+    const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
     // Two gated and one open decision on a node below: three nodes
     // whose own status needs the owner (P1-N003 and P1-N008 are
     // gated; P1-N003 also carries the open decision, so it counts
@@ -224,14 +226,14 @@ describe("the tree page", () => {
     const repo = new FakeRepository();
     repo.heads.set("main", SHA_A);
     repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
-    const { html } = await get(appOver(repo), "/view");
+    const { html } = await get(appOver(repo), `/view/${OWNER}/${REPO}`);
     expect(html).toContain(
       '<button type="button" data-next-attention disabled>Nothing needs you</button>',
     );
   });
 
   it("shows every node in its tree with its class, identifier and outcome", async () => {
-    const { html } = await get(appOver(sampleRepo()), "/view");
+    const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
     const tree = html.slice(html.indexOf("data-tree"));
     expect(all(tree, "data-node-id")).toEqual([
       "P1-N001",
@@ -270,7 +272,7 @@ describe("the tree page", () => {
   });
 
   it("marks what waits on the owner in context: the row, the ancestors' flags, the decisions under their node", async () => {
-    const { html } = await get(appOver(sampleRepo()), "/view");
+    const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
     const tree = html.slice(html.indexOf("data-tree"));
     // The root carries two gated nodes and one open decision below it.
     expect(tree).toMatch(
@@ -298,7 +300,7 @@ describe("the tree page", () => {
   });
 
   it("carries a count of the ready and the recently finished below each ancestor, and a mark on the node itself (D222, P5-N019, X2)", async () => {
-    const { html } = await get(appOver(sampleRepo()), "/view");
+    const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
     const tree = html.slice(html.indexOf("data-tree"));
     // P1-N006 is the only ready node below the root; T001 and T003
     // closed on P1-N002 at exactly `NOW` (./support/states.ts's
@@ -334,7 +336,7 @@ describe("the tree page", () => {
     const repo = new FakeRepository();
     repo.heads.set("main", SHA_A);
     repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
-    const { html } = await get(appOver(repo), "/view");
+    const { html } = await get(appOver(repo), `/view/${OWNER}/${REPO}`);
     const tree = html.slice(html.indexOf("data-tree"));
     const questionedRow = tree.slice(
       tree.indexOf('data-node="P1-N006"'),
@@ -422,35 +424,41 @@ describe("the tree page", () => {
         html.slice(html.indexOf(`data-node="${id}"`)),
       )![0];
 
-    const owner = (await get(app, "/view")).html;
+    const owner = (await get(app, `/view/${OWNER}/${REPO}`)).html;
     expect(detailsOf(owner, "P1-N001")).toBe("<details open>");
     expect(detailsOf(owner, "P2-N001")).toBe("<details>");
     expect(detailsOf(owner, "P1-N010")).toBe("<details open>");
     expect(detailsOf(owner, "P1-N012")).toBe("<details>");
     expect(owner).toContain('<strong data-open-mode="owner">');
 
-    const active = (await get(app, "/view?open=active")).html;
+    const active = (await get(app, `/view/${OWNER}/${REPO}?open=active`)).html;
     expect(detailsOf(active, "P1-N010")).toBe("<details open>");
     expect(detailsOf(active, "P1-N012")).toBe("<details open>");
 
-    const all_ = (await get(app, "/view?open=all")).html;
+    const all_ = (await get(app, `/view/${OWNER}/${REPO}?open=all`)).html;
     expect(all_).not.toContain("<details>");
 
-    const roots = (await get(app, "/view?open=roots")).html;
+    const roots = (await get(app, `/view/${OWNER}/${REPO}?open=roots`)).html;
     expect(detailsOf(roots, "P1-N001")).toBe("<details open>");
     expect(detailsOf(roots, "P1-N010")).toBe("<details>");
 
-    const unknown = (await get(app, "/view?open=whatever")).html;
+    const unknown = (await get(app, `/view/${OWNER}/${REPO}?open=whatever`))
+      .html;
     expect(unknown).toContain('<strong data-open-mode="owner">');
   });
 
   it("carries the received ref on every page link, the unfold links included", async () => {
     const repo = sampleRepo();
     repo.heads.set("feature", SHA_A);
-    const { html } = await get(appOver(repo), "/view?ref=feature&open=all");
+    const { html } = await get(
+      appOver(repo),
+      `/view/${OWNER}/${REPO}?ref=feature&open=all`,
+    );
     expectLinksPinned(html, "feature");
-    expect(html).toContain('href="/view?ref=feature"');
-    expect(html).toContain('href="/view?ref=feature&amp;open=roots"');
+    expect(html).toContain(`href="/view/${OWNER}/${REPO}?ref=feature"`);
+    expect(html).toContain(
+      `href="/view/${OWNER}/${REPO}?ref=feature&amp;open=roots"`,
+    );
   });
 
   it("lists the problems check reports, and renders nothing else when the file fails the schema", async () => {
@@ -458,7 +466,7 @@ describe("the tree page", () => {
     const state = sampleState();
     state.nodes[1]!.outcome = null; // a done node with no outcome: invariant 4
     repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
-    const { html } = await get(appOver(repo), "/view");
+    const { html } = await get(appOver(repo), `/view/${OWNER}/${REPO}`);
     expect(all(html, "data-problem")).toEqual([
       expect.stringContaining(
         "violation, invariant 4, P1-N002: is done and has no outcome sentence",
@@ -471,7 +479,7 @@ describe("the tree page", () => {
       "orchestration/state.json",
       '{"schema": 0, "nodes": "nope"}',
     );
-    const broken = await get(appOver(repo), "/view");
+    const broken = await get(appOver(repo), `/view/${OWNER}/${REPO}`);
     expect(broken.res.status).toBe(200);
     expect(broken.html).not.toContain("data-tree");
     expect(all(broken.html, "data-problem").join("\n")).toContain(
@@ -479,7 +487,7 @@ describe("the tree page", () => {
     );
 
     repo.setFile(SHA_A, "orchestration/state.json", "not json");
-    const notJson = await get(appOver(repo), "/view");
+    const notJson = await get(appOver(repo), `/view/${OWNER}/${REPO}`);
     expect(all(notJson.html, "data-problem")[0]).toContain(
       "orchestration/state.json is not JSON",
     );
@@ -488,7 +496,7 @@ describe("the tree page", () => {
   it("answers the error page when the state file is missing at the commit", async () => {
     const repo = new FakeRepository();
     repo.heads.set("main", SHA_B);
-    const { res, html } = await get(appOver(repo), "/view");
+    const { res, html } = await get(appOver(repo), `/view/${OWNER}/${REPO}`);
     expect(res.status).toBe(404);
     expect(attributeText(html, "data-failing-file")).toBe(
       "orchestration/state.json",
@@ -496,7 +504,10 @@ describe("the tree page", () => {
   });
 
   it("names an open merge-watch-failed report beside the commit-check line (P2-N080, C2)", async () => {
-    const { html } = await get(appOver(failedWatchRepo()), "/view");
+    const { html } = await get(
+      appOver(failedWatchRepo()),
+      `/view/${OWNER}/${REPO}`,
+    );
     const lines = all(html, "data-merge-watch-failed");
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain(WATCH_REPO);
@@ -511,14 +522,14 @@ describe("the tree page", () => {
   });
 
   it("shows no merge-watch-failed section when there is no open report", async () => {
-    const { html } = await get(appOver(sampleRepo()), "/view");
+    const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
     expect(html).not.toContain("data-merge-watch-failures");
   });
 
   it("drops a merge-watch-failed report once the owner has answered its decision", async () => {
     const { html } = await get(
       appOver(failedWatchRepo({ answered: true })),
-      "/view",
+      `/view/${OWNER}/${REPO}`,
     );
     expect(html).not.toContain("data-merge-watch-failures");
   });
@@ -528,7 +539,7 @@ describe("the node page", () => {
   it("shows the node in its tree: crumbs, class, stage, outcome, position, dependencies, decisions and tasks", async () => {
     const { res, html } = await get(
       appOver(sampleRepo()),
-      "/view/node/P1-N003",
+      `/view/${OWNER}/${REPO}/node/P1-N003`,
     );
     expect(res.status).toBe(200);
     expect(attributeText(html, "data-crumbs")).toBe(
@@ -576,7 +587,10 @@ describe("the node page", () => {
         repeating: false,
       }) + "\n",
     );
-    const { html } = await get(appOver(repo), "/view/node/P1-N003");
+    const { html } = await get(
+      appOver(repo),
+      `/view/${OWNER}/${REPO}/node/P1-N003`,
+    );
     expect(all(html, "data-watch")).toEqual([
       expect.stringContaining("WA-001"),
     ]);
@@ -590,12 +604,18 @@ describe("the node page", () => {
   });
 
   it("shows no watches section for a node with none", async () => {
-    const { html } = await get(appOver(sampleRepo()), "/view/node/P1-N003");
+    const { html } = await get(
+      appOver(sampleRepo()),
+      `/view/${OWNER}/${REPO}/node/P1-N003`,
+    );
     expect(html).not.toContain("data-watches");
   });
 
   it("names what a node waits on and what waits on it, and its tasks with pull request links", async () => {
-    const { html } = await get(appOver(sampleRepo()), "/view/node/P1-N002");
+    const { html } = await get(
+      appOver(sampleRepo()),
+      `/view/${OWNER}/${REPO}/node/P1-N002`,
+    );
     const field = (name: string): string => fieldText(html, name);
     expect(field("needed-by")).toContain("The part that is ready");
     expect(field("waits-on")).toContain("nothing recorded");
@@ -613,7 +633,10 @@ describe("the node page", () => {
   });
 
   it("links a task's session when it names a Claude session, and shows it plainly otherwise (X7)", async () => {
-    const { html } = await get(appOver(sampleRepo()), "/view/node/P1-N002");
+    const { html } = await get(
+      appOver(sampleRepo()),
+      `/view/${OWNER}/${REPO}/node/P1-N002`,
+    );
     expect(html).toContain(
       'href="https://claude.ai/code/session_01BoUauR49MCSqFvb32nEK2Q"',
     );
@@ -626,7 +649,7 @@ describe("the node page", () => {
   it("answers 404 for a node the state file lacks, naming the SHA", async () => {
     const { res, html } = await get(
       appOver(sampleRepo()),
-      "/view/node/P9-N999",
+      `/view/${OWNER}/${REPO}/node/P9-N999`,
     );
     expect(res.status).toBe(404);
     expect(attributeText(html, "data-not-found")).toBe(
@@ -641,13 +664,16 @@ describe("the node page", () => {
     const repo = new FakeRepository();
     repo.heads.set("main", SHA_A);
     repo.setFile(SHA_A, "orchestration/state.json", stateJson(withRepo));
-    const { html: elsewhere } = await get(appOver(repo), "/view/node/P1-N003");
+    const { html: elsewhere } = await get(
+      appOver(repo),
+      `/view/${OWNER}/${REPO}/node/P1-N003`,
+    );
     expect(fieldText(elsewhere, "repository")).toBe(
       "majodali/project-orchestrator-service",
     );
     const { html: coordinating } = await get(
       appOver(repo),
-      "/view/node/P1-N002",
+      `/view/${OWNER}/${REPO}/node/P1-N002`,
     );
     expect(coordinating).not.toContain('data-field="repository"');
   });
@@ -667,7 +693,10 @@ describe("the node page", () => {
     const repo = new FakeRepository();
     repo.heads.set("main", SHA_A);
     repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
-    const { html } = await get(appOver(repo), "/view/node/P1-N020");
+    const { html } = await get(
+      appOver(repo),
+      `/view/${OWNER}/${REPO}/node/P1-N020`,
+    );
     expect(html).toContain("<code>plan-state check</code>");
     expect(attributeText(html, "data-note")).toBe(
       "Paragraph one.\n\nParagraph two.\n\n1. First item\n2. Second item\n\nSee plan-state check.",
@@ -689,7 +718,10 @@ describe("the node page", () => {
     const repo = new FakeRepository();
     repo.heads.set("main", SHA_A);
     repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
-    const { html } = await get(appOver(repo), "/view/node/P1-N021");
+    const { html } = await get(
+      appOver(repo),
+      `/view/${OWNER}/${REPO}/node/P1-N021`,
+    );
     expect(html).not.toContain("<script>alert(1)</script>");
     expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
     expect(html).toContain("<code>a &amp; b</code>");
@@ -709,12 +741,18 @@ describe("the node page", () => {
     const repo = new FakeRepository();
     repo.heads.set("main", SHA_A);
     repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
-    const node1 = await get(appOver(repo), "/view/node/P1-N007");
+    const node1 = await get(
+      appOver(repo),
+      `/view/${OWNER}/${REPO}/node/P1-N007`,
+    );
     expect(attributeText(node1.html, "data-hold")).toBe(
       "blocked: No credential.\n\nAsk the owner for AWS_PROFILE.",
     );
     expect(node1.html).toContain("<code>AWS_PROFILE</code>");
-    const node2 = await get(appOver(repo), "/view/node/P1-N002");
+    const node2 = await get(
+      appOver(repo),
+      `/view/${OWNER}/${REPO}/node/P1-N002`,
+    );
     const tagStart = node2.html.indexOf('<span class="pre note">');
     const rationale = node2.html.slice(
       tagStart,
@@ -762,7 +800,10 @@ describe("the node page", () => {
     const repo = new FakeRepository();
     repo.heads.set("main", SHA_A);
     repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
-    const { res, html } = await get(appOver(repo), "/view/node/P1-N002");
+    const { res, html } = await get(
+      appOver(repo),
+      `/view/${OWNER}/${REPO}/node/P1-N002`,
+    );
     expect(res.status).toBe(200);
 
     const viewRow = all(html, "data-decision").find((t) =>
@@ -807,7 +848,10 @@ describe("the node page", () => {
     const repo = new FakeRepository();
     repo.heads.set("main", SHA_A);
     repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
-    const { res, html } = await get(appOver(repo), "/view/node/P1-N002");
+    const { res, html } = await get(
+      appOver(repo),
+      `/view/${OWNER}/${REPO}/node/P1-N002`,
+    );
     expect(res.status).toBe(200);
 
     const oldRow = all(html, "data-decision").find((t) =>
@@ -827,7 +871,10 @@ describe("the node page", () => {
 
   it("names an open merge-watch-failed report on the node it completed, beside the commit-check line (P2-N080, C2)", async () => {
     const repo = failedWatchRepo();
-    const { html } = await get(appOver(repo), "/view/node/P1-N002");
+    const { html } = await get(
+      appOver(repo),
+      `/view/${OWNER}/${REPO}/node/P1-N002`,
+    );
     const lines = all(html, "data-merge-watch-failed");
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain("CI");
@@ -839,12 +886,15 @@ describe("the node page", () => {
 
   it("shows nothing on a node the failed watch does not name, or once the owner has answered it", async () => {
     const repo = failedWatchRepo();
-    const { html: other } = await get(appOver(repo), "/view/node/P1-N003");
+    const { html: other } = await get(
+      appOver(repo),
+      `/view/${OWNER}/${REPO}/node/P1-N003`,
+    );
     expect(other).not.toContain("data-merge-watch-failures");
 
     const { html: answered } = await get(
       appOver(failedWatchRepo({ answered: true })),
-      "/view/node/P1-N002",
+      `/view/${OWNER}/${REPO}/node/P1-N002`,
     );
     expect(answered).not.toContain("data-merge-watch-failures");
   });
@@ -852,7 +902,10 @@ describe("the node page", () => {
 
 describe("the task page", () => {
   it("shows the task's fields and notes, escaped, with its node linked", async () => {
-    const { res, html } = await get(appOver(sampleRepo()), "/view/task/T003");
+    const { res, html } = await get(
+      appOver(sampleRepo()),
+      `/view/${OWNER}/${REPO}/task/T003`,
+    );
     expect(res.status).toBe(200);
     expect(attributeText(html, "data-task-id")).toBe("T003");
     const field = (name: string): string => fieldText(html, name);
@@ -867,12 +920,18 @@ describe("the task page", () => {
   });
 
   it("answers 404 for a task the state file lacks", async () => {
-    const { res } = await get(appOver(sampleRepo()), "/view/task/T999");
+    const { res } = await get(
+      appOver(sampleRepo()),
+      `/view/${OWNER}/${REPO}/task/T999`,
+    );
     expect(res.status).toBe(404);
   });
 
   it("links the session field when it names a Claude session (X7)", async () => {
-    const { html } = await get(appOver(sampleRepo()), "/view/task/T001");
+    const { html } = await get(
+      appOver(sampleRepo()),
+      `/view/${OWNER}/${REPO}/task/T001`,
+    );
     expect(fieldText(html, "session")).toBe("session_01BoUauR49MCSqFvb32nEK2Q");
     expect(html).toContain(
       'href="https://claude.ai/code/session_01BoUauR49MCSqFvb32nEK2Q"',
@@ -885,11 +944,17 @@ describe("the task page", () => {
     const repo = new FakeRepository();
     repo.heads.set("main", SHA_A);
     repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
-    const { html } = await get(appOver(repo), "/view/task/T001");
+    const { html } = await get(
+      appOver(repo),
+      `/view/${OWNER}/${REPO}/task/T001`,
+    );
     expect(fieldText(html, "session")).toBe("a design session");
     expect(html).not.toContain('href="https://claude.ai/code/');
     expect(
-      fieldText((await get(appOver(repo), "/view/task/T003")).html, "session"),
+      fieldText(
+        (await get(appOver(repo), `/view/${OWNER}/${REPO}/task/T003`)).html,
+        "session",
+      ),
     ).toBe("none");
   });
 
@@ -902,11 +967,11 @@ describe("the task page", () => {
     const repo = new FakeRepository();
     repo.heads.set("main", SHA_A);
     repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
-    const t001 = await get(appOver(repo), "/view/task/T001");
+    const t001 = await get(appOver(repo), `/view/${OWNER}/${REPO}/task/T001`);
     expect(t001.html).toContain(
       'href="https://claude.ai/code/session_015Vm2MrGZk2bHMHKEmVeUDv"',
     );
-    const t003 = await get(appOver(repo), "/view/task/T003");
+    const t003 = await get(appOver(repo), `/view/${OWNER}/${REPO}/task/T003`);
     expect(t003.html).toContain(
       'href="https://claude.ai/code/session_015Vm2MsAfpu5VxbcgE5Xpdq"',
     );
@@ -919,12 +984,15 @@ describe("the task page", () => {
     const repo = new FakeRepository();
     repo.heads.set("main", SHA_A);
     repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
-    const task = await get(appOver(repo), "/view/task/T001");
+    const task = await get(appOver(repo), `/view/${OWNER}/${REPO}/task/T001`);
     expect(attributeText(task.html, "data-summary")).toBe(
       "Landed the first part.\n\nRan npm test.",
     );
     expect(task.html).toContain("<code>npm test</code>");
-    const node = await get(appOver(repo), "/view/node/P1-N002");
+    const node = await get(
+      appOver(repo),
+      `/view/${OWNER}/${REPO}/node/P1-N002`,
+    );
     expect(node.html).toContain("<code>npm test</code>");
     expect(node.html).toContain("Landed the first part.\n\nRan");
   });
@@ -932,7 +1000,10 @@ describe("the task page", () => {
 
 describe("over the coordinating repository's state file at d4cbb7e", () => {
   it("renders the tree with 57 nodes, one gated node, no open decision, and no problem", async () => {
-    const { res, html } = await get(appOver(repositoryd4cbb7e()), "/view");
+    const { res, html } = await get(
+      appOver(repositoryd4cbb7e()),
+      `/view/${OWNER}/${REPO}`,
+    );
     expect(res.status).toBe(200);
     expect(attributeText(html, "data-sha")).toBe(COMMIT_D4CBB7E);
     expect(
@@ -946,13 +1017,13 @@ describe("over the coordinating repository's state file at d4cbb7e", () => {
 
   it("renders the node page of P2-N021 and the task page of T094", async () => {
     const app = appOver(repositoryd4cbb7e());
-    const node = await get(app, "/view/node/P2-N021");
+    const node = await get(app, `/view/${OWNER}/${REPO}/node/P2-N021`);
     expect(node.res.status).toBe(200);
     expect(attributeText(node.html, "data-crumbs")).toContain(
       "Owner questions and the plan view",
     );
     expect(all(node.html, "data-task").join(" ")).toContain("T094");
-    const task = await get(app, "/view/task/T094");
+    const task = await get(app, `/view/${OWNER}/${REPO}/task/T094`);
     expect(task.res.status).toBe(200);
     expect(task.html).toContain("/pull/18");
   });
@@ -1010,7 +1081,10 @@ describe("check nodes in the view", () => {
   }
 
   it("hides an idle check node, shows a failed and an in-flight one under their node, and counts work nodes only", async () => {
-    const { html } = await get(appOver(withChecks()), "/view?open=all");
+    const { html } = await get(
+      appOver(withChecks()),
+      `/view/${OWNER}/${REPO}?open=all`,
+    );
     // An idle check node is hidden from the tree, though it offers
     // `verify` and so is ready (section 1): it has no row of its own
     // there, only in "Ready".
@@ -1029,13 +1103,13 @@ describe("check nodes in the view", () => {
 
   it("lists a node's check nodes on its page, and shows a check node's own page", async () => {
     const app = appOver(withChecks());
-    const parent = await get(app, "/view/node/P1-N004");
+    const parent = await get(app, `/view/${OWNER}/${REPO}/node/P1-N004`);
     expect(fieldText(parent.html, "children")).toContain("none");
     expect(fieldText(parent.html, "checks")).toContain(
       "Verification of the flight",
     );
     expect(attributeText(parent.html, "data-stage")).toBe("verifying");
-    const check = await get(app, "/view/node/P1-N010");
+    const check = await get(app, `/view/${OWNER}/${REPO}/node/P1-N010`);
     expect(check.res.status).toBe(200);
     expect(attributeText(check.html, "data-title")).toContain("check");
     expect(attributeText(check.html, "data-crumbs")).toBe(
@@ -1059,7 +1133,10 @@ describe("check nodes in the view", () => {
     );
     repo.setFile(sha, "orchestration/state.json", stateJson(state));
 
-    const { html } = await get(appOver(repo), "/view?open=all");
+    const { html } = await get(
+      appOver(repo),
+      `/view/${OWNER}/${REPO}?open=all`,
+    );
     // The hidden check node still has no row of its own.
     expect(html).not.toContain('data-node="P1-N010"');
     // The summary's count (two pre-existing open decisions, plus

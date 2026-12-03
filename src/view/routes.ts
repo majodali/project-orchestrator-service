@@ -1,18 +1,21 @@
 /**
  * The web view's routes on the existing Hono app (node P2-N021, task
  * E1; the specification of P2-N003, "Routes on the existing function",
- * decision 3):
+ * decision 3; moved under a project path by P2-N057):
  *
  *   GET  /view/sign-in  the sign-in form
  *   POST /view/sign-in  the exchange of the view token for the view cookie
- *   GET  /view          the tree page over the state file
- *   GET  /view/node/<node ID>  a node page
- *   GET  /view/task/<task ID>  a task page
+ *   GET  /view          the index: one row per project this deployment
+ *        serves, each with its offered, in-flight and
+ *        waiting-on-the-owner counts and a link to its tree (P2-N057,
+ *        criterion 1; ./indexPage.ts)
+ *   GET  /view/<owner>/<repo>  the tree page over that project's state
+ *        file
+ *   GET  /view/<owner>/<repo>/node/<node ID>  a node page
+ *   GET  /view/<owner>/<repo>/task/<task ID>  a task page
  *   GET  /view/<owner>/<repo>/api/node/<node ID>  the node panel beside
  *        the tree (node P5-N017), fetched and shown in place of the
- *        node page when the tree's script runs; born under the path
- *        scheme D225 settles for every new `/view` call, ahead of
- *        P2-N057 moving the paths above under it too
+ *        node page when the tree's script runs
  *   GET  /view/<owner>/<repo>/api/changed-since/<SHA>  the node
  *        identifiers that changed between that commit and the current
  *        one (node P5-N019, X2), for the script to mark against the
@@ -22,17 +25,36 @@
  *        X3 of the specification of P5-N003): the tree without its
  *        prose, for the script to patch the rendered rows against on
  *        a background update instead of fetching the whole page
- *   POST /view/decision/<decision ID>/close  the owner's answer to an
- *        open decision, committed through the store (milestone 4)
- *   POST /view/node/<node ID>/action  one lifecycle action on a node
- *        (approve its start, lift its hold, accept its review),
- *        committed through the store (milestone 4)
+ *   POST /view/<owner>/<repo>/decision/<decision ID>/close  the
+ *        owner's answer to an open decision, committed through that
+ *        project's store alone (milestone 4; P2-N057, criterion 5)
+ *   POST /view/<owner>/<repo>/node/<node ID>/action  one lifecycle
+ *        action on a node (approve its start, lift its hold, accept
+ *        its review), committed through that project's store alone
+ *   GET  /view/<owner>/<repo>/version  that project's default branch's
+ *        SHA, for a live page's script to poll (P2-N057; the interval,
+ *        P5-N002, criterion 1); answered from a short per-project
+ *        memory (VERSION_CACHE_MS, below)
  *   GET  /view/app.js  the view's one first-party script
  *        (src/view/appScript.ts), served with a script content type
- *   GET  /view/version  the default branch's SHA, for the script to
- *        poll; answered from a short memory (VERSION_CACHE_MS, below)
- *        so several tabs cost one read of GitHub (the specification
- *        of P2-N028, section 3; the interval, P5-N002, criterion 1)
+ *
+ * The old, single-project paths — bare `/view/node/<id>` and
+ * `/view/task/<id>` — redirect to the first project's (P2-N057,
+ * criterion 3), so a bookmark keeps working; the bare `/view/version`
+ * they once polled keeps answering the first project's SHA the same
+ * way, for a page cached from before this deployment moved. The old
+ * write paths, `/view/decision/<id>/close` and
+ * `/view/node/<id>/action`, carry no such redirect: `acceptsPost`
+ * below no longer matches them, so a `POST` there is refused by the
+ * method guard before any route is tried.
+ *
+ * `/view/<owner>/<repo>` and the paths under it are refused, nothing
+ * read, for an `owner`/`repo` outside the deployment's project list
+ * (`resolveProject`, below) — the same list `/mcp/<owner>/<repo>`
+ * resolves against (src/httpApp.ts) — so an App token good for one
+ * repository in the account cannot be walked to another through the
+ * view (the plan's own risk, "One App token for several
+ * repositories").
  *
  * Since the rebuild's milestone 2 every page reads `orchestration/
  * state.json` at the page's commit (./stateRead.ts); the tree and node
@@ -46,7 +68,8 @@
  * write the browser is sent back to the page, which names the commit.
  * The two write routes also run the fire check (P2-N048, design 1)
  * exactly as a session's tool call does, since the owner's own clicks
- * here are writes too.
+ * here are writes too — against the one project the write's own path
+ * names, never another (P2-N057, criterion 5).
  *
  * Every other `/view` route requires a valid view cookie and refuses a
  * request without one by a `303` to the sign-in page, except a
@@ -59,8 +82,11 @@
  * (403); the pages' `Referrer-Policy: no-referrer` makes browsers send
  * `Origin: null` on their own form posts, so a null origin decides
  * nothing. The cookie's `SameSite=Strict` is the defence beneath both:
- * a cross-site request carries no cookie and is sent to sign in. Every
- * `/view` response carries the security headers of
+ * a cross-site request carries no cookie and is sent to sign in. One
+ * cookie, issued and checked exactly as before P2-N057, covers every
+ * project: it is sent with `Path=/view` (./viewAuth.ts) and
+ * `isViewPath` matches every path under `/view/`, project paths
+ * included. Every `/view` response carries the security headers of
  * `VIEW_SECURITY_HEADERS` (V11).
  *
  * The view reads the repository through `CommitReader` and writes
@@ -98,7 +124,8 @@ import {
   getDefaultPullRequestDetails,
   getDefaultPullRequests,
 } from "../planRegister/defaultFetcher.js";
-import { loadProjectList } from "../projects.js";
+import { findProject, loadProjectList } from "../projects.js";
+import type { Project } from "../projects.js";
 import { GitConflictError, GitWriteError } from "../planRegister/gitWriter.js";
 import type { CommitReader } from "../planRegister/registerFetcher.js";
 import {
@@ -132,6 +159,7 @@ import {
   runMergeWatchCheck,
   type FireRuntime,
 } from "../fire/run.js";
+import { renderIndexPage, type ProjectRow } from "./indexPage.js";
 import { OTHER_ANSWER } from "./actions.js";
 import {
   PageReadError,
@@ -168,6 +196,7 @@ import {
 } from "./nodePanel.js";
 import {
   nodePagePath,
+  projectPath,
   taskPagePath,
   type PullRequestPanelInfo,
 } from "./parts.js";
@@ -183,11 +212,28 @@ import {
   viewTokenMatches,
 } from "./viewAuth.js";
 
+/** A test's override for one project (P2-N057): a project this does
+ * not name falls back to `ViewOptions`' own singular fields (below),
+ * unchanged from before this node — so every single-project test
+ * keeps working with no change to its own setup. */
+export interface ProjectOverride {
+  owner: string;
+  repo: string;
+  reader?: CommitReader;
+  store?: StateStore;
+  pullRequests?: PullRequests;
+  pullRequestDetails?: PullRequestDetails;
+  checks?: CommitChecks;
+  fire?: FireRuntime;
+}
+
 export interface ViewOptions {
-  /** Test-only: the repository reader. Production uses the GitHub App. */
+  /** Test-only: the repository reader. Production uses the GitHub App.
+   * Serves every project a `projects` entry does not name. */
   reader?: CommitReader;
   /** Test-only: the store the forms write through. Production builds
-   * one over the GitHub App. */
+   * one over the GitHub App. Serves every project a `projects` entry
+   * does not name. */
   store?: StateStore;
   /** Test-only: the pull request client. Production uses the App. */
   pullRequests?: PullRequests;
@@ -203,16 +249,19 @@ export interface ViewOptions {
    * view's own writes — a decision answered, a start approved, a hold
    * lifted, a review accepted — commit too, and run the fire check
    * exactly as a session's tool call does). Production builds one
-   * from the deployment's default project; a test that gives neither
-   * this nor a working project skips it, firing nothing. */
+   * from the written-to project. A test that gives neither this nor a
+   * working project skips it, firing nothing. */
   fire?: FireRuntime;
+  /** Test-only: per-project overrides, for a test over more than one
+   * project (P2-N057). */
+  projects?: ProjectOverride[];
 }
 
 const SIGN_IN_PATH = "/view/sign-in";
 /** The journal's `session` for a write made in the view. */
 const VIEW_SESSION = "the owner, in the view";
-const DECISION_CLOSE = /^\/view\/decision\/[^/]+\/close$/;
-const NODE_ACTION = /^\/view\/node\/[^/]+\/action$/;
+const DECISION_CLOSE = /^\/view\/[^/]+\/[^/]+\/decision\/[^/]+\/close$/;
+const NODE_ACTION = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/action$/;
 const SHA = /^[0-9a-f]{40}$/;
 
 /** The paths that accept `POST`. */
@@ -380,7 +429,7 @@ function notFoundPage(
     pageHeader(commit, selfPath),
     sourceLine(commit, commit.sha),
     "<main>",
-    `<p><a href="${escapeHtml(viewLink("/view", commit.requestedRef))}">Plan tree</a></p>`,
+    `<p><a href="${escapeHtml(viewLink(projectPath(commit.owner, commit.repo), commit.requestedRef))}">Plan tree</a></p>`,
     "<h1>Not found at this commit</h1>",
     `<p class="error" data-not-found>${escapeHtml(what)}</p>`,
     "</main>",
@@ -388,57 +437,96 @@ function notFoundPage(
   return htmlResponse(c, pageShell("Not found", body), 404);
 }
 
-/** How long `/view/version` answers from memory before it reads the
- * repository again (section 3: several tabs cost one read). Paired
- * with `appScript.ts`'s `POLL_MS` so a commit shows within about five
- * seconds (P5-N002, criterion 1). */
+/** How long a project's version answers from memory before it reads
+ * the repository again (section 3: several tabs cost one read).
+ * Paired with `appScript.ts`'s `POLL_MS` so a commit shows within
+ * about five seconds (P5-N002, criterion 1). */
 export const VERSION_CACHE_MS = 2_000;
+
+/** A project resolved against the deployment's list, or the response
+ * to send instead (P2-N057): `misconfigured` when the list itself is
+ * bad (RU-013), `not_found` for an `owner`/`repo` outside it. Neither
+ * case reads a project or mints a token (the plan's criterion 3). */
+type ProjectResolution =
+  | { ok: true; project: Project }
+  | { ok: false; status: 404 | 500; message: string };
 
 export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   const now = options.now ?? (() => new Date());
   const cache = new ShaPathCache();
-  let versionCache: { sha: string; at: number } | null = null;
+  const versionCache = new Map<string, { sha: string; at: number }>();
 
-  /** The project the view serves (P2-N054): the deployment's project
-   * list's first entry, until P2-N057 indexes several. A
-   * misconfigured list surfaces the same way a missing GitHub App
-   * does (readFailedPage's existing GithubAppNotConfiguredError
-   * case). */
-  function defaultProject(): { owner: string; repo: string } {
-    const list = loadProjectList(process.env);
-    if (!list.ok) {
-      throw new GithubAppNotConfiguredError(list.missing);
-    }
-    return list.projects[0]!;
+  function projectList(): ReturnType<typeof loadProjectList> {
+    return loadProjectList(process.env);
   }
 
-  const reader = (): CommitReader => {
-    if (options.reader) return options.reader;
-    const { owner, repo } = defaultProject();
-    return getDefaultCommitReader(owner, repo);
-  };
-  const store = (): StateStore =>
+  function resolveProject(owner: string, repo: string): ProjectResolution {
+    const list = projectList();
+    if (!list.ok) {
+      return {
+        ok: false,
+        status: 500,
+        message: `the deployment's project list is misconfigured: ${list.missing.join("; ")}`,
+      };
+    }
+    const project = findProject(list.projects, owner, repo);
+    if (!project) {
+      return {
+        ok: false,
+        status: 404,
+        message: `${owner}/${repo} is not a project this deployment serves`,
+      };
+    }
+    return { ok: true, project };
+  }
+
+  /** The deployment's project list's first entry (P2-N054), for the
+   * old single-project paths this node redirects (criterion 3). */
+  function firstProject(): ProjectResolution {
+    const list = projectList();
+    if (!list.ok) {
+      return {
+        ok: false,
+        status: 500,
+        message: `the deployment's project list is misconfigured: ${list.missing.join("; ")}`,
+      };
+    }
+    return { ok: true, project: list.projects[0]! };
+  }
+
+  function overrideFor(
+    owner: string,
+    repo: string,
+  ): ProjectOverride | undefined {
+    return options.projects?.find((p) => p.owner === owner && p.repo === repo);
+  }
+
+  const projectReader = (owner: string, repo: string): CommitReader =>
+    overrideFor(owner, repo)?.reader ??
+    options.reader ??
+    getDefaultCommitReader(owner, repo);
+
+  const projectStoreFn = (owner: string, repo: string): StateStore =>
+    overrideFor(owner, repo)?.store ??
     options.store ??
-    (() => {
-      const { owner, repo } = defaultProject();
-      return new StateStore({
-        reader: getDefaultCommitReader(owner, repo),
-        writer: getDefaultGitWriter(owner, repo),
-        now,
-      });
-    })();
-  const pullRequests = (): PullRequests =>
+    new StateStore({
+      reader: projectReader(owner, repo),
+      writer: getDefaultGitWriter(owner, repo),
+      now,
+    });
+
+  const projectPullRequestsFn = (owner: string, repo: string): PullRequests =>
+    overrideFor(owner, repo)?.pullRequests ??
     options.pullRequests ??
-    (() => {
-      const { owner, repo } = defaultProject();
-      return getDefaultPullRequests(owner, repo);
-    })();
-  const pullRequestDetails = (): PullRequestDetails =>
+    getDefaultPullRequests(owner, repo);
+
+  const projectPullRequestDetailsFn = (
+    owner: string,
+    repo: string,
+  ): PullRequestDetails =>
+    overrideFor(owner, repo)?.pullRequestDetails ??
     options.pullRequestDetails ??
-    (() => {
-      const { owner, repo } = defaultProject();
-      return getDefaultPullRequestDetails(owner, repo);
-    })();
+    getDefaultPullRequestDetails(owner, repo);
 
   /** A node's own pull requests, read the same way a verify claim's
    * answer reads them (P2-N087), for the node panel's tasks section
@@ -447,6 +535,8 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
    * (criterion 4). A failure to read never throws: every ref is named
    * unreadable instead, with why (criterion 3). */
   async function pullRequestPanelInfo(
+    owner: string,
+    repo: string,
     state: State,
     nodeId: string,
   ): Promise<PullRequestPanelInfo[] | undefined> {
@@ -454,7 +544,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     if (refs.length === 0) return undefined;
     let answer: PullRequestDetailsAnswer;
     try {
-      answer = await pullRequestDetails().describe(refs);
+      answer = await projectPullRequestDetailsFn(owner, repo).describe(refs);
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       answer = {
@@ -504,29 +594,33 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     });
   }
 
-  // Lazy, like `store()` and `pullRequests()` above: building the
-  // default runtime touches GitHub App configuration, and a
-  // deployment missing it, or a test with neither `fire` nor a
-  // working default project, must still serve every other route
-  // rather than throw out of a write that already committed.
-  const fireRuntime = (): FireRuntime | undefined => {
+  // Lazy, like the functions above: building the default runtime
+  // touches GitHub App configuration, and a deployment missing it, or
+  // a test with neither `fire` nor a working project, must still serve
+  // every other route rather than throw out of a write that already
+  // committed.
+  function fireRuntimeFn(owner: string, repo: string): FireRuntime | undefined {
+    const override = overrideFor(owner, repo)?.fire;
+    if (override) return override;
     if (options.fire) return options.fire;
     try {
-      return defaultFireRuntime(defaultProject(), now);
+      return defaultFireRuntime({ owner, repo }, now);
     } catch {
       return undefined;
     }
-  };
+  }
 
   /** Runs the fire check after the view's own write, exactly as
    * `src/stateTools.ts`'s `checkFire` does after a session's tool
-   * call (design 1: these are writes too). Never lets a fire-check
+   * call (design 1: these are writes too), against the one project the
+   * write landed in (P2-N057, criterion 5). Never lets a fire-check
    * failure affect the write that already committed. */
-  const checkFire = async (): Promise<void> => {
-    const runtime = fireRuntime();
+  const checkFire = async (owner: string, repo: string): Promise<void> => {
+    const runtime = fireRuntimeFn(owner, repo);
     if (!runtime) return;
+    const store = projectStoreFn(owner, repo);
     try {
-      await runFireCheck(store(), runtime, { session: VIEW_SESSION });
+      await runFireCheck(store, runtime, { session: VIEW_SESSION });
     } catch (err) {
       console.error(
         "fire check failed:",
@@ -537,7 +631,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     // place, guarded on its own and never behind the fire settings'
     // `enabled` (F7).
     try {
-      await runMergeWatchCheck(store(), runtime, { session: VIEW_SESSION });
+      await runMergeWatchCheck(store, runtime, { session: VIEW_SESSION });
     } catch (err) {
       console.error(
         "merge watch check failed:",
@@ -553,12 +647,19 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     source: CommitReader,
     sha: string,
   ): Promise<{ state: string; failing: string[] } | null | undefined> {
-    if (options.checks === undefined && options.reader !== undefined) {
+    const override = overrideFor(source.owner, source.repo)?.checks;
+    if (
+      override === undefined &&
+      options.checks === undefined &&
+      options.reader !== undefined
+    ) {
       return undefined;
     }
     try {
       const checks =
-        options.checks ?? getDefaultCommitChecks(source.owner, source.repo);
+        override ??
+        options.checks ??
+        getDefaultCommitChecks(source.owner, source.repo);
       return await checks.summary(source.owner, source.repo, sha);
     } catch {
       return null;
@@ -754,14 +855,22 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     return c.body(VIEW_APP_SCRIPT);
   });
 
-  app.get("/view/version", async (c) => {
-    const cached = versionCache;
-    if (cached !== null && now().getTime() - cached.at < VERSION_CACHE_MS) {
+  async function versionResponse(
+    c: Context,
+    owner: string,
+    repo: string,
+  ): Promise<Response> {
+    const key = `${owner}/${repo}`;
+    const cached = versionCache.get(key);
+    if (
+      cached !== undefined &&
+      now().getTime() - cached.at < VERSION_CACHE_MS
+    ) {
       return c.json({ sha: cached.sha });
     }
     let source: CommitReader;
     try {
-      source = reader();
+      source = projectReader(owner, repo);
     } catch (err) {
       return c.json(
         { error: err instanceof Error ? err.message : String(err) },
@@ -770,7 +879,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     }
     try {
       const resolved = await source.resolveRef(undefined);
-      versionCache = { sha: resolved.sha, at: now().getTime() };
+      versionCache.set(key, { sha: resolved.sha, at: now().getTime() });
       return c.json({ sha: resolved.sha });
     } catch (err) {
       return c.json(
@@ -778,12 +887,33 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         502,
       );
     }
+  }
+
+  // The old, single-project poll (P2-N054), kept answering the first
+  // project for a page cached from before this deployment moved
+  // (criterion 3); a live page now polls its own project's version
+  // (below) instead.
+  app.get("/view/version", async (c) => {
+    const first = firstProject();
+    if (!first.ok) return c.json({ error: first.message }, first.status);
+    return versionResponse(c, first.project.owner, first.project.repo);
+  });
+
+  app.get("/view/:owner/:repo/version", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok)
+      return c.json({ error: resolved.message }, resolved.status);
+    return versionResponse(c, owner, repo);
   });
 
   /** Reads the state file at the requested ref, or answers the error
    * page. */
   async function statePage(
     c: Context,
+    owner: string,
+    repo: string,
     requestedRef: string | undefined,
     selfPath: string,
   ): Promise<
@@ -792,7 +922,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   > {
     let source: CommitReader;
     try {
-      source = reader();
+      source = projectReader(owner, repo);
     } catch (err) {
       return {
         ok: false,
@@ -800,7 +930,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
           c,
           err,
           requestedRef,
-          { owner: "(not configured)", repo: "(not configured)" },
+          { owner, repo },
           now,
           selfPath,
         ),
@@ -833,10 +963,93 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     return value !== undefined && SHA.test(value) ? value : undefined;
   }
 
+  /** The index (P2-N057, criterion 1): one row per project this
+   * deployment serves, read independently, so one project's own read
+   * failure never hides the rest. A missing GitHub App credential is
+   * not one project's failure but the whole deployment's (every
+   * project would fail it alike), so that answers the same error page
+   * every other route gives it, not N identical rows. */
   app.get("/view", async (c) => {
-    // An empty `ref` names no ref, the same as an absent one.
+    const list = projectList();
+    if (!list.ok) {
+      return simplePage(
+        c,
+        "The view is not configured",
+        `Server misconfigured: the deployment's project list is misconfigured: ${list.missing.join("; ")}.`,
+        500,
+      );
+    }
+    const rows: ProjectRow[] = [];
+    for (const project of list.projects) {
+      try {
+        const source = projectReader(project.owner, project.repo);
+        const page = await readPageFiles(
+          source,
+          cache,
+          undefined,
+          [STATE_PATH],
+          now,
+        );
+        const { state } = stateAtPage(page.files.get(STATE_PATH)!);
+        rows.push({ project, state, sha: page.sha, error: null });
+      } catch (err) {
+        if (err instanceof GithubAppNotConfiguredError) {
+          return errorPage(c, err, undefined, project, now, "/view");
+        }
+        rows.push({
+          project,
+          state: null,
+          sha: null,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    return htmlResponse(c, renderIndexPage(rows), 200);
+  });
+
+  // The old, single-project node and task paths (P2-N054) redirect to
+  // the first project's (P2-N057, criterion 3), so a bookmark keeps
+  // working; every query parameter carries over unchanged. Registered
+  // before the project tree route below, which would otherwise match
+  // "node" and "task" as an `owner` (Hono matches overlapping routes
+  // in registration order, not by specificity).
+  app.get("/view/node/:id", (c) => {
+    const first = firstProject();
+    if (!first.ok) {
+      return simplePage(c, "The view is not configured", first.message, 500);
+    }
+    const target =
+      nodePagePath(first.project.owner, first.project.repo, c.req.param("id")) +
+      new URL(c.req.url).search;
+    return c.redirect(target, 302);
+  });
+
+  app.get("/view/task/:id", (c) => {
+    const first = firstProject();
+    if (!first.ok) {
+      return simplePage(c, "The view is not configured", first.message, 500);
+    }
+    const target =
+      taskPagePath(first.project.owner, first.project.repo, c.req.param("id")) +
+      new URL(c.req.url).search;
+    return c.redirect(target, 302);
+  });
+
+  app.get("/view/:owner/:repo", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) {
+      return simplePage(
+        c,
+        resolved.status === 500 ? "The view is not configured" : "Not found",
+        resolved.message,
+        resolved.status,
+      );
+    }
     const requestedRef = c.req.query("ref") || undefined;
-    const read = await statePage(c, requestedRef, "/view");
+    const selfPath = projectPath(owner, repo);
+    const read = await statePage(c, owner, repo, requestedRef, selfPath);
     if (!read.ok) return read.response;
     const state = stateAtPage(read.page.files.get(STATE_PATH)!);
     const mode = openMode(c.req.query("open") || undefined);
@@ -858,11 +1071,22 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     );
   });
 
-  app.get("/view/node/:id", async (c) => {
+  app.get("/view/:owner/:repo/node/:id", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) {
+      return simplePage(
+        c,
+        resolved.status === 500 ? "The view is not configured" : "Not found",
+        resolved.message,
+        resolved.status,
+      );
+    }
     const requestedRef = c.req.query("ref") || undefined;
     const id = c.req.param("id");
-    const selfPath = nodePagePath(id);
-    const read = await statePage(c, requestedRef, selfPath);
+    const selfPath = nodePagePath(owner, repo, id);
+    const read = await statePage(c, owner, repo, requestedRef, selfPath);
     if (!read.ok) return read.response;
     const { state } = stateAtPage(read.page.files.get(STATE_PATH)!);
     const node = state?.nodes.find((n) => n.id === id);
@@ -897,32 +1121,30 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   });
 
   // The node panel (X1): under the full `/<surface>/<owner>/<repo>/...`
-  // scheme (D225) a new call is born under, even though the routes
-  // above it are not yet — P2-N057 moves them. This deployment serves
-  // one project (P2-N054), so an owner/repo that is not it answers the
-  // same not-found fragment a missing node does.
+  // scheme (D225). `resolveProject` is the same membership check the
+  // page routes above run (P2-N057).
   app.get("/view/:owner/:repo/api/node/:id", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) {
+      return htmlResponse(
+        c,
+        resolved.status === 500
+          ? renderNodePanelError(resolved.message)
+          : renderNodePanelNotFound(resolved.message),
+        resolved.status,
+      );
+    }
     const id = c.req.param("id");
     let source: CommitReader;
     try {
-      source = reader();
+      source = projectReader(owner, repo);
     } catch (err) {
       return htmlResponse(
         c,
         renderNodePanelError(err instanceof Error ? err.message : String(err)),
         500,
-      );
-    }
-    if (
-      source.owner !== c.req.param("owner") ||
-      source.repo !== c.req.param("repo")
-    ) {
-      return htmlResponse(
-        c,
-        renderNodePanelNotFound(
-          `${c.req.param("owner")}/${c.req.param("repo")} is not the project this deployment serves.`,
-        ),
-        404,
       );
     }
     const requestedRef = c.req.query("ref") || undefined;
@@ -956,7 +1178,12 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         404,
       );
     }
-    const pullRequests = await pullRequestPanelInfo(state, node.id);
+    const pullRequests = await pullRequestPanelInfo(
+      owner,
+      repo,
+      state,
+      node.id,
+    );
     return htmlResponse(
       c,
       renderNodePanel(state, node, commit, pullRequests),
@@ -971,21 +1198,21 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   app.get(
     "/view/:owner/:repo/api/changed-since/:sha",
     async (c): Promise<Response> => {
+      const owner = c.req.param("owner");
+      const repo = c.req.param("repo");
+      const resolved = resolveProject(owner, repo);
+      if (!resolved.ok) {
+        return c.json({ error: resolved.message }, resolved.status);
+      }
       const sha = c.req.param("sha");
       let source: CommitReader;
       try {
-        source = reader();
+        source = projectReader(owner, repo);
       } catch (err) {
         return c.json(
           { error: err instanceof Error ? err.message : String(err) },
           500,
         );
-      }
-      if (
-        source.owner !== c.req.param("owner") ||
-        source.repo !== c.req.param("repo")
-      ) {
-        return c.json({ error: "not the project this deployment serves" }, 404);
       }
       if (!SHA.test(sha)) {
         return c.json({ error: "not a full commit SHA" }, 400);
@@ -1030,20 +1257,20 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   // the whole page. Same ownership check, `/api/` 401 rule and `ref`
   // handling as the node panel and changed-since above.
   app.get("/view/:owner/:repo/api/tree", async (c): Promise<Response> => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) {
+      return c.json({ error: resolved.message }, resolved.status);
+    }
     let source: CommitReader;
     try {
-      source = reader();
+      source = projectReader(owner, repo);
     } catch (err) {
       return c.json(
         { error: err instanceof Error ? err.message : String(err) },
         500,
       );
-    }
-    if (
-      source.owner !== c.req.param("owner") ||
-      source.repo !== c.req.param("repo")
-    ) {
-      return c.json({ error: "not the project this deployment serves" }, 404);
     }
     const requestedRef = c.req.query("ref") || undefined;
     let page: PageFiles;
@@ -1197,7 +1424,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     const node =
       nodeId === null ? undefined : state.nodes.find((n) => n.id === nodeId);
     const pullRequests = node
-      ? await pullRequestPanelInfo(state, node.id)
+      ? await pullRequestPanelInfo(source.owner, source.repo, state, node.id)
       : undefined;
     return c.json({
       sha: result.sha,
@@ -1209,14 +1436,25 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     });
   }
 
-  app.post("/view/decision/:id/close", async (c) => {
+  app.post("/view/:owner/:repo/decision/:id/close", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) {
+      return simplePage(
+        c,
+        resolved.status === 500 ? "The view is not configured" : "Not found",
+        resolved.message,
+        resolved.status,
+      );
+    }
     const id = c.req.param("id");
     const form = await postedForm(c);
     const picked = formField(form, "chosen");
     const chosen = picked === OTHER_ANSWER ? formField(form, "other") : picked;
     const note = formField(form, "note");
     const standing = formField(form, "standing") === "yes";
-    const back = "/view";
+    const back = projectPath(owner, repo);
     if (chosen === "") {
       return simplePage(
         c,
@@ -1229,34 +1467,48 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     let node: string | null = null;
     let written: State | null = null;
     try {
-      const source = reader();
-      const result = await store().write(`${id}: ${chosen}`, (state) => {
-        const applied = closeDecision(
-          state,
-          {
-            decisionId: id,
-            chosen,
-            ...(note ? { rationale: note } : {}),
-            standing,
-            session: VIEW_SESSION,
-            answeredBy: "view",
-          },
-          now().toISOString().slice(0, 10),
-        );
-        node = applied.decision.node;
-        written = state;
-        return applied.event;
-      });
-      await checkFire();
+      const source = projectReader(owner, repo);
+      const result = await projectStoreFn(owner, repo).write(
+        `${id}: ${chosen}`,
+        (state) => {
+          const applied = closeDecision(
+            state,
+            {
+              decisionId: id,
+              chosen,
+              ...(note ? { rationale: note } : {}),
+              standing,
+              session: VIEW_SESSION,
+              answeredBy: "view",
+            },
+            now().toISOString().slice(0, 10),
+          );
+          node = applied.decision.node;
+          written = state;
+          return applied.event;
+        },
+      );
+      await checkFire(owner, repo);
       return writeAnswer(c, source, result, written!, node, id);
     } catch (err) {
       return writeFailed(c, err, back);
     }
   });
 
-  app.post("/view/node/:id/action", async (c) => {
+  app.post("/view/:owner/:repo/node/:id/action", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) {
+      return simplePage(
+        c,
+        resolved.status === 500 ? "The view is not configured" : "Not found",
+        resolved.message,
+        resolved.status,
+      );
+    }
     const id = c.req.param("id");
-    const back = nodePagePath(id);
+    const back = nodePagePath(owner, repo, id);
     const form = await postedForm(c);
     const action = formField(form, "action");
     if (!(NODE_ACTIONS as readonly string[]).includes(action)) {
@@ -1274,11 +1526,13 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       formField(form, "note"),
       VIEW_SESSION,
     );
+    const store = projectStoreFn(owner, repo);
+    const pullRequests = (): PullRequests => projectPullRequestsFn(owner, repo);
     try {
       // A failed verification is not the owner's to lift: the hold on
       // the check node is what offers the rework, and a posted lift
       // would withdraw it. The page does not offer it; this refuses it.
-      const head = await store().read();
+      const head = await store.read();
       const there = head.state?.nodes.find((n) => n.id === id);
       if (
         action === "lift-hold" &&
@@ -1302,7 +1556,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       const step =
         input.stage === "done"
           ? async (state: State): Promise<void> => {
-              await requirePendingDocs(store(), pullRequests, state, id);
+              await requirePendingDocs(store, pullRequests, state, id);
               const ensured = await ensureMerged(
                 pullRequests,
                 pullRequestsOf(state, id),
@@ -1317,7 +1571,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       let result: WriteResult;
       let written: State | null = null;
       try {
-        result = await store().write(
+        result = await store.write(
           `${id}: ${input.reason}`,
           (state) => {
             written = state;
@@ -1332,7 +1586,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         }
         if (err instanceof NotMergeableError) {
           await appendMergeRefusalLine(
-            store(),
+            store,
             err,
             { node: id, task: null, session: VIEW_SESSION },
             now(),
@@ -1342,7 +1596,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       }
       if (mergeCommits.length > 0) {
         await appendMergeWatchLines(
-          store(),
+          store,
           mergeCommits,
           id,
           null,
@@ -1350,18 +1604,36 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
           now(),
         );
       }
-      await checkFire();
-      return writeAnswer(c, reader(), result, written!, id, null);
+      await checkFire(owner, repo);
+      return writeAnswer(
+        c,
+        projectReader(owner, repo),
+        result,
+        written!,
+        id,
+        null,
+      );
     } catch (err) {
       return writeFailed(c, err, back);
     }
   });
 
-  app.get("/view/task/:id", async (c) => {
+  app.get("/view/:owner/:repo/task/:id", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) {
+      return simplePage(
+        c,
+        resolved.status === 500 ? "The view is not configured" : "Not found",
+        resolved.message,
+        resolved.status,
+      );
+    }
     const requestedRef = c.req.query("ref") || undefined;
     const id = c.req.param("id");
-    const selfPath = taskPagePath(id);
-    const read = await statePage(c, requestedRef, selfPath);
+    const selfPath = taskPagePath(owner, repo, id);
+    const read = await statePage(c, owner, repo, requestedRef, selfPath);
     if (!read.ok) return read.response;
     const { state } = stateAtPage(read.page.files.get(STATE_PATH)!);
     const task = state?.tasks.find((t) => t.id === id);
