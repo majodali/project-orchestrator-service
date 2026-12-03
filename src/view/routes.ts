@@ -172,7 +172,7 @@ import {
   type FireRuntime,
 } from "../fire/run.js";
 import { renderIndexPage, type ProjectRow } from "./indexPage.js";
-import { OTHER_ANSWER } from "./actions.js";
+import { OTHER_ANSWER, decisionClosePath, nodeActionPath } from "./actions.js";
 import {
   PageReadError,
   ShaPathCache,
@@ -328,16 +328,35 @@ function simplePage(
   message: string,
   status: 400 | 401 | 403 | 404 | 405 | 409 | 422 | 500 | 502,
   back?: string,
+  extra?: string,
 ): Response {
   const body = [
     sourceLine(undefined, undefined),
     "<main>",
     `<h1>${escapeHtml(title)}</h1>`,
     `<p class="error pre" data-error>${escapeHtml(message)}</p>`,
+    extra ?? "",
     back ? `<p><a href="${escapeHtml(back)}">Back</a></p>` : "",
     "</main>",
   ].join("\n");
   return htmlResponse(c, pageShell(title, body), status);
+}
+
+/** The owner's "try again" on the conflict page below: a plain form
+ * that resubmits exactly the write that lost the compare-and-set,
+ * carrying the fields it was posted with — a refusal here commits
+ * nothing, so trying again is always safe (P2-N176, criterion 3). */
+function retryForm(
+  path: string,
+  fields: Readonly<Record<string, string>>,
+): string {
+  const inputs = Object.entries(fields)
+    .map(
+      ([name, value]) =>
+        `<input type="hidden" name="${escapeHtml(name)}" value="${escapeHtml(value)}">`,
+    )
+    .join("");
+  return `<form method="post" action="${escapeHtml(path)}" data-retry-form>${inputs}<button type="submit">Try again</button></form>`;
 }
 
 function signInPage(message: string | undefined): string {
@@ -1498,8 +1517,18 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     }
   }
 
-  /** The page a write failed from: the error named, nothing committed. */
-  function writeFailed(c: Context, err: unknown, back: string): Response {
+  /** The page a write failed from: the error named, nothing committed.
+   * `retry`, when given, is the posted write's own path and fields, for
+   * a "Try again" button on a `GitConflictError` (P2-N176, criterion
+   * 3): the store already retried this write on its own, so a refusal
+   * here means the two changes truly conflicted, or the attempts ran
+   * out meeting a busy branch — either way safe to resubmit as is. */
+  function writeFailed(
+    c: Context,
+    err: unknown,
+    back: string,
+    retry?: { path: string; fields: Readonly<Record<string, string>> },
+  ): Response {
     if (err instanceof WriteRefusedError) {
       const committed =
         err.merged.length > 0
@@ -1535,9 +1564,10 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       return simplePage(
         c,
         "The branch moved",
-        `${err.message}; the write was retried once and the branch moved again. Nothing was committed; go back and try again.`,
+        `${err.message} Nothing was committed.`,
         409,
         back,
+        retry ? retryForm(retry.path, retry.fields) : undefined,
       );
     }
     if (err instanceof StateUnreadableError) {
@@ -1686,7 +1716,15 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       await checkFire(owner, repo);
       return writeAnswer(c, source, result, written!, node, id);
     } catch (err) {
-      return writeFailed(c, err, back);
+      return writeFailed(c, err, back, {
+        path: decisionClosePath(owner, repo, id),
+        fields: {
+          chosen: picked,
+          other: formField(form, "other"),
+          note,
+          standing: standing ? "yes" : "",
+        },
+      });
     }
   });
 
@@ -1809,7 +1847,10 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         null,
       );
     } catch (err) {
-      return writeFailed(c, err, back);
+      return writeFailed(c, err, back, {
+        path: nodeActionPath(owner, repo, id),
+        fields: { action, note: formField(form, "note") },
+      });
     }
   });
 

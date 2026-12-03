@@ -5,6 +5,7 @@ import {
   journalPathFor,
   StateStore,
   WriteRefusedError,
+  type StateStoreOptions,
 } from "../src/model/store.js";
 import type { State } from "../src/model/schema.js";
 import { nodeActionSentence } from "../src/view/actions.js";
@@ -44,8 +45,14 @@ function appOver(
   repo: FakeRepository,
   pullRequests = new FakePullRequests(),
   checks?: CommitChecks,
+  storeOptions: Partial<StateStoreOptions> = {},
 ) {
-  const store = new StateStore({ reader: repo, writer: repo, now: () => NOW });
+  const store = new StateStore({
+    reader: repo,
+    writer: repo,
+    now: () => NOW,
+    ...storeOptions,
+  });
   return createApp({
     view: {
       reader: repo,
@@ -56,6 +63,11 @@ function appOver(
     },
   });
 }
+
+/** A store whose backoff between conflict retries resolves at once, so
+ * a test over a write that keeps losing the compare-and-set runs in no
+ * real time (P2-N176, criterion 1). */
+const FAST_RETRY: Partial<StateStoreOptions> = { wait: async () => {} };
 
 async function get(app: ReturnType<typeof createApp>, path: string) {
   const res = await app.request(path, { headers: { Cookie: validCookie() } });
@@ -502,7 +514,7 @@ describe("acting on a node", () => {
     expect(repo.commits).toHaveLength(0);
   });
 
-  it("reports a branch that moved twice as a conflict, committing nothing", async () => {
+  it("reports a conflict once the retries are spent, committing nothing, with a button to try again (P2-N176, criteria 1 and 3)", async () => {
     const repo = repoWith();
     // Every resolution moves the head away from what the write expects.
     let n = 0;
@@ -513,12 +525,81 @@ describe("acting on a node", () => {
       repo.heads.set("main", sha);
     };
     const { res, html } = await post(
-      appOver(repo),
+      appOver(repo, undefined, undefined, FAST_RETRY),
+      `/view/${OWNER}/${REPO}/node/P1-N003/action`,
+      { action: "lift-hold", note: "owner's note" },
+    );
+    expect(res.status).toBe(409);
+    expect(textOf(html)).toContain("attempts are spent");
+    expect(textOf(html)).toContain("Nothing was committed");
+    expect(repo.commits).toHaveLength(0);
+    // The button resubmits exactly what was posted, to the same path.
+    expect(html).toContain(
+      `<form method="post" action="/view/${OWNER}/${REPO}/node/P1-N003/action" data-retry-form>`,
+    );
+    expect(html).toContain(
+      '<input type="hidden" name="action" value="lift-hold">',
+    );
+    expect(html).toContain(
+      '<input type="hidden" name="note" value="owner&#39;s note">',
+    );
+    expect(textOf(html)).toContain("Try again");
+  });
+
+  it("a node action succeeds on its own once the branch stops moving, with no button needed (P2-N176, criterion 3)", async () => {
+    const repo = repoWith();
+    let conflicts = 2;
+    const original = repo.commitFiles.bind(repo);
+    repo.commitFiles = async (request) => {
+      if (conflicts > 0) {
+        conflicts -= 1;
+        await original({
+          branch: "main",
+          expectedHeadSha: request.expectedHeadSha,
+          message: "someone else",
+          files: new Map([["orchestration/journal.jsonl", "{}\n"]]),
+        });
+      }
+      return original(request);
+    };
+    const app = appOver(repo, undefined, undefined, FAST_RETRY);
+    const { res } = await postJson(
+      app,
       `/view/${OWNER}/${REPO}/node/P1-N003/action`,
       { action: "lift-hold" },
     );
+    // The store's own retries already absorbed the two conflicts above.
+    expect(res.status).toBe(200);
+    expect(stateAtHead(repo).nodes.find((x) => x.id === "P1-N003")!.hold).toBe(
+      null,
+    );
+  });
+
+  it("the decision close form's 'Try again' button resubmits the posted answer (P2-N176, criterion 3)", async () => {
+    const repo = repoWith();
+    let n = 0;
+    repo.afterResolve = () => {
+      n += 1;
+      const sha = `${n}`.padStart(40, "f");
+      repo.setFile(sha, "orchestration/state.json", stateJson(sampleState()));
+      repo.heads.set("main", sha);
+    };
+    const { res, html } = await post(
+      appOver(repo, undefined, undefined, FAST_RETRY),
+      `/view/${OWNER}/${REPO}/decision/D001/close`,
+      { chosen: "__other__", other: "a free-text answer", note: "why" },
+    );
     expect(res.status).toBe(409);
-    expect(textOf(html)).toContain("Nothing was committed");
+    expect(html).toContain(
+      `<form method="post" action="/view/${OWNER}/${REPO}/decision/D001/close" data-retry-form>`,
+    );
+    expect(html).toContain(
+      '<input type="hidden" name="chosen" value="__other__">',
+    );
+    expect(html).toContain(
+      '<input type="hidden" name="other" value="a free-text answer">',
+    );
+    expect(html).toContain('<input type="hidden" name="note" value="why">');
     expect(repo.commits).toHaveLength(0);
   });
 });
