@@ -716,6 +716,10 @@ describe("runFireCheck", () => {
     });
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
+    // Resolves to the preRead `runMergeWatchCheck` can reuse (node
+    // P2-N179), not undefined: the state read fine, so it is never
+    // null here. The test's own point — no throw, no fire-no-session
+    // line — stands either way.
     await expect(
       runFireCheck(
         store,
@@ -724,7 +728,7 @@ describe("runFireCheck", () => {
           session: null,
         },
       ),
-    ).resolves.toBeUndefined();
+    ).resolves.not.toBeNull();
 
     expect(errorSpy).toHaveBeenCalledTimes(1);
     expect(String(errorSpy.mock.calls[0]?.[0])).toContain("session_fired");

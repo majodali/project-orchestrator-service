@@ -127,7 +127,12 @@ import {
   getDefaultPullRequestDetails,
   getDefaultPullRequests,
   getDefaultShowcaseFiles,
+  isGithubAllowanceLow,
 } from "../planRegister/defaultFetcher.js";
+import {
+  flushPendingCheckSkips,
+  recordSkippedCheck,
+} from "../fire/checkSkip.js";
 import { findProject, loadProjectList, parseProjectId } from "../projects.js";
 import type { Project } from "../projects.js";
 import { GitConflictError, GitWriteError } from "../planRegister/gitWriter.js";
@@ -136,6 +141,7 @@ import {
   FileTooLargeError,
   GithubFetchError,
 } from "../planRegister/registerFetcher.js";
+import { GithubRateLimitExceededError } from "../planRegister/githubRateLimit.js";
 import type { CommitChecks } from "../planRegister/commitChecks.js";
 import {
   NotMergeableError,
@@ -169,6 +175,7 @@ import {
   appendMergeWatchLines,
   runFireCheck,
   runMergeWatchCheck,
+  type FireCheckPreRead,
   type FireRuntime,
 } from "../fire/run.js";
 import { renderIndexPage, type ProjectRow } from "./indexPage.js";
@@ -317,7 +324,7 @@ function nowSeconds(now: () => Date): number {
 function htmlResponse(
   c: Context,
   html: string,
-  status: 200 | 400 | 401 | 403 | 404 | 405 | 409 | 422 | 500 | 502,
+  status: 200 | 400 | 401 | 403 | 404 | 405 | 409 | 422 | 429 | 500 | 502,
 ): Response {
   return c.html(html, status);
 }
@@ -420,9 +427,11 @@ function errorPage(
   const pageStatus =
     underlying instanceof GithubAppNotConfiguredError
       ? 500
-      : status === 404 || status === 422
-        ? 404
-        : 502;
+      : underlying instanceof GithubRateLimitExceededError
+        ? 429
+        : status === 404 || status === 422
+          ? 404
+          : 502;
   return htmlResponse(c, pageShell("Read failed", body), pageStatus);
 }
 
@@ -733,13 +742,24 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
    * `src/stateTools.ts`'s `checkFire` does after a session's tool
    * call (design 1: these are writes too), against the one project the
    * write landed in (P2-N057, criterion 5). Never lets a fire-check
-   * failure affect the write that already committed. */
+   * failure affect the write that already committed.
+   *
+   * Skipped first when GitHub's allowance is low (node P2-N179,
+   * criterion 3, "the view's background reads are skipped first"): no
+   * GitHub call of its own, the skip is only noted in memory and
+   * journalled on a later write (`checkSkip.ts`). */
   const checkFire = async (owner: string, repo: string): Promise<void> => {
     const runtime = fireRuntimeFn(owner, repo);
     if (!runtime) return;
     const store = projectStoreFn(owner, repo);
+    if (isGithubAllowanceLow()) {
+      recordSkippedCheck("fire", "github-rate-limit-low", runtime.now());
+      return;
+    }
+    await flushPendingCheckSkips(store);
+    let preRead: FireCheckPreRead | null = null;
     try {
-      await runFireCheck(store, runtime, { session: VIEW_SESSION });
+      preRead = await runFireCheck(store, runtime, { session: VIEW_SESSION });
     } catch (err) {
       console.error(
         "fire check failed:",
@@ -748,9 +768,17 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     }
     // The merge watch (P2-N080): its own export, run at this same
     // place, guarded on its own and never behind the fire settings'
-    // `enabled` (F7).
+    // `enabled` (F7). `preRead` saves this check its own head
+    // resolution and state read when the fire check above left one
+    // (P2-N179, criterion 2).
     try {
-      await runMergeWatchCheck(store, runtime, { session: VIEW_SESSION });
+      await runMergeWatchCheck(
+        store,
+        runtime,
+        { session: VIEW_SESSION },
+        undefined,
+        preRead ?? undefined,
+      );
     } catch (err) {
       console.error(
         "merge watch check failed:",
