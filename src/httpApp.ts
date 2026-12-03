@@ -47,6 +47,7 @@ import { findProject, loadProjectList } from "./projects.js";
 import type { Project } from "./projects.js";
 import { getServiceIdentity } from "./serviceInfo.js";
 import type { InvokedQualifierInfo } from "./serviceInfo.js";
+import { describeLastSeenGithubRateLimit } from "./planRegister/defaultFetcher.js";
 import { isViewPath, registerViewRoutes } from "./view/routes.js";
 import type { ViewOptions } from "./view/routes.js";
 
@@ -103,6 +104,9 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       status: "ok",
       service: identity.service,
       version: identity.version,
+      // Last seen on any GitHub call, never a call of its own (node
+      // P2-N179, criterion 5).
+      githubRateLimit: describeLastSeenGithubRateLimit(),
     });
   });
 

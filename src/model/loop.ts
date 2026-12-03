@@ -807,6 +807,10 @@ export interface CloseInput {
    * `closed` must give it (design 1). */
   next?: Node["nextStep"];
   session?: string;
+  /** The files or the report this task showcases (P5-N056): titles
+   * and paths only, checked against the pull request's tree by the
+   * caller before this runs — this records whatever it is given. */
+  showcase?: Task["showcase"];
 }
 
 export interface CloseResult {
@@ -879,6 +883,7 @@ export function closeTask(
   task.summary = summary;
   if (input.pr !== undefined) task.pr = input.pr;
   if (input.ref !== undefined) task.ref = input.ref;
+  if (input.showcase !== undefined) task.showcase = input.showcase;
   if (input.tokensIn !== undefined) task.tokens.in = input.tokensIn;
   if (input.tokensOut !== undefined) task.tokens.out = input.tokensOut;
   if (
@@ -1312,6 +1317,41 @@ export function recordCost(
       node: task.node,
       session: input.session ?? null,
       note: `task_cost ${task.id}: ${input.tokensIn} in, ${input.tokensOut} out${input.cacheRead === undefined ? "" : `, ${input.cacheRead} cache read`}${input.cacheWrite === undefined ? "" : `, ${input.cacheWrite} cache write`}${input.model ? `, ${input.model}` : ""} (${input.source})`,
+    },
+  };
+}
+
+export interface HighlightsInput {
+  text: string;
+  session: string;
+}
+
+/**
+ * Replaces the project's highlights (P5-N052, criterion 1): the text,
+ * who wrote it, when, and `baseSha` — the commit the plan's own
+ * content stood at going into this write, which `highlights_set`
+ * itself changes nothing of. Needs no open task and no
+ * `ownerInstruction`: a session's own account of progress is never a
+ * node's work.
+ */
+export function setHighlights(
+  state: State,
+  input: HighlightsInput,
+  at: string,
+  baseSha: string,
+): { event: WriteEvent } {
+  state.highlights = {
+    text: input.text,
+    at,
+    session: input.session,
+    sha: baseSha,
+  };
+  return {
+    event: {
+      task: null,
+      node: null,
+      session: input.session,
+      note: `highlights_set: ${input.text.length} character(s)`,
     },
   };
 }

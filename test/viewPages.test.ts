@@ -128,6 +128,19 @@ function fieldText(html: string, name: string): string {
   return textOf(html.slice(start, html.indexOf("</dd>", start)));
 }
 
+/** A node row's own `data-mark` value (node P5-N064, C2), or null when
+ * the row carries none (`in-progress`, `parked`): the row's own
+ * content sits between its `data-node="<id>"` opening tag and the
+ * next row's, nested children included. */
+function markOf(html: string, nodeId: string): string | null {
+  const at = html.indexOf(`data-node="${nodeId}"`);
+  if (at < 0) return null;
+  const nextLi = html.indexOf("<li data-node=", at + 1);
+  const window = nextLi >= 0 ? html.slice(at, nextLi) : html.slice(at);
+  const m = /data-mark="([^"]+)"/.exec(window);
+  return m ? m[1]! : null;
+}
+
 /** Every `data-<name>` element's text, in page order. */
 function all(html: string, attribute: string): string[] {
   const out: string[] = [];
@@ -171,28 +184,29 @@ describe("the tree page", () => {
     expect(html).toContain('<script src="/view/app.js" defer></script>');
   });
 
-  it("opens with the counts and the project decisions, then the tree as the primary view, no lists ahead of it (P5-N019, X2)", async () => {
+  it("opens with band 1's status chips and the project decisions, then the tree as the primary view (node P5-N063, C1)", async () => {
     const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
+    // The four counts band 1's chips carry, under the same
+    // `data-count-*` attribute names the old counts line used.
     expect(html).toContain('data-count-owner="2"');
-    expect(html).toContain('data-count-decisions="2"');
-    expect(html).toContain('data-count-flight="1"');
-    expect(html).toContain('data-count-waiting="1"');
     expect(html).toContain('data-count-blocked="1"');
-    expect(html).toContain('data-count-done="1"');
+    expect(html).toContain('data-count-flight="1"');
+    expect(html).toContain('data-count-ready="1"');
     expect(all(html, "data-open-decision")[0]).toContain(
       "D002 A project decision with no node? Default: yes",
     );
-    // The three lists ("Needs you", "Ready", "Running") are gone: the
-    // summary's counts and the project decisions lead straight into
-    // the tree, with the "next" control between them.
+    // The three lists ("Needs you", "Ready", "Running") are gone: band
+    // 1, then the project decisions and the "next" control, lead
+    // straight into the tree.
     expect(html).not.toContain("data-landing");
     expect(html).not.toContain("data-needs-you");
     expect(html).not.toContain("data-ready");
     expect(html).not.toContain("data-running");
-    // The CSS in `<head>` also names `[data-attention-control]`, so the
-    // search starts after `data-summary`, the body's first marker.
+    const band1At = html.indexOf('data-band="project"');
     const summaryAt = html.indexOf("data-summary");
     const controlAt = html.indexOf("data-attention-control", summaryAt);
+    expect(band1At).toBeGreaterThanOrEqual(0);
+    expect(band1At).toBeLessThan(summaryAt);
     expect(summaryAt).toBeLessThan(controlAt);
     expect(controlAt).toBeLessThan(html.indexOf("data-tree", controlAt));
   });
@@ -232,10 +246,10 @@ describe("the tree page", () => {
     );
   });
 
-  it("shows every node in its tree with its class, identifier and outcome", async () => {
+  it("shows every node in its tree with its mark and identifier, one line each (node P5-N063, C1, criterion 4; node P5-N064, C2, criterion 3)", async () => {
     const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
     const tree = html.slice(html.indexOf("data-tree"));
-    expect(all(tree, "data-node-id")).toEqual([
+    const ids = [
       "P1-N001",
       "P1-N002",
       "P1-N003",
@@ -245,48 +259,50 @@ describe("the tree page", () => {
       "P1-N007",
       "P1-N008",
       "P2-N001",
-    ]);
-    const classes = [...tree.matchAll(/data-class="([a-z-]+)"/g)].map(
-      (m) => m[1],
-    );
-    expect(classes).toEqual([
-      "in-progress",
+    ];
+    expect(all(tree, "data-node-id")).toEqual(ids);
+    // D438's "Nine classes six marks" (node P5-N064, C2): the nine
+    // NodeClass values map to the gutter's six marks, `in-progress`
+    // and `parked` carrying none — this change replaces the assertion
+    // the old nine-class badge carried here (D451, RU-014 by analogy);
+    // the same mapping, over a fixture built to carry all nine, is
+    // src/view/preview/gutterMarkCheck.ts's own criterion 3.
+    expect(ids.map((id) => markOf(tree, id))).toEqual([
+      null, // in-progress
       "done",
-      "gated",
-      "in-flight",
+      "needs you", // gated
+      "running", // in-flight
       "waiting",
-      "actionable",
+      "ready", // actionable
       "blocked",
-      "gated",
-      "parked",
+      "needs you", // gated, start: approve
+      null, // parked
     ]);
-    expect(all(tree, "data-outcome")[0]).toBe(
-      "The first line of work exists and works.",
-    );
-    expect(all(tree, "data-hold")).toEqual([
-      "owner review of the plan",
-      "blocked: no credential",
-      "start needs the owner's approval",
-    ]);
-    expect(expectLinksPinned(html, undefined).pageLinks).toBeGreaterThan(8);
+    // The outcome sentence, the hold's reason, the stage word and the
+    // "N … below" flags are gone from the row (the specification's
+    // "What is removed from the page"): the node panel carries the
+    // outcome and the hold's reason instead (test/viewNodePanel.test.ts).
+    expect(tree).not.toContain("data-outcome");
+    expect(tree).not.toContain("data-hold");
+    expect(tree).not.toContain('class="stage"');
+    expect(tree).not.toContain('class="flag');
+    expect(expectLinksPinned(html, undefined).pageLinks).toBeGreaterThan(5);
   });
 
-  it("marks what waits on the owner in context: the row, the ancestors' flags, the decisions under their node", async () => {
+  it("marks what waits on the owner in context: the row, and a decision count under its node (node P5-N063, C1, criteria 4 and 6)", async () => {
     const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
     const tree = html.slice(html.indexOf("data-tree"));
-    // The root carries two gated nodes and one open decision below it.
-    expect(tree).toMatch(
-      /<li data-node="P1-N001"><details open><summary class="">[^]*?data-below-owner="3"/,
-    );
-    expect(tree).toContain('data-below-flight="1"');
-    // The gated row is highlighted, and its decision sits under it.
+    // The gated row is highlighted, and its one open decision is a
+    // count, never its question (criterion 6: no decision's question,
+    // default or answer form inside the tree).
     const gatedRow = tree.slice(
       tree.indexOf('data-node="P1-N003"'),
       tree.indexOf('data-node="P1-N004"'),
     );
     expect(gatedRow).toContain('class="leaf attention"');
-    expect(gatedRow).toContain('data-decisions-of="P1-N003"');
-    expect(gatedRow).toContain("Which store holds the answers?");
+    expect(gatedRow).toContain('data-decisions-of="P1-N003">1<');
+    expect(gatedRow).not.toContain("Which store holds the answers?");
+    expect(gatedRow).not.toContain("git");
     // A row that needs nothing is not highlighted.
     const doneRow = tree.slice(
       tree.indexOf('data-node="P1-N002"'),
@@ -299,23 +315,20 @@ describe("the tree page", () => {
     expect(doneRow).not.toContain("data-attention");
   });
 
-  it("carries a count of the ready and the recently finished below each ancestor, and a mark on the node itself (D222, P5-N019, X2)", async () => {
+  it("marks a node that finished inside D222's quasi window with a visual edge, never a text flag (node P5-N063, C1, criterion 4)", async () => {
     const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
     const tree = html.slice(html.indexOf("data-tree"));
-    // P1-N006 is the only ready node below the root; T001 and T003
-    // closed on P1-N002 at exactly `NOW` (./support/states.ts's
-    // `task`), so it is quasi-finished.
-    expect(tree).toMatch(
-      /<li data-node="P1-N001"><details open><summary class="">[^]*?data-below-ready="1"/,
-    );
-    expect(tree).toContain('data-below-quasi="1"');
+    // T001 and T003 closed on P1-N002 at exactly `NOW`
+    // (./support/states.ts's `task`), so it is quasi-finished: an
+    // attribute on the `<li>` itself (D438's "Nine classes six
+    // marks"), no text in the row.
     const doneRow = tree.slice(
       tree.indexOf('data-node="P1-N002"'),
       tree.indexOf('data-node="P1-N003"'),
     );
-    expect(doneRow).toContain(
-      '<span class="flag f-quasi" data-quasi>recently finished</span>',
-    );
+    expect(doneRow).toContain("data-quasi");
+    expect(doneRow).not.toContain("recently finished");
+    expect(doneRow).not.toContain('class="flag');
     const readyRow = tree.slice(
       tree.indexOf('data-node="P1-N006"'),
       tree.indexOf('data-node="P1-N007"'),
@@ -323,7 +336,7 @@ describe("the tree page", () => {
     expect(readyRow).not.toContain("data-quasi");
   });
 
-  it("marks a node whose own task closed needs-judgment or blocked more strongly than one that simply advanced (the specification's 'Nodes worked on unattended, and rework')", async () => {
+  it("marks a node whose own task closed needs-judgment or blocked more strongly than one that simply advanced, by the quasi edge's strength (the specification's 'Nodes worked on unattended, and rework')", async () => {
     const state = sampleState();
     state.tasks.push(
       task({
@@ -342,18 +355,14 @@ describe("the tree page", () => {
       tree.indexOf('data-node="P1-N006"'),
       tree.indexOf('data-node="P1-N007"'),
     );
-    expect(questionedRow).toContain(
-      '<span class="flag f-quasi f-quasi-strong" data-quasi data-quasi-strong>needs a look</span>',
-    );
-    // The node that simply advanced still carries the plain mark, not
+    expect(questionedRow).toContain("data-quasi-strong");
+    // The node that simply advanced still carries the plain edge, not
     // the stronger one.
     const doneRow = tree.slice(
       tree.indexOf('data-node="P1-N002"'),
       tree.indexOf('data-node="P1-N003"'),
     );
-    expect(doneRow).toContain(
-      '<span class="flag f-quasi" data-quasi>recently finished</span>',
-    );
+    expect(doneRow).toContain("data-quasi");
     expect(doneRow).not.toContain("data-quasi-strong");
   });
 
@@ -429,7 +438,6 @@ describe("the tree page", () => {
     expect(detailsOf(owner, "P2-N001")).toBe("<details>");
     expect(detailsOf(owner, "P1-N010")).toBe("<details open>");
     expect(detailsOf(owner, "P1-N012")).toBe("<details>");
-    expect(owner).toContain('<strong data-open-mode="owner">');
 
     const active = (await get(app, `/view/${OWNER}/${REPO}?open=active`)).html;
     expect(detailsOf(active, "P1-N010")).toBe("<details open>");
@@ -441,13 +449,18 @@ describe("the tree page", () => {
     const roots = (await get(app, `/view/${OWNER}/${REPO}?open=roots`)).html;
     expect(detailsOf(roots, "P1-N001")).toBe("<details open>");
     expect(detailsOf(roots, "P1-N010")).toBe("<details>");
-
+    // `?open=` still works server-side with no visible mode-switcher
+    // (node P5-N063, C1, retired the four fold-preset links; the
+    // specification: "replaced by search and Collapse all", neither
+    // built yet, D439): an unrecognised value falls back to "owner".
     const unknown = (await get(app, `/view/${OWNER}/${REPO}?open=whatever`))
       .html;
-    expect(unknown).toContain('<strong data-open-mode="owner">');
+    expect(detailsOf(unknown, "P1-N001")).toBe("<details open>");
+    expect(detailsOf(unknown, "P1-N010")).toBe("<details open>");
+    expect(detailsOf(unknown, "P1-N012")).toBe("<details>");
   });
 
-  it("carries the received ref on every page link, the unfold links included", async () => {
+  it("carries the received ref on every page link", async () => {
     const repo = sampleRepo();
     repo.heads.set("feature", SHA_A);
     const { html } = await get(
@@ -455,10 +468,8 @@ describe("the tree page", () => {
       `/view/${OWNER}/${REPO}?ref=feature&open=all`,
     );
     expectLinksPinned(html, "feature");
+    // The reload link, in band 1's now-collapsed provenance control.
     expect(html).toContain(`href="/view/${OWNER}/${REPO}?ref=feature"`);
-    expect(html).toContain(
-      `href="/view/${OWNER}/${REPO}?ref=feature&amp;open=roots"`,
-    );
   });
 
   it("lists the problems check reports, and renders nothing else when the file fails the schema", async () => {
@@ -514,11 +525,12 @@ describe("the tree page", () => {
     expect(lines[0]).toContain(WATCH_SHA.slice(0, 7));
     expect(lines[0]).toContain("CI");
     expect(lines[0]).toContain("P1-N002");
-    // "Beside" the header: right after it, ahead of the tree.
+    // "Beside" the header: right after it (in band 1's now-collapsed
+    // provenance), ahead of band 3's tree.
     const headerEnd = html.indexOf("</header>");
     const sectionAt = html.indexOf("data-merge-watch-failures");
     expect(sectionAt).toBeGreaterThan(headerEnd);
-    expect(sectionAt).toBeLessThan(html.indexOf("<main>"));
+    expect(sectionAt).toBeLessThan(html.indexOf('data-band="work"'));
   });
 
   it("shows no merge-watch-failed section when there is no open report", async () => {
@@ -532,6 +544,264 @@ describe("the tree page", () => {
       `/view/${OWNER}/${REPO}`,
     );
     expect(html).not.toContain("data-merge-watch-failures");
+  });
+});
+
+describe("the highlights panel (P5-N052)", () => {
+  function stateWithHighlights(at: string, text = "Shipped it."): State {
+    return {
+      schema: 0,
+      project: "majodali/example",
+      nodes: [
+        node({
+          id: "P1-N001",
+          title: "A root, done today",
+          stage: "done",
+          done: "2026-10-30",
+        }),
+        node({
+          id: "P1-N002",
+          title: "A root the owner must review",
+          stage: "planned",
+          hold: { kind: "gated", reason: "owner review" },
+        }),
+      ],
+      tasks: [
+        task({
+          id: "T001",
+          node: "P1-N002",
+          status: "open",
+          closed: null,
+          ref: null,
+          summary: null,
+        }),
+      ],
+      decisions: [
+        decision({
+          id: "D001",
+          node: "P1-N002",
+          question: "Which way?",
+          default: "yes",
+        }),
+      ],
+      highlights: {
+        text,
+        at,
+        session: "session_01BoUauR49MCSqFvb32nEK2Q",
+        sha: SHA_B,
+      },
+    };
+  }
+
+  function repoWith(state: State): FakeRepository {
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    return repo;
+  }
+
+  it("renders the text verbatim, escaped, above the counts summary", async () => {
+    const text = "Shipped <b>the release</b>, next: `the migration`.";
+    const { html } = await get(
+      appOver(repoWith(stateWithHighlights("2026-10-30T10:00:00Z", text))),
+      `/view/${OWNER}/${REPO}`,
+    );
+    expect(html).toContain("data-highlights");
+    // `attributeText` already unescapes once; the text itself is never
+    // run through it a second time, or real `<b>`/`</b>` characters
+    // reconstituted by that first unescape would themselves be read as
+    // tags and stripped.
+    expect(attributeText(html, "data-highlights-text")).toBe(text);
+    // Escaped, not interpreted: no <b> or <code> element from the text.
+    expect(html).not.toContain("<b>the release</b>");
+    expect(html).not.toContain("<code>the migration</code>");
+    // "Above the counts summary" now reads as "above band 3", since
+    // node P5-N063 (C1) moved the highlights panel into band 2, ahead
+    // of the tree (band 3, `data-band="work"`): the old counts line
+    // (`data-summary`) is conditional now (only project decisions),
+    // absent on this fixture.
+    expect(html.indexOf("data-highlights")).toBeLessThan(
+      html.indexOf('data-band="work"'),
+    );
+  });
+
+  it("names how long ago it was written and by which kind of session, not stale under 24 hours", async () => {
+    const { html } = await get(
+      appOver(repoWith(stateWithHighlights("2026-10-30T10:00:00Z"))),
+      `/view/${OWNER}/${REPO}`,
+    );
+    const meta = attributeText(html, "data-highlights-meta") ?? "";
+    expect(meta).toContain("2 hours ago");
+    // The kind, not the raw identifier: a Claude session is named as
+    // one, never shown by its bare session id.
+    expect(meta).toContain("a Claude session");
+    expect(meta).not.toContain("session_01BoUauR49MCSqFvb32nEK2Q");
+    expect(html).toContain(
+      'href="https://claude.ai/code/session_01BoUauR49MCSqFvb32nEK2Q"',
+    );
+    // The page's own <style> names the `data-stale` selector regardless
+    // of whether anything carries it, so the check is on the body, not
+    // the whole page. `<body` (no `>`), since the landing page's own
+    // `<body>` now carries a class (node P5-N063, C1).
+    expect(html.slice(html.indexOf("<body"))).not.toContain("data-stale");
+  });
+
+  it("names the owner when the highlights were written in the view itself", async () => {
+    const state = stateWithHighlights("2026-10-30T10:00:00Z");
+    const { html } = await get(
+      appOver(
+        repoWith({
+          ...state,
+          highlights: {
+            ...state.highlights!,
+            session: "the owner, in the view",
+          },
+        }),
+      ),
+      `/view/${OWNER}/${REPO}`,
+    );
+    const meta = attributeText(html, "data-highlights-meta") ?? "";
+    expect(meta).toContain("the owner, in the view");
+  });
+
+  it("marks the panel stale past 24 hours", async () => {
+    const { html } = await get(
+      appOver(repoWith(stateWithHighlights("2026-10-29T06:00:00Z"))), // 30h before NOW
+      `/view/${OWNER}/${REPO}`,
+    );
+    expect(attributeText(html, "data-highlights")).not.toBeNull();
+    expect(html.slice(html.indexOf("<body"))).toContain("data-stale");
+    expect(attributeText(html, "data-highlights-meta")).toContain("stale");
+  });
+
+  it("shows the figures the service computes itself: done against total, recently finished, open tasks and decisions, and nodes waiting on the owner", async () => {
+    const { html } = await get(
+      appOver(repoWith(stateWithHighlights("2026-10-30T10:00:00Z"))),
+      `/view/${OWNER}/${REPO}`,
+    );
+    const figures = attributeText(html, "data-highlights-figures") ?? "";
+    expect(figures).toContain("1 of 2 work nodes done");
+    expect(figures).toContain("1 finished in the last 24 hours");
+    expect(figures).toContain("1 finished in the last 7 days");
+    expect(figures).toContain("1 task open");
+    expect(figures).toContain("1 decision open");
+    expect(figures).toContain("1 node waiting on the owner");
+  });
+
+  it("shows nothing before the first highlights_set", async () => {
+    const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
+    expect(html).not.toContain("data-highlights");
+  });
+});
+
+describe("the progress and velocity strip (P5-N066)", () => {
+  // Relative to NOW (2026-10-30T12:00:00Z, test/support/view.ts): a
+  // node done today, one 5 days ago, one 13 days ago (the oldest day
+  // the 14-day chart carries), one done with no recorded `done` date
+  // at all, and one on the second plan line done 19 days ago (older
+  // than the chart's window) — so the done-against-total count (5)
+  // differs from what the 14-day chart sums (3).
+  function stripState(): State {
+    return {
+      schema: 0,
+      project: "majodali/example",
+      nodes: [
+        node({
+          id: "P1-N001",
+          title: "Done today",
+          stage: "done",
+          done: "2026-10-30",
+        }),
+        node({
+          id: "P1-N002",
+          title: "Done 5 days ago",
+          stage: "done",
+          done: "2026-10-25",
+        }),
+        node({
+          id: "P1-N003",
+          title: "Done 13 days ago",
+          stage: "done",
+          done: "2026-10-17",
+        }),
+        node({
+          id: "P1-N004",
+          title: "Done before dates were recorded",
+          stage: "done",
+        }),
+        node({ id: "P1-N005", title: "Not done", stage: "specified" }),
+        node({
+          id: "P2-N001",
+          title: "Done 19 days ago, on P2",
+          stage: "done",
+          done: "2026-10-11",
+        }),
+        node({ id: "P2-N002", title: "Not done, on P2", stage: "specified" }),
+      ],
+      tasks: [
+        task({
+          id: "T001",
+          node: "P1-N001",
+          closed: "2026-10-30T10:00:00Z", // 2 hours before NOW
+        }),
+        task({
+          id: "T002",
+          node: "P1-N002",
+          closed: "2026-10-25T00:00:00Z", // over a day before NOW
+        }),
+      ],
+      decisions: [],
+    };
+  }
+
+  function repoWith(state: State): FakeRepository {
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    return repo;
+  }
+
+  it("shows the done-against-total count and percentage, and the same per plan line (criterion 1)", async () => {
+    const { html } = await get(
+      appOver(repoWith(stripState())),
+      `/view/${OWNER}/${REPO}`,
+    );
+    expect(attributeText(html, "data-progress-total")).toBe(
+      "5 of 7 done (71%)",
+    );
+    expect(html).toContain('<li data-line-progress="P1">P1 4/5 (80%)</li>');
+    expect(html).toContain('<li data-line-progress="P2">P2 1/2 (50%)</li>');
+  });
+
+  it("shows nodes done today and in 7 days, and tasks closed in 24 hours (criterion 2)", async () => {
+    const { html } = await get(
+      appOver(repoWith(stripState())),
+      `/view/${OWNER}/${REPO}`,
+    );
+    const velocity = attributeText(html, "data-velocity") ?? "";
+    expect(velocity).toContain("1 node done today");
+    expect(velocity).toContain("2 nodes in 7 days");
+    expect(velocity).toContain("1 task closed in 24 hours");
+  });
+
+  it("charts nodes done per day over the last 14 days, oldest first, counting only nodes with a done date (criterion 3)", async () => {
+    const { html } = await get(
+      appOver(repoWith(stripState())),
+      `/view/${OWNER}/${REPO}`,
+    );
+    expect(html).toContain("data-velocity-chart");
+    const label = attributeText(html, "data-velocity-chart") ?? "";
+    // Oldest first: index 0 is 2026-10-17 (P1-N003), index 8 is
+    // 2026-10-25 (P1-N002), index 13 is 2026-10-30, today (P1-N001).
+    // P1-N004 (no done date) and P2-N001 (19 days ago, outside the
+    // window) carry no bar.
+    expect(label).toBe("");
+    expect(html).toContain(
+      "nodes done per day, the last 14 days: 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1",
+    );
+    expect(html).toContain(
+      "A node with no recorded <code>done</code> date is not counted.",
+    );
   });
 });
 
@@ -1039,7 +1309,6 @@ describe("over the coordinating repository's state file at d4cbb7e", () => {
       all(html.slice(html.indexOf("data-tree")), "data-node-id"),
     ).toHaveLength(57);
     expect(html).toContain('data-count-owner="1"');
-    expect(html).toContain('data-count-decisions="0"');
     expect(html).not.toContain("data-open-decision");
     expect(html).not.toContain("data-problems");
   });
@@ -1109,7 +1378,13 @@ describe("check nodes in the view", () => {
     return repo;
   }
 
-  it("hides an idle check node, shows a failed and an in-flight one under their node, and counts work nodes only", async () => {
+  it("hides an idle check node, shows a failed and an in-flight one under their node, and counts work nodes only in band 1's chips", async () => {
+    // Node P5-N063 (C1) dropped the page's "done of total" count with
+    // no replacement yet (band 2, the progress strip, is P5-N064's,
+    // C4, D439): what this used to assert about check nodes not
+    // counting toward it is retired until then (D451, RU-014 by
+    // analogy). Band 1's "running" chip still counts work nodes only,
+    // asserted below.
     const { html } = await get(
       appOver(withChecks()),
       `/view/${OWNER}/${REPO}?open=all`,
@@ -1121,11 +1396,12 @@ describe("check nodes in the view", () => {
     expect(tree).not.toContain('data-node="P1-N010"');
     expect(html).toContain('data-node="P1-N011"');
     expect(html).toContain('data-node="P1-N012"');
-    expect(attributeText(html, "data-count-done")).toBe("1 of 9 done");
-    expect(attributeText(html, "data-count-flight")).toBe("0 in flight");
+    expect(attributeText(html, "data-count-flight")).toBe("0 running");
     const failed = tree.slice(tree.indexOf('data-node="P1-N011"'));
-    expect(failed).toContain('data-kind="check"');
-    expect(textOf(failed.slice(0, failed.indexOf("</li>")))).toContain(
+    // The hold's reason is the node panel's, not the row's, since
+    // node P5-N063 (C1): the row carries no text besides its
+    // identifier and a decision count.
+    expect(textOf(failed.slice(0, failed.indexOf("</li>")))).not.toContain(
       "blocked: T009: no tests",
     );
   });
@@ -1146,7 +1422,7 @@ describe("check nodes in the view", () => {
     );
   });
 
-  it("shows a decision on a hidden check node under the node it verifies, counted where it is shown (P4-N050)", async () => {
+  it("shows a decision on a hidden check node under the node it verifies, as a count, never its question (P4-N050; node P5-N063, C1, criterion 6)", async () => {
     const repo = withChecks();
     const sha = repo.heads.get("main")!;
     const state = JSON.parse(
@@ -1168,16 +1444,15 @@ describe("check nodes in the view", () => {
     );
     // The hidden check node still has no row of its own.
     expect(html).not.toContain('data-node="P1-N010"');
-    // The summary's count (two pre-existing open decisions, plus
-    // this one) and the row it shows under agree.
-    expect(html).toContain('data-count-decisions="3"');
     const tree = html.slice(html.indexOf("data-tree"));
     const row = tree.slice(
       tree.indexOf('data-node="P1-N004"'),
       tree.indexOf("</li>", tree.indexOf('data-node="P1-N004"')),
     );
-    expect(row).toContain('data-decisions-of="P1-N004"');
-    expect(row).toContain('data-open-decision="D900"');
-    expect(row).toContain("Does this meet the bar?");
+    // The row it shows under carries a count, nothing inherited from
+    // D900 beyond that.
+    expect(row).toContain('data-decisions-of="P1-N004">1<');
+    expect(row).not.toContain("data-open-decision");
+    expect(row).not.toContain("Does this meet the bar?");
   });
 });

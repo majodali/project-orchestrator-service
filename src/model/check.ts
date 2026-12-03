@@ -262,6 +262,110 @@ export function recentlyFinishedKind(
     : "advanced";
 }
 
+/** Work nodes whose `done` date falls within the last `days` calendar
+ * days of `nowMs` (the highlights panel's progress figures, P5-N052,
+ * criterion 3): the date alone decides it, the same field `recentlyFinished`
+ * reads for its own coarse (whole-day) case, but generalised to any
+ * window of days rather than one fixed quasi-status hour count. Check
+ * nodes count in no total, the same convention the view's own summary
+ * uses. */
+export function nodesFinishedWithinDays(
+  state: State,
+  nowMs: number,
+  days: number,
+): number {
+  const limitMs = days * 24 * 3600 * 1000;
+  return state.nodes.filter((n) => {
+    if (n.kind === "check" || n.done === null) return false;
+    const doneMs = Date.parse(`${n.done}T00:00:00Z`);
+    return (
+      Number.isFinite(doneMs) &&
+      nowMs - doneMs >= 0 &&
+      nowMs - doneMs <= limitMs
+    );
+  }).length;
+}
+
+/** Tasks whose `closed` timestamp falls within the last `days` days of
+ * `nowMs` (the progress strip, P5-N066, criterion 2): any closing
+ * status counts, since a non-null `closed` means the task is no
+ * longer open, whatever it closed as. */
+export function tasksClosedWithinDays(
+  state: State,
+  nowMs: number,
+  days: number,
+): number {
+  const limitMs = days * 24 * 3600 * 1000;
+  return state.tasks.filter((t) => {
+    if (t.closed === null) return false;
+    const closedMs = Date.parse(t.closed);
+    return (
+      Number.isFinite(closedMs) &&
+      nowMs - closedMs >= 0 &&
+      nowMs - closedMs <= limitMs
+    );
+  }).length;
+}
+
+/** Work nodes done against their total, grouped by the `P<n>` prefix
+ * of the identifier (the progress strip, P5-N066, criterion 1, "Where
+ * each figure comes from": "the same, grouped by the `P<n>` prefix of
+ * the identifier"), in line order. Check nodes count in no total, the
+ * same convention the view's own summary uses. */
+export interface LineProgress {
+  line: string;
+  done: number;
+  total: number;
+}
+
+export function nodesDoneByLine(
+  state: State,
+  classes: Map<string, NodeClass>,
+): LineProgress[] {
+  const byLine = new Map<string, { done: number; total: number }>();
+  for (const n of state.nodes) {
+    if (n.kind === "check") continue;
+    const m = /^P(\d+)-/.exec(n.id);
+    if (!m) continue;
+    const line = `P${m[1]}`;
+    const entry = byLine.get(line) ?? { done: 0, total: 0 };
+    entry.total += 1;
+    if (classes.get(n.id) === "done") entry.done += 1;
+    byLine.set(line, entry);
+  }
+  return [...byLine.entries()]
+    .sort(([a], [b]) => Number(a.slice(1)) - Number(b.slice(1)))
+    .map(([line, counts]) => ({ line, ...counts }));
+}
+
+/** Work nodes' `done` dates, bucketed by calendar day, the `days`
+ * days up to and including the day `nowMs` falls in (the progress
+ * strip, P5-N066, criterion 3), oldest first. A node with no `done`
+ * date is in no bucket: the chart's caller says so, since the dates
+ * the service did not yet record are not zero, they are unknown. */
+export function nodesDonePerDay(
+  state: State,
+  nowMs: number,
+  days: number,
+): number[] {
+  const counts = new Map<string, number>();
+  for (const n of state.nodes) {
+    if (n.kind === "check" || n.done === null) continue;
+    counts.set(n.done, (counts.get(n.done) ?? 0) + 1);
+  }
+  const todayMs = Date.parse(
+    `${new Date(nowMs).toISOString().slice(0, 10)}T00:00:00Z`,
+  );
+  const result: number[] = [];
+  for (let i = days - 1; i >= 0; i--) {
+    const day = new Date(todayMs - i * 24 * 3600 * 1000)
+      .toISOString()
+      .slice(0, 10);
+    result.push(counts.get(day) ?? 0);
+  }
+  return result;
+}
+
 /** Node identifiers whose observable record differs between two
  * readings of the state file: a new node, or one whose title,
  * outcome, stage, hold, done date, start or dependencies changed, or

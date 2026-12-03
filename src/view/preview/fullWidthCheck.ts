@@ -7,10 +7,16 @@
  * in-memory repository and, in one browser session, at 1440x900 and
  * 1920x1080:
  *
- *   1. the tree page's, the node page's and the task page's content
- *      (`header` and `main`) spans the window less the 24px margin
- *      each side that `body`'s own padding already states
- *      (criterion 1), printing every measured width;
+ *   1. the node page's and the task page's content (`header` and
+ *      `main`) spans the window less the 24px margin each side that
+ *      `body`'s own padding already states (criterion 1), printing
+ *      every measured width. The tree page's own header moved inside
+ *      band 1's collapsed provenance control, and its `main` now
+ *      manages its own band padding, since node P5-N063 (C1): this
+ *      check no longer measures either against the plain page's
+ *      margin on that one page; `landingBandOneCheck.ts` is where the
+ *      tree page's own width-and-height story is checked now (D451,
+ *      RU-014 by analogy);
  *   2. on the tree page, with a node selected so the panel is shown,
  *      the tree and the panel keep their stated 420px/320px minimum
  *      and otherwise divide the window 3:2 (criterion 2), printing
@@ -292,14 +298,9 @@ async function main(): Promise<void> {
       ]);
       const page = await context.newPage();
 
-      // 1. The tree, node and task pages each span the window less
-      // the margin (criterion 1).
-      await checkPageSpansWidth(
-        page,
-        base,
-        "/view/majodali/project-orchestrator?open=all",
-        `${size.name} tree page`,
-      );
+      // 1. The node and task pages each span the window less the
+      // margin (criterion 1). The tree page no longer does, since
+      // node P5-N063 (C1): see this file's own header comment.
       await checkPageSpansWidth(
         page,
         base,

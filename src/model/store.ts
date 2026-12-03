@@ -20,6 +20,7 @@ import {
   GithubFetchError,
 } from "../planRegister/registerFetcher.js";
 import { GitConflictError, type GitWriter } from "../planRegister/gitWriter.js";
+import type { VersionMarkerWriter } from "../marker/s3Marker.js";
 
 export const STATE_PATH = "orchestration/state.json";
 /** The journal before P2-N133's rotation: frozen in place as the
@@ -167,17 +168,48 @@ export interface StateStoreOptions {
   reader: CommitReader;
   writer: GitWriter;
   now?: () => Date;
+  /** The version marker (node P2-N025, C3): written best-effort after
+   * every commit this store makes, so an open page can learn of it
+   * with no GitHub read (src/view/routes.ts polls it instead of
+   * `/view/<owner>/<repo>/version`). Undefined on a deployment with
+   * no marker configured (src/marker/default.ts): every write
+   * proceeds exactly as it did before this node. */
+  marker?: VersionMarkerWriter;
 }
 
 export class StateStore {
   private readonly reader: CommitReader;
   private readonly writer: GitWriter;
   private readonly now: () => Date;
+  private readonly marker: VersionMarkerWriter | undefined;
 
   constructor(options: StateStoreOptions) {
     this.reader = options.reader;
     this.writer = options.writer;
     this.now = options.now ?? (() => new Date());
+    this.marker = options.marker;
+  }
+
+  /** Writes the version marker for the commit `write` or
+   * `appendJournalLine` just made, best-effort: the record (git) is
+   * already committed by the time this runs, so a marker failure
+   * never undoes or fails the write — it only leaves the marker
+   * stale, caught by the next successful write or by the safety poll
+   * (src/view/appScript.ts). */
+  private async writeMarker(sha: string): Promise<void> {
+    if (!this.marker) return;
+    try {
+      await this.marker.write(this.reader.owner, this.reader.repo, {
+        sha,
+        writtenAt: this.now().toISOString(),
+        serviceSha: sha,
+      });
+    } catch (err) {
+      console.error(
+        "version marker write failed:",
+        err instanceof Error ? err.message : String(err),
+      );
+    }
   }
 
   async read(ref?: string): Promise<ReadResult> {
@@ -313,6 +345,7 @@ export class StateStore {
           message,
           files,
         });
+        await this.writeMarker(result.sha);
         const warningFindings = findings.filter(
           (f) => f.severity === "warning",
         );
@@ -413,6 +446,7 @@ export class StateStore {
           message,
           files,
         });
+        await this.writeMarker(result.sha);
         return {
           sha: result.sha,
           parentSha: baseSha,

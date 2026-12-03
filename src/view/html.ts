@@ -29,6 +29,13 @@ export interface PageCommit extends RepoCoordinates {
   /** The commit's check status: a summary, or null when it could not
    * be read; absent on a page that did not ask. */
   checks?: { state: string; failing: string[] } | null;
+  /** The version marker's presigned GET URL (node P2-N025, C3): set
+   * only on a live page (`requestedRef === undefined`) whose
+   * deployment has a marker configured (src/marker/default.ts).
+   * Absent otherwise, which `pageHeader` below reads as "no marker
+   * URL to poll" — the live script then polls
+   * `data-version-path` as it did before this node. */
+  markerUrl?: string;
 }
 
 /** What the header of an error page knows: the SHA is absent when the
@@ -112,28 +119,37 @@ export const PAGE_CSS = [
   ".stage{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}",
   ".badge{display:inline-block;font-size:12px;line-height:1.4;padding:0 8px;border-radius:10px;border:1px solid currentColor;white-space:nowrap;vertical-align:middle}",
   ".c-done{color:var(--done)}.c-gated{color:var(--owner)}.c-blocked{color:var(--err)}.c-in-flight,.c-in-progress{color:var(--progress)}.c-waiting{color:var(--pending)}.c-actionable{color:var(--ready)}.c-parked,.c-paused{color:var(--muted)}",
-  ".legend{list-style:none;display:flex;flex-wrap:wrap;gap:4px 14px;padding:0;margin:0 0 10px;font-size:13px;color:var(--muted)}",
+  // The page's one status vocabulary (node P5-N064, C2; the
+  // specification's "Nine classes, six marks"): six colours, each
+  // distinct from the other five, shared by the gutter mark here and,
+  // later, band 1's chips and every children's bar.
+  ".mark{display:inline-block;flex:none;width:16px;text-align:center;font-size:13px;line-height:1.3}",
+  ".m-needs-you{color:var(--owner)}.m-blocked{color:var(--err)}.m-running{color:var(--progress)}.m-ready{color:var(--pending)}.m-waiting{color:var(--muted)}.m-done{color:var(--done)}",
   "ul.tree{list-style:none;margin:0;padding:0;background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden}",
   "ul.tree ul{list-style:none;margin:0 0 0 10px;padding:0 0 0 10px;border-left:1px solid var(--line)}",
   "ul.tree li{margin:0}",
   "ul.tree>li+li{border-top:1px solid var(--line)}",
-  "summary,.leaf{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;padding:6px 10px;cursor:pointer;list-style:none}",
-  ".leaf{cursor:auto;padding-left:36px}",
+  // One line per row (node P5-N063, C1, criteria 1-3): tight padding
+  // and line-height instead of the old two-line row.
+  "summary,.leaf{display:flex;flex-wrap:nowrap;align-items:center;gap:6px;padding:3px 10px;line-height:1.3;cursor:pointer;list-style:none;overflow:hidden}",
+  ".leaf{cursor:auto;padding-left:34px}",
   "summary::-webkit-details-marker{display:none}",
-  "summary::before{content:'\\25B8';flex:none;width:18px;font-size:18px;line-height:22px;color:var(--muted);transition:transform .1s}",
+  "summary::before{content:'\\25B8';flex:none;width:16px;font-size:16px;line-height:20px;color:var(--muted);transition:transform .1s}",
   "details[open]>summary::before{transform:rotate(90deg)}",
   "summary:hover,.leaf:hover{background:var(--soft)}",
-  ".row-title{font-weight:600}",
-  ".row-outcome{flex-basis:100%;padding-left:26px;font-size:14px;color:var(--muted)}",
-  ".leaf .row-outcome{padding-left:0}",
-  ".hold{flex-basis:100%;padding-left:26px;font-size:13px;color:var(--owner)}",
-  ".leaf .hold{padding-left:0}",
+  ".row-title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
   ".counts{margin:0;font-size:14px}",
   ".flag{display:inline-block;font-size:12px;padding:0 7px;border-radius:10px;color:#fff}",
-  ".f-owner{background:var(--owner)}.f-flight{background:var(--progress)}",
-  ".f-ready{background:var(--ready)}.f-quasi{background:var(--done)}",
-  ".f-quasi-strong{background:var(--owner)}",
   ".f-changed{background:var(--pending)}",
+  // The decision count badge (criterion 4: at most two text elements
+  // besides the title — the identifier, and this count).
+  ".dcount{display:inline-block;flex:none;font-size:12px;line-height:1.4;padding:0 6px;border-radius:9px;background:var(--owner);color:#fff}",
+  // D222's quasi-status, kept as a visual edge, not a text flag
+  // (D438's "Nine classes six marks"): a green edge for a node that
+  // simply advanced, the stronger owner colour for one whose own task
+  // closed `needs-judgment` or `blocked`.
+  "li[data-node][data-quasi]>summary,li[data-node][data-quasi]>.leaf{box-shadow:inset 3px 0 0 var(--done)}",
+  "li[data-node][data-quasi-strong]>summary,li[data-node][data-quasi-strong]>.leaf{box-shadow:inset 3px 0 0 var(--owner)}",
   "[data-attention-control]{margin:0 0 10px}",
   "[data-next-attention]{font-size:14px;padding:6px 12px}",
   "[data-next-attention][disabled]{opacity:.5;cursor:default}",
@@ -177,6 +193,10 @@ export const PAGE_CSS = [
   ".checks-failing{color:var(--err);font-weight:600}.checks-passing{color:var(--done)}",
   ".kind{display:inline-block;font-size:11px;line-height:1.4;padding:0 6px;border-radius:4px;background:var(--soft);color:var(--muted);text-transform:uppercase;letter-spacing:.04em;vertical-align:middle}",
   ".committed{margin:0 0 10px;padding:6px 12px;border-left:3px solid var(--done);background:var(--card);font-size:14px}",
+  "section.highlights{border-left:3px solid var(--link)}",
+  "section.highlights[data-stale]{border-left-color:var(--owner)}",
+  "section.highlights p{margin:0 0 6px}",
+  "section.highlights p:last-child{margin-bottom:0}",
   "input,select,button{font:inherit;font-size:16px;max-width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg)}",
   // The project select (node P5-N048, criteria 1-2): the same place on
   // every project-scoped page, whether the deployment serves one
@@ -205,6 +225,49 @@ export const PAGE_CSS = [
   "li[data-node].dep-required-by-indirect>summary,li[data-node].dep-required-by-indirect>.leaf{box-shadow:inset 3px 0 0 color-mix(in srgb,var(--dep-required-by) 45%,var(--card));background:color-mix(in srgb,var(--dep-required-by) 5%,var(--card))}",
   "button.linklike{background:none;border:none;color:var(--link);padding:0;font:inherit;font-size:inherit;cursor:pointer;text-decoration:none}",
   "button.linklike:hover{text-decoration:underline}",
+  // Screen-reader-only: the page's one heading, kept for a document
+  // outline with no visible text (node P5-N063, C1: band 1 replaces
+  // the visible title).
+  ".visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}",
+  // The landing page's three bands (node P5-N063, C1, criterion 1):
+  // the page itself never scrolls; band 3 (`main.band3`) fills what
+  // bands 1 and 2 leave, and its own tree and panel scroll on their
+  // own instead.
+  "body.landing{margin:0;padding:0;height:100vh;overflow:hidden;display:flex;flex-direction:column}",
+  ".band1{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;padding:4px 16px;border-bottom:1px solid var(--line);background:var(--card);max-height:40px;overflow:hidden}",
+  ".band1 [data-project-select]{margin:0}",
+  // Band 2 (node P5-N066, C4, contract table "the left and middle are
+  // the progress and velocity strip; the right is the highlights
+  // panel"): three columns side by side, so the row's own height is
+  // the tallest column's, not their sum.
+  ".band2{flex:none;display:flex;flex-wrap:wrap;align-items:flex-start;gap:2px 24px;padding:3px 16px;border-bottom:1px solid var(--line);background:var(--card);font-size:12px;line-height:1.2}",
+  // Left and middle size to their own content rather than share band
+  // 2's width in equal thirds; the highlights panel (P5-N052), often
+  // the only one of the three with real width to spare, absorbs
+  // whatever is left over. Within each, the total and the per-line
+  // figures sit on the one line where there is room (not stacked),
+  // and so do the velocity text and its chart — but still wrap, each
+  // down to nothing below `min-width:0`, rather than hold the page
+  // open past a narrow viewport's own width (V12's phone check).
+  ".progress-left,.progress-middle{flex:0 1 auto;min-width:0;max-width:100%;display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px}",
+  ".progress-left>*,.progress-middle>*{min-width:0}",
+  ".progress-right{flex:1 1 200px;min-width:0}",
+  ".progress-left p,.progress-middle p{margin:0}",
+  ".lines{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:2px 10px}",
+  ".lines>li{padding:0}",
+  ".velocity-chart{display:flex;align-items:flex-end;gap:2px;height:14px}",
+  ".velocity-chart span{display:block;flex:1;min-width:3px;background:var(--link);border-radius:1px 1px 0 0}",
+  ".progress-right .highlights{margin:0}",
+  ".chips{display:flex;flex-wrap:nowrap;gap:6px}",
+  ".chip{font-size:12px;padding:2px 9px;border-radius:12px}",
+  ".provenance{font-size:12px;color:var(--muted);margin-left:auto}",
+  ".provenance summary{cursor:pointer;list-style:none}",
+  ".provenance summary::-webkit-details-marker{display:none}",
+  ".provenance-body{position:absolute;top:44px;right:16px;z-index:1;padding:8px 12px;background:var(--card);border:1px solid var(--line);border-radius:8px;font-size:13px;max-width:min(480px,calc(100vw - 32px))}",
+  "main.band3{flex:1;min-height:0;display:flex;flex-direction:column;padding:10px 16px;overflow:hidden}",
+  "main.band3 .split{flex:1;min-height:0}",
+  "body.landing .split>section{height:100%;overflow:auto}",
+  "body.landing aside[data-node-panel]{position:static;top:auto;max-height:none;height:100%;overflow:auto}",
   "@media (prefers-color-scheme:dark){:root{--fg:#e6edf3;--muted:#9198a1;--bg:#0d1117;--card:#151b23;--line:#3d444d;--soft:#212830;--link:#4493f8;--done:#3fb950;--owner:#f0883e;--progress:#4493f8;--pending:#ab7df8;--ready:#9198a1;--err:#ff7b72;--dep-requires:#22d3ee;--dep-required-by:#f472b6}}",
 ].join("\n");
 
@@ -214,23 +277,40 @@ const CSS_HASH = createHash("sha256").update(PAGE_CSS).digest("base64");
  * Every `/view` response carries these (V11). The policy allows no
  * script and no framing, and lets the one style element run by its
  * hash, not by `unsafe-inline`.
+ *
+ * `extraConnectSrc` (node P2-N025, C3) widens `connect-src` beyond
+ * `'self'`: the live script's own fetch of the version marker's
+ * presigned URL is same-origin to nothing (it names the S3 bucket's
+ * own host), so a deployment with the marker configured names that
+ * one origin here (src/view/routes.ts, from
+ * src/marker/default.ts's `defaultMarkerOrigin`); an unconfigured
+ * deployment passes none, and the policy is exactly what it was
+ * before this node.
  */
-export const VIEW_SECURITY_HEADERS: Readonly<Record<string, string>> = {
-  "Content-Security-Policy": [
-    "default-src 'none'",
-    "script-src 'self'",
-    `style-src 'sha256-${CSS_HASH}'`,
-    "img-src 'none'",
-    "connect-src 'self'",
-    "form-action 'self'",
-    "frame-ancestors 'none'",
-    "base-uri 'none'",
-  ].join("; "),
-  "Cache-Control": "no-store",
-  "Referrer-Policy": "no-referrer",
-  "X-Content-Type-Options": "nosniff",
-  "X-Frame-Options": "DENY",
-};
+export function viewSecurityHeaders(
+  extraConnectSrc: readonly string[] = [],
+): Readonly<Record<string, string>> {
+  return {
+    "Content-Security-Policy": [
+      "default-src 'none'",
+      "script-src 'self'",
+      `style-src 'sha256-${CSS_HASH}'`,
+      "img-src 'none'",
+      `connect-src ${["'self'", ...extraConnectSrc].join(" ")}`,
+      "form-action 'self'",
+      "frame-ancestors 'none'",
+      "base-uri 'none'",
+    ].join("; "),
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+  };
+}
+
+/** The policy with no marker origin added — every caller before this
+ * node, and any test that does not itself configure a marker. */
+export const VIEW_SECURITY_HEADERS = viewSecurityHeaders();
 
 /** A link to a file in GitHub's file view, at a full SHA (decision 6). */
 export function blobUrl(
@@ -366,8 +446,13 @@ export function pageHeader(
       : checks === null
         ? `<p>Checks: <span data-checks="unavailable">unavailable</span></p>`
         : `<p>Checks: <span class="checks-${escapeHtml(checks.state)}" data-checks="${escapeHtml(checks.state)}">${escapeHtml(checks.state === "none" ? "none ran" : checks.state)}${checks.failing.length > 0 ? `: ${escapeHtml(checks.failing.join(", "))}` : ""}</span></p>`;
+  const markerUrl = "markerUrl" in commit ? commit.markerUrl : undefined;
+  const markerAttr =
+    markerUrl === undefined
+      ? ""
+      : ` data-marker-url="${escapeHtml(markerUrl)}"`;
   return [
-    `<header data-live="${commit.requestedRef === undefined}" data-version-path="${escapeHtml(versionPath(commit))}">`,
+    `<header data-live="${commit.requestedRef === undefined}" data-version-path="${escapeHtml(versionPath(commit))}"${markerAttr}>`,
     `<p>Repository: <code>${escapeHtml(commit.owner)}/${escapeHtml(commit.repo)}</code></p>`,
     refLine(commit.requestedRef, commit.resolvedRef),
     shaLine,
@@ -390,7 +475,7 @@ export const VIEW_APP_SCRIPT_PATH = "/view/app.js";
 export function pageShell(
   title: string,
   body: string,
-  options: { script?: boolean } = {},
+  options: { script?: boolean; bodyClass?: string } = {},
 ): string {
   return [
     "<!doctype html>",
@@ -404,7 +489,9 @@ export function pageShell(
       ? `<script src="${VIEW_APP_SCRIPT_PATH}" defer></script>`
       : "",
     "</head>",
-    "<body>",
+    options.bodyClass
+      ? `<body class="${escapeHtml(options.bodyClass)}">`
+      : "<body>",
     body,
     "</body>",
     "</html>",

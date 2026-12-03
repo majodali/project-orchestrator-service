@@ -109,6 +109,17 @@ const EXEMPTIONS: { app?: string; gateway?: string; reason: string }[] = [
       "different shapes, so neither direction requires them to match " +
       "each other exactly.",
   },
+  {
+    app: "GET /view/:owner/:repo/showcase/:taskId/:token/:path{.+}",
+    gateway: "GET /view/{owner}/{repo}/showcase/{taskId}/{token}/{path+}",
+    reason:
+      "a showcase path can itself carry slashes (P5-N056, criterion 4's " +
+      "folder siblings), so both sides route it with a greedy final " +
+      "segment — Hono's regex parameter and the gateway's `{path+}` — " +
+      "which this check's segment-counting match treats as different " +
+      "shapes, the same reason the `/view/*`/`{proxy+}` pair above is " +
+      "exempt.",
+  },
 ];
 
 describe("every path the application registers answers from a gateway route (P2-N069, criterion 2; P2-N072, the application-to-gateway direction)", () => {

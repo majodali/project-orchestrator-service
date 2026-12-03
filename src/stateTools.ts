@@ -23,12 +23,14 @@ import {
   COST_SOURCES,
   FENCE_NAME,
   FENCE_ROLES,
+  HIGHLIGHTS_MAX_CHARS,
   STAGES,
   STEPS,
   TASK_STATUSES,
   TAKEN_VALUES,
   holdSchema,
   nodeSchema,
+  showcaseSchema,
   type Decision,
   type Node,
   type State,
@@ -53,6 +55,7 @@ import {
   repositoryForStep,
   repositoryOf,
   scopeOf,
+  setHighlights,
   staleTasks,
   STEP_ROLES,
   type Candidate,
@@ -80,7 +83,20 @@ import {
   getDefaultPreviewDispatch,
   getDefaultPullRequestDetails,
   getDefaultPullRequests,
+  getDefaultShowcaseFiles,
+  isGithubAllowanceLow,
 } from "./planRegister/defaultFetcher.js";
+import { getDefaultVersionMarker } from "./marker/default.js";
+import { GithubRateLimitExceededError } from "./planRegister/githubRateLimit.js";
+import {
+  flushPendingCheckSkips,
+  recordSkippedCheck,
+} from "./fire/checkSkip.js";
+import {
+  ShowcaseFileFetchError,
+  ShowcaseFileNotFoundError,
+  type ShowcaseFileReader,
+} from "./planRegister/showcaseFiles.js";
 import { GitConflictError, GitWriteError } from "./planRegister/gitWriter.js";
 import {
   NotMergeableError,
@@ -121,6 +137,7 @@ import {
   appendMergeWatchLines,
   runFireCheck,
   runMergeWatchCheck,
+  type FireCheckPreRead,
   type FireRuntime,
 } from "./fire/run.js";
 import { runDoneEndCheck, RUN_JOURNAL_MONTHS } from "./fire/budgetRun.js";
@@ -185,6 +202,10 @@ export interface StateToolsOptions {
    * reading use. Production reads the token from Secrets Manager
    * through `getFireToken`, which already caches it. */
   previewRead?: PreviewReadRuntime;
+  /** Test-only: the showcase file reader (P5-N056), for `task_close`'s
+   * check that a showcase path is in the pull request's tree at its
+   * head. Production uses the App. */
+  showcaseFiles?: ShowcaseFileReader;
   now?: () => Date;
   /** The project this server's endpoint path resolved to (P2-N054,
    * design 1, S2): required in production, where `store` and
@@ -248,6 +269,7 @@ export function describeError(err: unknown): string {
     return `${err.message}; the write was retried once and the branch moved again. Read and try again.`;
   }
   if (err instanceof GithubAppNotConfiguredError) return err.message;
+  if (err instanceof GithubRateLimitExceededError) return err.message;
   if (err instanceof NotMergeableError) {
     return `${err.message}. ${mergeRefusalRawText(err)} Nothing was committed; a node is done only when its pull requests are merged.`;
   }
@@ -256,7 +278,8 @@ export function describeError(err: unknown): string {
     err instanceof GithubAppAuthError ||
     err instanceof GithubFetchError ||
     err instanceof GitWriteError ||
-    err instanceof PreviewDispatchError
+    err instanceof PreviewDispatchError ||
+    err instanceof ShowcaseFileFetchError
   ) {
     return `${err.message} (HTTP ${err.status}): ${err.body}`;
   }
@@ -438,6 +461,7 @@ export function registerStateTools(
         reader: getDefaultCommitReader(owner, repo),
         writer: getDefaultGitWriter(owner, repo),
         now,
+        marker: getDefaultVersionMarker(),
       });
     })();
 
@@ -467,6 +491,9 @@ export function registerStateTools(
       getToken: (secretName: string) => getFireToken(secretName),
       now,
     };
+
+  const showcaseFiles = (): ShowcaseFileReader =>
+    options.showcaseFiles ?? getDefaultShowcaseFiles();
 
   // Lazy, like `store()` and `pullRequests()` above, and for the same
   // reason: building the default runtime touches GitHub App
@@ -583,7 +610,13 @@ export function registerStateTools(
    * (P2-N048, design 1: after a write, and at no other time). Never
    * lets a fire-check failure turn a successful write into a tool
    * error — the write already committed correctly; firing is a side
-   * effect of it, not part of it. */
+   * effect of it, not part of it.
+   *
+   * Skipped first when GitHub's allowance is low (node P2-N179,
+   * criterion 3): no read, no fire attempt, no merge-watch read — just
+   * a note kept in memory, journalled on a later write once the
+   * allowance recovers (`checkSkip.ts`). The skip costs no GitHub call
+   * of its own, which is the point of skipping. */
   const checkFire = async (session?: string): Promise<void> => {
     let runtime: FireRuntime | undefined;
     try {
@@ -593,8 +626,16 @@ export function registerStateTools(
       return;
     }
     if (!runtime) return;
+    if (isGithubAllowanceLow()) {
+      recordSkippedCheck("fire", "github-rate-limit-low", runtime.now());
+      return;
+    }
+    await flushPendingCheckSkips(store());
+    let preRead: FireCheckPreRead | null = null;
     try {
-      await runFireCheck(store(), runtime, { session: session ?? null });
+      preRead = await runFireCheck(store(), runtime, {
+        session: session ?? null,
+      });
     } catch (err) {
       console.error("fire check failed:", describeError(err));
     }
@@ -602,7 +643,10 @@ export function registerStateTools(
     // place, guarded on its own and never behind the fire settings'
     // `enabled` (F7). `onResolved` fires a node's `pull-request`
     // watches when its checks finish (P5-N043, "...or its checks
-    // finish"), never on `merge-watch-unread`.
+    // finish"), never on `merge-watch-unread`. `preRead`, when the
+    // fire check above left one, saves this check its own head
+    // resolution and state (and, usually, journal) read (P2-N179,
+    // criterion 2).
     try {
       await runMergeWatchCheck(
         store(),
@@ -610,6 +654,7 @@ export function registerStateTools(
         { session: session ?? null },
         (node, outcome) =>
           checkPullRequestWatches(node, `checks finished ${outcome}`),
+        preRead ?? undefined,
       );
     } catch (err) {
       console.error("merge watch check failed:", describeError(err));
@@ -620,7 +665,8 @@ export function registerStateTools(
    * (P5-N044, specification criterion 12): the same "after a write,
    * never a timer or a poll" rule the fire check follows. Never lets
    * a triager-check failure turn a successful write into a tool
-   * error. */
+   * error. Skipped first when GitHub's allowance is low, the same way
+   * `checkFire` is (node P2-N179, criterion 3). */
   const checkTriager = async (session?: string): Promise<void> => {
     let runtime: TriagerRuntime | undefined;
     try {
@@ -630,6 +676,11 @@ export function registerStateTools(
       return;
     }
     if (!runtime) return;
+    if (isGithubAllowanceLow()) {
+      recordSkippedCheck("triager", "github-rate-limit-low", runtime.now());
+      return;
+    }
+    await flushPendingCheckSkips(store());
     try {
       await runTriagerCheck(store(), runtime, { session: session ?? null });
     } catch (err) {
@@ -1928,6 +1979,14 @@ export function registerStateTools(
           .describe(
             "The repository of `branch`, owner/name; default: the project.",
           ),
+        showcase: showcaseSchema
+          .optional()
+          .describe(
+            "At most twelve entries, each a title and a path in the pull " +
+              "request's repository, or one entry marked `report`. A path " +
+              "is refused if it is absolute, leaves the repository, or is " +
+              "not in the pull request's tree at its head.",
+          ),
         session: sessionField,
       },
     },
@@ -1990,6 +2049,41 @@ export function registerStateTools(
               title: `${headNode.id} ${task.step}: ${headNode.title}`,
               body: `${input.summary}\n\nTask ${task.id} on node ${headNode.id}, opened by the orchestration service at task_close.`,
             });
+          }
+          // A showcase path is read against the pull request's tree at
+          // its head, before anything merges (P5-N056, criterion 1):
+          // thrown here, this refuses the whole close with nothing
+          // committed, the same as a scope or invariant refusal would.
+          if (input.showcase !== undefined && input.showcase.length > 0) {
+            const showcasePr = pr ?? task.pr;
+            if (showcasePr === null) {
+              throw new NotFoundError(
+                "refused: a showcase needs a pull request; give `pr` or `branch`. Nothing was committed.",
+              );
+            }
+            const parsedShowcaseRef = parsePullRequestRef(showcasePr);
+            if (parsedShowcaseRef === null) {
+              throw new NotFoundError(`${showcasePr} is not owner/repo#number`);
+            }
+            const showcaseHeadSha = (await pullRequests().get(showcasePr))
+              .headSha;
+            for (const entry of input.showcase) {
+              try {
+                await showcaseFiles().statFile(
+                  parsedShowcaseRef.owner,
+                  parsedShowcaseRef.repo,
+                  showcaseHeadSha,
+                  entry.path,
+                );
+              } catch (err) {
+                if (err instanceof ShowcaseFileNotFoundError) {
+                  throw new NotFoundError(
+                    `refused: showcase entry ${JSON.stringify(entry.path)} is not in ${showcasePr}'s tree at its head (${showcaseHeadSha.slice(0, 7)}). Nothing was committed.`,
+                  );
+                }
+                throw err;
+              }
+            }
           }
           const toMerge = mergesAtClose(state, task, pr ?? task.pr);
           const verified =
@@ -2127,6 +2221,37 @@ export function registerStateTools(
           (state) => recordCost(state, input).event,
         );
         return writeResult(result, { taskId: input.taskId });
+      }),
+  );
+
+  server.registerTool(
+    "highlights_set",
+    {
+      title: "Set the highlights",
+      description:
+        "Replaces the project's highlights: the most recent short account of how " +
+        `the project is progressing, shown at the top of the view (at most ${HIGHLIGHTS_MAX_CHARS} ` +
+        "characters). Stored with the time and the session that wrote it; a later " +
+        "call replaces the previous one, and the journal keeps each. Needs no open " +
+        "task and no ownerInstruction, and changes nothing else.",
+      inputSchema: {
+        text: z.string().min(1).max(HIGHLIGHTS_MAX_CHARS),
+        session: z
+          .string()
+          .min(1)
+          .describe(
+            "Who is writing: the session's own name, recorded in the journal and shown in the panel.",
+          ),
+      },
+    },
+    async (input) =>
+      run(async () => {
+        const result = await store().write(
+          "highlights set",
+          (state, { baseSha }) =>
+            setHighlights(state, input, timestamp(now), baseSha).event,
+        );
+        return writeResult(result, {});
       }),
   );
 

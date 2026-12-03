@@ -278,23 +278,43 @@ async function reportToOwner(
 }
 
 /**
+ * What `runFireCheck` already read, for `runMergeWatchCheck` to reuse
+ * when it is called right after it in the same invocation (node
+ * P2-N179, criterion 2, "one resolution of the default branch and
+ * head for an invocation"): the two otherwise read the store's head
+ * and its journal independently, moments apart, for no reason but
+ * that they are separate functions. `journalText` is `null` only when
+ * the fire settings were disabled before it was read — `sha`/`state`
+ * are always set once the state itself validated.
+ */
+export interface FireCheckPreRead {
+  readonly sha: string;
+  readonly state: State;
+  readonly journalText: string | null;
+}
+
+/**
  * Runs one fire check against the store's current head. `session` is
  * the session whose write this check follows — the one the `fired`
  * line and any report name, never the session a fire goes on to
- * create.
+ * create. Answers what it read, for `runMergeWatchCheck`'s own
+ * `preRead` (above); `null` only when the state itself did not
+ * validate, which also means the whole check already gave up.
  */
 export async function runFireCheck(
   store: StateStore,
   runtime: FireRuntime,
   trigger: { session: string | null },
-): Promise<void> {
+): Promise<FireCheckPreRead | null> {
   const read = await store.read();
-  if (read.state === null) return;
+  if (read.state === null) return null;
   const state = read.state;
 
   const settingsText = await readSettingsText(runtime.settingsReader, read.sha);
   const settings = parseFireSettings(settingsText);
-  if (!settings.enabled) return;
+  if (!settings.enabled) {
+    return { sha: read.sha, state, journalText: null };
+  }
 
   const journalText = await store.readJournalAt(read.sha);
   const { fired, fire429, firedSession, fireNoSession } =
@@ -428,6 +448,7 @@ export async function runFireCheck(
     // that identifier was discarded.
     await appendFiredSessionWithRetry(store, attempt, firedTs, response);
   }
+  return { sha: read.sha, state, journalText };
 }
 
 /**
@@ -642,18 +663,35 @@ function outcomeOf(event: string): MergeWatchOutcome | null {
  * rerun would go on to create. `onResolved`, when given, is called
  * for every watch that closes passed, failed or none (P5-N043): the
  * `pull-request` condition's "or its checks finish" half.
+ *
+ * `preRead`, when given, is what a `runFireCheck` run right before
+ * this one in the same invocation already read (node P2-N179,
+ * criterion 2): its `sha`/`state` are always reused, skipping this
+ * check's own head resolution and state read; its `journalText` is
+ * reused too when set — `null` only when the fire settings were
+ * disabled before `runFireCheck` read the journal, in which case this
+ * check still reads it itself, just not the state.
  */
 export async function runMergeWatchCheck(
   store: StateStore,
   runtime: FireRuntime,
   trigger: { session: string | null },
   onResolved?: (node: string, outcome: MergeWatchOutcome) => Promise<void>,
+  preRead?: FireCheckPreRead,
 ): Promise<void> {
-  const read = await store.read();
-  if (read.state === null) return;
-  const state = read.state;
+  let sha: string;
+  let state: State;
+  if (preRead) {
+    sha = preRead.sha;
+    state = preRead.state;
+  } else {
+    const read = await store.read();
+    if (read.state === null) return;
+    sha = read.sha;
+    state = read.state;
+  }
 
-  const journalText = await store.readJournalAt(read.sha);
+  const journalText = preRead?.journalText ?? (await store.readJournalAt(sha));
   const { mergeWatchOpens, mergeWatchCloses } = parseJournal(journalText);
   const watches = openMergeWatches(mergeWatchOpens, mergeWatchCloses);
   if (watches.length === 0) return; // no watch open: no GitHub call (criterion 7)

@@ -13,6 +13,7 @@ import { z } from "zod";
 
 import { getServiceIdentity } from "./serviceInfo.js";
 import type { InvokedQualifierInfo } from "./serviceInfo.js";
+import { describeLastSeenGithubRateLimit } from "./planRegister/defaultFetcher.js";
 import { SERVER_INSTRUCTIONS, registerStateTools } from "./stateTools.js";
 import type { StateToolsOptions } from "./stateTools.js";
 import { registerWakeTools } from "./wake/tool.js";
@@ -39,6 +40,18 @@ const identityOutputShape = {
     .describe(
       'The Lambda alias this request was invoked through ("live" / "preprod" / "$LATEST"). ' +
         "Absent when this process is not running under Lambda at all.",
+    ),
+  githubRateLimit: z
+    .object({
+      remaining: z.number(),
+      limit: z.number(),
+      resetAt: z.string(),
+    })
+    .nullable()
+    .describe(
+      "GitHub's installation rate limit as last seen on any call, read " +
+        "without a GitHub call of its own; null before any call has answered " +
+        "with the headers (node P2-N179).",
     ),
 } as const;
 
@@ -113,7 +126,10 @@ export function createMcpServer(
           ? `${options.project.owner}/${options.project.repo}`
           : undefined,
       );
-      const structuredContent = identityOutputSchema.parse(identity);
+      const structuredContent = identityOutputSchema.parse({
+        ...identity,
+        githubRateLimit: describeLastSeenGithubRateLimit(),
+      });
       return {
         content: [
           { type: "text", text: JSON.stringify(structuredContent, null, 2) },

@@ -1294,10 +1294,11 @@ for the next write-triggered fire.
 
 P5-N044 has the service fire a second scheduled task — the triager,
 on `claude-haiku-5-5` (D335) — after a write whose state shows one of
-five general events (a decision opened for the owner, a second failed
+six general events (a decision opened for the owner, a second failed
 verification in a row on one node, a failed or unread post-merge
-check, a fire report, or work stalled with nothing on offer and no
-task open), suppressed to at most one fire in
+check, a fire report, work stalled with nothing on offer and no task
+open, or the highlights panel gone stale while the plan has moved on,
+node P5-N052), suppressed to at most one fire in
 `triager.minIntervalMinutes`. Its own hourly Schedule trigger is the
 backstop for a suppressed event and the only evaluator of the `quiet`
 watch condition (D335) — the service has no clock of its own, so
@@ -1367,7 +1368,8 @@ In the Claude Code app, create one scheduled task:
          "second-failed-verification",
          "post-merge-check-failed",
          "fire-report",
-         "stalled"
+         "stalled",
+         "highlights-stale"
        ],
        "mayClose": []
      }
