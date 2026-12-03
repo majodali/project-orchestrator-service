@@ -6,15 +6,20 @@
  * the view's script (./appScript.ts) injects it beside the tree in
  * place of a navigation.
  *
- * Sections in the order item 8 of P5-N001's note asks for, actionable
- * first and the note last, folded shut: (1) what the node needs from
- * the owner — its hold, its lifecycle actions, its open decisions;
- * (2) its outcome and criteria, with the one met-or-not judgement its
- * check child's last verify task carries (section "Which criteria are
- * met, today and later"); (3) its tasks; (4) its dependencies, each a
- * link that selects that node rather than navigating to it, which
- * also highlights them in the tree (item 7, X6: appScript.ts); (5)
- * its note.
+ * Sections in the fixed order node P5-N069's specification gives
+ * (P5-N050's specification, "The panel"), the first two open and the
+ * rest folded shut: (1) what the node needs from the owner — its
+ * hold, its lifecycle actions, its open decisions; (2) its outcome
+ * and criteria, with the node's pull-request check state and, where
+ * no met count exists (no field records one yet), the one met-or-not
+ * judgement its check child's last verify task carries (P5-N003's
+ * "Which criteria are met, today and later"; P5-N036); (3) its
+ * showcase, when its latest task carries one (P5-N056); (4) its
+ * tasks, as the flat list until P5-N057's iteration grouping merges;
+ * (5) its dependencies, each a link that selects that node rather
+ * than navigating to it, which also highlights them in the tree (item
+ * 7, X6: appScript.ts); (6) its note. Sections 3 to 6 are `<details>`,
+ * folded shut; 1 and 2 are plain, always open.
  *
  * Kept apart from nodePage.ts and treePage.ts (./parts.ts: "the tree,
  * node and task pages import downward and never each other"): this
@@ -194,12 +199,16 @@ function verifyJudgementOf(
 /** Section 2: the outcome, and the criteria as the text where they
  * live today — a linked document, or, lacking one, the note itself,
  * read but never parsed, as "Which criteria are met, today and
- * later" (P5-N003's specification) requires. */
+ * later" (P5-N003's specification) requires. Also the node's
+ * pull-request check state (P5-N036) and, since no field records a
+ * met count yet, the check child's one verify judgement (P5-N069,
+ * criterion 2). */
 function criteriaSection(
   node: Node,
   state: State,
   children: Map<string, Node[]>,
   commit: PageCommit,
+  pullRequests: PullRequestPanelInfo[] | undefined,
 ): string {
   const source = node.docs.plan
     ? { label: "plan", path: node.docs.plan }
@@ -227,6 +236,7 @@ function criteriaSection(
       ? `<p class="outcome" data-outcome>${escapeHtml(node.outcome)}</p>`
       : '<p class="note" data-outcome>No outcome sentence recorded yet.</p>',
     criteria,
+    pullRequestsBlock(pullRequests),
     judgementHtml,
     "</section>",
   ].join("\n");
@@ -299,7 +309,6 @@ function pullRequestsBlock(
 function tasksSection(
   node: Node,
   state: State,
-  pullRequests: PullRequestPanelInfo[] | undefined,
   owner: string,
   repo: string,
 ): string {
@@ -317,15 +326,14 @@ function tasksSection(
           "</tbody></table></div>",
         ].join("\n");
   return [
-    "<section data-panel-tasks>",
-    "<h2>Tasks</h2>",
+    "<details data-panel-tasks>",
+    "<summary>Tasks</summary>",
     body,
-    pullRequestsBlock(pullRequests),
-    "</section>",
+    "</details>",
   ].join("\n");
 }
 
-/** Section between tasks and dependencies: the latest task's showcase
+/** Section between criteria and tasks: the latest task's showcase
  * (P5-N056, criterion 2) — nothing when it carries none, or
  * `showcaseLink` is unavailable. */
 function showcaseSection(
@@ -341,11 +349,11 @@ function showcaseSection(
   const entries = latest?.showcase ?? [];
   if (!latest || entries.length === 0) return "";
   return [
-    "<section data-panel-showcase>",
-    "<h2>Showcase</h2>",
+    "<details data-panel-showcase>",
+    "<summary>Showcase</summary>",
     `<p class="note">From ${escapeHtml(latest.id)}:</p>`,
     showcaseList(latest.id, entries, showcaseLink),
-    "</section>",
+    "</details>",
   ].join("\n");
 }
 
@@ -360,13 +368,13 @@ function dependenciesSection(
     .filter((n): n is Node => n !== undefined);
   const neededBy = state.nodes.filter((n) => n.after.includes(node.id));
   return [
-    "<section data-panel-deps>",
-    "<h2>Dependencies</h2>",
+    "<details data-panel-deps>",
+    "<summary>Dependencies</summary>",
     "<dl>",
     `<dt>Waits on</dt><dd data-field="waits-on">${dependencyList(waitsOn, classes, "nothing recorded")}</dd>`,
     `<dt>Needed by</dt><dd data-field="needed-by">${dependencyList(neededBy, classes, "nothing recorded")}</dd>`,
     "</dl>",
-    "</section>",
+    "</details>",
   ].join("\n");
 }
 
@@ -417,9 +425,9 @@ export function renderNodePanel(
       commit.repo,
       showcaseLink,
     ),
-    criteriaSection(node, state, children, commit),
-    tasksSection(node, state, pullRequests, commit.owner, commit.repo),
+    criteriaSection(node, state, children, commit, pullRequests),
     showcaseSection(node, state, showcaseLink),
+    tasksSection(node, state, commit.owner, commit.repo),
     dependenciesSection(node, state, byId, classes),
     noteSection(node),
     "</div>",

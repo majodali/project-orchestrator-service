@@ -111,9 +111,40 @@ describe("GET /view/<owner>/<repo>/api/node/<id>", () => {
     ].map((marker) => html.indexOf(marker));
     expect(order.every((i) => i >= 0)).toBe(true);
     expect(order).toEqual([...order].sort((a, b) => a - b));
-    // The note is inside a closed <details>, not an opened one.
+    // Sections 3 to 6 (here: tasks, deps, note) are closed <details>,
+    // never opened; needs and criteria stay plain sections (P5-N069).
+    for (const marker of ["data-panel-tasks", "data-panel-deps"]) {
+      const at = html.indexOf(`<details ${marker}>`);
+      expect(at).toBeGreaterThanOrEqual(0);
+      expect(html.slice(at, at + 40)).not.toContain("open");
+    }
+    expect(html).toContain("<section data-panel-needs>");
+    expect(html).toContain("<section data-panel-criteria>");
     const noteAt = html.indexOf("<details data-panel-note>");
     expect(html.slice(noteAt, noteAt + 40)).not.toContain("open");
+  });
+
+  it("shows the showcase section, folded shut, between criteria and tasks when the latest task carries one (P5-N069)", async () => {
+    const state = sampleState();
+    state.tasks.push(
+      task({
+        id: "T900",
+        node: "P1-N001",
+        pr: "majodali/project-orchestrator-service#99",
+        showcase: [{ title: "Layout", path: "docs/plans/p5-n050/layout.png" }],
+      }),
+    );
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), panelPath("P1-N001"));
+    const criteriaAt = html.indexOf("data-panel-criteria");
+    const showcaseAt = html.indexOf("<details data-panel-showcase>");
+    const tasksAt = html.indexOf("<details data-panel-tasks>");
+    expect(criteriaAt).toBeGreaterThanOrEqual(0);
+    expect(showcaseAt).toBeGreaterThan(criteriaAt);
+    expect(tasksAt).toBeGreaterThan(showcaseAt);
+    expect(html.slice(showcaseAt, showcaseAt + 40)).not.toContain("open");
   });
 
   it("surfaces what needs the owner and the criteria far closer to the top than the node page does", async () => {
@@ -446,6 +477,25 @@ describe("the node panel's pull request detail (P5-N036)", () => {
     expect(sentence).toContain("state could not be read");
     // The action itself is not removed: the owner may still press it.
     expect(html).toContain('data-node-action="accept-review"');
+  });
+
+  it("shows the pull-request check state inside the outcome-and-criteria section, open by default (P5-N069, criterion 2)", async () => {
+    const { html } = await get(
+      appOver(repoWithFivePullRequests(), fiveDetails()),
+      panelPath(NODE_ID),
+    );
+    const criteriaAt = html.indexOf("<section data-panel-criteria>");
+    const criteriaEnd = html.indexOf("</section>", criteriaAt);
+    const criteriaHtml = html.slice(criteriaAt, criteriaEnd);
+    expect(criteriaHtml).toContain("data-panel-pull-requests");
+    expect(criteriaHtml).toContain(`data-pull-request="${PASSING}"`);
+    expect(criteriaHtml).toContain("data-verify-judgement");
+    // No longer duplicated inside the folded tasks section.
+    const tasksAt = html.indexOf("<details data-panel-tasks>");
+    const tasksEnd = html.indexOf("</details>", tasksAt);
+    expect(html.slice(tasksAt, tasksEnd)).not.toContain(
+      "data-panel-pull-requests",
+    );
   });
 
   it("adds no GitHub read for a node that carries no pull request", async () => {
