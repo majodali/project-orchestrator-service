@@ -37,8 +37,73 @@ import { GithubAppPreviewDispatch } from "./previewDispatch.js";
 import type { PreviewDispatch } from "./previewDispatch.js";
 import { GithubAppRegisterFetcher } from "./registerFetcher.js";
 import type { CommitReader, RegisterFetcher } from "./registerFetcher.js";
+import { GithubAppShowcaseFiles } from "./showcaseFiles.js";
+import type { ShowcaseFileReader } from "./showcaseFiles.js";
+import {
+  GithubRateLimitTracker,
+  wrapFetchWithRateLimit,
+} from "./githubRateLimit.js";
+import type { RateLimitSnapshot } from "./githubRateLimit.js";
 
 export { GithubAppInstallationNotFoundError };
+
+/** The share of GitHub's hourly allowance below which the after-commit
+ * checks and the view's background reads are skipped first (node
+ * P2-N179, criterion 3): 10%, so roughly the installation's last 500
+ * calls of a 5,000-per-hour budget stay reserved for the writes
+ * themselves rather than the checks that follow them. */
+export const LOW_ALLOWANCE_SHARE = 0.1;
+
+/** One tracker for every call the clients below make (never the App-JWT
+ * token-minting call of githubAppAuth.ts, a different bucket): a
+ * module singleton, the same lifetime as the token and client caches
+ * below (a warm Lambda container's, nothing this service depends on
+ * surviving a cold start). */
+const rateLimitTracker = new GithubRateLimitTracker();
+
+/** The installation's rate limit as last seen on any call, without one
+ * of its own (node P2-N179, criterion 5). */
+export function getLastSeenGithubRateLimit(): RateLimitSnapshot | null {
+  return rateLimitTracker.lastSeen();
+}
+
+/** The last-seen rate limit, serialized for the health and identity
+ * answers (node P2-N179, criterion 5): `null` before any GitHub call
+ * has answered with the headers. */
+export function describeLastSeenGithubRateLimit(): {
+  remaining: number;
+  limit: number;
+  resetAt: string;
+} | null {
+  const snapshot = getLastSeenGithubRateLimit();
+  if (snapshot === null) return null;
+  return {
+    remaining: snapshot.remaining,
+    limit: snapshot.limit,
+    resetAt: snapshot.resetAt.toISOString(),
+  };
+}
+
+/** Whether the last-seen remaining share is below `share` (default
+ * `LOW_ALLOWANCE_SHARE`); false until a first reading exists. */
+export function isGithubAllowanceLow(
+  share: number = LOW_ALLOWANCE_SHARE,
+): boolean {
+  return rateLimitTracker.isLow(share);
+}
+
+/** The one fetch every resource client below is built with: it reads
+ * every answer's rate-limit headers into `rateLimitTracker` and
+ * refuses outright, with no network call, once a prior answer already
+ * saw the limit exceeded and the reset time has not passed (node
+ * P2-N179, criteria 3 and 4). */
+const instrumentedFetch = wrapFetchWithRateLimit(fetch, rateLimitTracker);
+
+/** Test-only: the module's own tracker, so a test can simulate a
+ * reading (`record`) or an exhausted limit without a real GitHub call. */
+export function githubRateLimitTrackerForTests(): GithubRateLimitTracker {
+  return rateLimitTracker;
+}
 
 export class GithubAppNotConfiguredError extends Error {
   readonly missing: string[];
@@ -97,6 +162,7 @@ export function getDefaultCommitChecks(
   }
   const checks = new GithubAppCommitChecks(
     sharedTokenProvider(owner, repo, result.config),
+    instrumentedFetch,
   );
   checksCache.set(key, checks);
   return checks;
@@ -119,6 +185,7 @@ export function getDefaultPullRequests(
   }
   const pullRequests = new GithubAppPullRequests(
     sharedTokenProvider(owner, repo, result.config),
+    instrumentedFetch,
   );
   pullRequestsCache.set(key, pullRequests);
   return pullRequests;
@@ -142,6 +209,7 @@ export function getDefaultPullRequestDetails(
   }
   const details = new GithubAppPullRequestDetails(
     sharedTokenProvider(owner, repo, result.config),
+    instrumentedFetch,
   );
   pullRequestDetailsCache.set(key, details);
   return details;
@@ -165,6 +233,7 @@ export function getDefaultPreviewDispatch(
   }
   const dispatch = new GithubAppPreviewDispatch(
     sharedTokenProvider(owner, repo, result.config),
+    instrumentedFetch,
   );
   previewDispatchCache.set(key, dispatch);
   return dispatch;
@@ -187,7 +256,12 @@ export function getDefaultGitWriter(
     throw new GithubAppNotConfiguredError(result.missing);
   }
   const tokenProvider = sharedTokenProvider(owner, repo, result.config);
-  const writer = new GithubAppGitWriter(owner, repo, tokenProvider);
+  const writer = new GithubAppGitWriter(
+    owner,
+    repo,
+    tokenProvider,
+    instrumentedFetch,
+  );
   writerCache.set(key, writer);
   return writer;
 }
@@ -229,9 +303,36 @@ function getDefaultGithubFetcher(
     throw new GithubAppNotConfiguredError(result.missing);
   }
   const tokenProvider = sharedTokenProvider(owner, repo, result.config);
-  const fetcher = new GithubAppRegisterFetcher(owner, repo, tokenProvider);
+  const fetcher = new GithubAppRegisterFetcher(
+    owner,
+    repo,
+    tokenProvider,
+    instrumentedFetch,
+  );
   fetcherCache.set(key, fetcher);
   return fetcher;
+}
+
+let showcaseFilesSingleton: GithubAppShowcaseFiles | null = null;
+
+/** The showcase file reader (P5-N056): one instance for every
+ * repository, since it takes `owner`/`repo` on each call rather than
+ * fixing them at construction (showcaseFiles.ts); each call still
+ * resolves and caches that repository's own token through
+ * `sharedTokenProvider`. */
+export function getDefaultShowcaseFiles(
+  env: NodeJS.ProcessEnv = process.env,
+): ShowcaseFileReader {
+  if (showcaseFilesSingleton) return showcaseFilesSingleton;
+  const result = loadGithubAppConfig(env);
+  if (!result.ok) {
+    throw new GithubAppNotConfiguredError(result.missing);
+  }
+  showcaseFilesSingleton = new GithubAppShowcaseFiles(
+    (owner, repo) => sharedTokenProvider(owner, repo, result.config)(),
+    instrumentedFetch,
+  );
+  return showcaseFilesSingleton;
 }
 
 /** Test-only escape hatch: clears every module-level cache so a test
@@ -246,4 +347,6 @@ export function resetDefaultRegisterFetcherForTests(): void {
   previewDispatchCache.clear();
   checksCache.clear();
   tokenProviders.clear();
+  showcaseFilesSingleton = null;
+  rateLimitTracker.resetForTests();
 }

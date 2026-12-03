@@ -234,8 +234,12 @@ describe("a hold or a park above", () => {
       },
     );
     const html = await res.text();
+    // Node P5-N063 (C1) keeps which ancestor pauses a node as an
+    // attribute, no longer a text note on the row (criterion 4): the
+    // row carries no text besides its title, its identifier and, were
+    // it present, a decision count.
     expect(html).toContain('data-paused-by="P2-N001"');
-    expect(html).toContain("paused by Another line (P2-N001), parked");
+    expect(html).not.toContain("paused by Another line");
   });
 });
 
@@ -1182,6 +1186,7 @@ describe("GithubAppPullRequests", () => {
       mergeableState: "clean",
       headSha: "abc",
       baseRef: "main",
+      mergeCommitSha: null,
     });
     expect(await client.merge(PR, "abc")).toEqual({ sha: "m1" });
     expect(calls[1]).toEqual({
@@ -1275,7 +1280,7 @@ describe("GithubAppPullRequests", () => {
 });
 
 describe("what a session is told", () => {
-  it("sends the loop's protocol as the server's instructions, and lists nineteen tools", async () => {
+  it("sends the loop's protocol as the server's instructions, and lists twenty tools", async () => {
     const app = appOver(repoWith(plan()));
     const init = await rpc(app, "initialize", {
       protocolVersion: "2025-03-26",
@@ -1294,7 +1299,7 @@ describe("what a session is told", () => {
       expect(SERVER_INSTRUCTIONS).toContain(word);
     }
     const tools = await rpc(app, "tools/list", {});
-    expect((tools.result.tools as unknown[]).length).toBe(19);
+    expect((tools.result.tools as unknown[]).length).toBe(20);
   });
 });
 
@@ -1350,6 +1355,65 @@ describe("the commit's check status in the view", () => {
       },
     });
     expect(attributeText(unavailable, "data-checks")).toBe("unavailable");
+  });
+});
+
+describe("highlights_set", () => {
+  it("stores the text, the time and the session with no open task, replacing a previous record and keeping each in the journal", async () => {
+    const repo = repoWith(plan());
+    const app = appOver(repo);
+    const first = await call(app, "highlights_set", {
+      text: "Shipped the rebuild's milestone 4.",
+      session: "session_01first",
+    });
+    expect(first.isError).toBeUndefined();
+    let s = stateAtHead(repo);
+    expect(s.highlights).toEqual({
+      text: "Shipped the rebuild's milestone 4.",
+      at: NOW.toISOString().replace(/\.\d{3}Z$/, "Z"),
+      session: "session_01first",
+      sha: SHA_A,
+    });
+    expect(checkState(s).findings).toEqual([]);
+    expect(isCanonical(repo)).toBe(true);
+
+    const shaAfterFirst = repo.heads.get("main")!;
+    const second = await call(app, "highlights_set", {
+      text: "Milestone 5 under way.",
+      session: "session_02second",
+    });
+    expect(second.isError).toBeUndefined();
+    s = stateAtHead(repo);
+    expect(s.highlights).toEqual({
+      text: "Milestone 5 under way.",
+      at: NOW.toISOString().replace(/\.\d{3}Z$/, "Z"),
+      session: "session_02second",
+      sha: shaAfterFirst,
+    });
+    expect(isCanonical(repo)).toBe(true);
+
+    const journal = repo.files
+      .get(repo.heads.get("main")!)!
+      .get(journalPathFor(NOW))!;
+    const notes = journal
+      .trim()
+      .split("\n")
+      .map((l) => (JSON.parse(l) as { note: string }).note);
+    expect(notes).toEqual([
+      "highlights_set: 34 character(s)",
+      "highlights_set: 22 character(s)",
+    ]);
+  });
+
+  it("refuses text over the 1,200 character bound, and commits nothing", async () => {
+    const repo = repoWith(plan());
+    const app = appOver(repo);
+    const result = await call(app, "highlights_set", {
+      text: "x".repeat(1201),
+      session: "session_x",
+    });
+    expect(result.isError).toBe(true);
+    expect(repo.commits).toHaveLength(0);
   });
 });
 

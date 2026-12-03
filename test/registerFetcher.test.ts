@@ -32,6 +32,26 @@ function errorResponse(status: number, text: string): Response {
   } as unknown as Response;
 }
 
+function withEtag(body: unknown, etag: string): Response {
+  const map = new Map<string, string>([["etag", etag]]);
+  return {
+    ok: true,
+    status: 200,
+    headers: { get: (name: string) => map.get(name.toLowerCase()) ?? null },
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  } as unknown as Response;
+}
+
+function notModified(): Response {
+  return {
+    ok: false,
+    status: 304,
+    headers: { get: () => null },
+    text: async () => "",
+  } as unknown as Response;
+}
+
 const FAKE_TOKEN = async () => "installation-token-abc";
 
 describe("GithubAppRegisterFetcher", () => {
@@ -184,5 +204,141 @@ describe("GithubAppRegisterFetcher", () => {
     await expect(fetcher.fetchPlanRegister("main")).rejects.toBeInstanceOf(
       GithubFetchError,
     );
+  });
+});
+
+/**
+ * The two cuts node P2-N179 made to this fetcher's call count: a
+ * second read of the same ref resolution reuses an ETag, which GitHub
+ * does not count against the installation's limit when the answer is
+ * unchanged (criterion 2); and a second read of the same file at the
+ * same commit SHA costs no GitHub call at all, since content pinned to
+ * a SHA never changes.
+ */
+describe("GithubAppRegisterFetcher's conditional-GET and content caching", () => {
+  it("sends no If-None-Match on the first read of a ref, and caches its ETag", async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockImplementationOnce(async () =>
+        withEtag({ sha: "a".repeat(40) }, '"etag-1"'),
+      );
+
+    const fetcher = new GithubAppRegisterFetcher(
+      "majodali",
+      "project-orchestrator",
+      FAKE_TOKEN,
+      fetchImpl,
+    );
+    const resolved = await fetcher.resolveRef("main");
+    expect(resolved.sha).toBe("a".repeat(40));
+    const [, init] = fetchImpl.mock.calls[0]!;
+    expect(
+      (init as { headers: Record<string, string> }).headers["If-None-Match"],
+    ).toBeUndefined();
+  });
+
+  it("sends the cached ETag on a second resolution and reuses a 304's cached body", async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockImplementationOnce(async () =>
+        withEtag({ sha: "a".repeat(40) }, '"etag-1"'),
+      )
+      .mockImplementationOnce(async () => notModified());
+
+    const fetcher = new GithubAppRegisterFetcher(
+      "majodali",
+      "project-orchestrator",
+      FAKE_TOKEN,
+      fetchImpl,
+    );
+    expect((await fetcher.resolveRef("main")).sha).toBe("a".repeat(40));
+    expect((await fetcher.resolveRef("main")).sha).toBe("a".repeat(40));
+
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    const [, secondInit] = fetchImpl.mock.calls[1]!;
+    expect(
+      (secondInit as { headers: Record<string, string> }).headers[
+        "If-None-Match"
+      ],
+    ).toBe('"etag-1"');
+  });
+
+  it("re-resolves to a new SHA when the ref really moved, 304 or not", async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockImplementationOnce(async () =>
+        withEtag({ sha: "a".repeat(40) }, '"etag-1"'),
+      )
+      .mockImplementationOnce(async () =>
+        withEtag({ sha: "d".repeat(40) }, '"etag-2"'),
+      );
+
+    const fetcher = new GithubAppRegisterFetcher(
+      "majodali",
+      "project-orchestrator",
+      FAKE_TOKEN,
+      fetchImpl,
+    );
+    expect((await fetcher.resolveRef("main")).sha).toBe("a".repeat(40));
+    expect((await fetcher.resolveRef("main")).sha).toBe("d".repeat(40));
+  });
+
+  it("reads a file's content at one SHA once, never again at that same SHA", async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementationOnce(async () =>
+      jsonResponse({
+        encoding: "base64",
+        content: Buffer.from("- P1-N001 [done] hi").toString("base64"),
+      }),
+    );
+
+    const fetcher = new GithubAppRegisterFetcher(
+      "majodali",
+      "project-orchestrator",
+      FAKE_TOKEN,
+      fetchImpl,
+    );
+    const sha = "a".repeat(40);
+    const first = await fetcher.readFileAtSha(sha, "orchestration/state.json");
+    const second = await fetcher.readFileAtSha(sha, "orchestration/state.json");
+
+    expect(first).toBe("- P1-N001 [done] hi");
+    expect(second).toBe("- P1-N001 [done] hi");
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("still reads a different file, or the same file at a different SHA", async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockImplementationOnce(async () =>
+        jsonResponse({
+          encoding: "base64",
+          content: Buffer.from("one").toString("base64"),
+        }),
+      )
+      .mockImplementationOnce(async () =>
+        jsonResponse({
+          encoding: "base64",
+          content: Buffer.from("two").toString("base64"),
+        }),
+      )
+      .mockImplementationOnce(async () =>
+        jsonResponse({
+          encoding: "base64",
+          content: Buffer.from("three").toString("base64"),
+        }),
+      );
+
+    const fetcher = new GithubAppRegisterFetcher(
+      "majodali",
+      "project-orchestrator",
+      FAKE_TOKEN,
+      fetchImpl,
+    );
+    const shaA = "a".repeat(40);
+    const shaB = "b".repeat(40);
+    expect(await fetcher.readFileAtSha(shaA, "x.md")).toBe("one");
+    expect(await fetcher.readFileAtSha(shaA, "y.md")).toBe("two");
+    expect(await fetcher.readFileAtSha(shaB, "x.md")).toBe("three");
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
   });
 });

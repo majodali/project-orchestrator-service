@@ -1,52 +1,70 @@
 /**
- * The tree page, `GET /view` (the rebuild plan, milestone 2, as the
- * owner directed on 2026-11-10; the three lists ahead of the tree
- * removed at node P5-N019, X2 of the specification of P5-N003). The
- * plan hierarchy is the primary view: every node in its tree, read in
- * the context of its parent and siblings. What needs attention shows
- * in that context, not in lists:
+ * The tree page, `GET /view` (the rebuild plan, milestone 2; the view
+ * redesigned for comprehension, attention, progress and reach, node
+ * P5-N050, child C1, "the page that fits one screen"). The page is
+ * three bands that never scroll the page itself (band 1, the project
+ * bar; band 2, the progress strip; band 3, the tree and the panel,
+ * each scrolling on its own) — docs/specs/p5-n050-view-redesign.md,
+ * "The proposed layout" and "The contract in the page":
  *
- * - every node's own badge names its class (./parts.ts, `classBadge`),
- *   and a node that finished recently carries D222's quasi-status
- *   beside it, derived from a task's closed timestamp or the node's
- *   own `done` date, not a stage and gating nothing
- *   (`recentlyFinished`, ../model/check.ts); one whose own task closed
- *   `needs-judgment` or `blocked`, or whose verification closed
- *   `blocked`, carries it more strongly than one that simply advanced
- *   (`recentlyFinishedKind`, the specification's "Nodes worked on
- *   unattended, and rework");
- * - a node changed since the SHA the owner last had open, kept in the
- *   browser's `localStorage` (D224), is marked too: the script compares
- *   against `data-changed-since-base` plus that SHA
- *   (`changedNodesSince`, ../model/check.ts; ../view/appScript.ts);
- * - a node waiting on the owner (a hold, or a ready node whose start
- *   needs approval) is marked, and every ancestor carries a count for
- *   each of four statuses below it: waiting on the owner, ready,
- *   in flight and recently finished;
- * - the paths to those nodes are unfolded on load, and everything
- *   else is folded, roots included, so a large plan opens small;
- * - a control moves the owner to the next node that needs them, in
- *   tree order, unfolding the path to it and opening its panel without
- *   a navigation (the script takes this over, ../view/appScript.ts;
- *   without it the control does nothing, the same as any other
- *   script-only affordance since D223);
- * - open decisions sit under the node they belong to;
- * - `?open=` picks what is unfolded: `owner` (the default), `active`
- *   (also in flight), `all`, or `roots`. This rendering is always the
- *   server's; with no script running, it is the final word. With the
- *   script running and no `?open=` of its own, a fold state the owner
- *   left in `localStorage` overlays it on load, and every toggle of a
- *   node's own `<details>` updates it, so a plain reload keeps what
- *   the owner had open (node P5-N020, X3 of the specification; D224).
+ * - band 1 (`data-band="project"`, at most 40px): the project select,
+ *   one status chip per status that can need action (needs you,
+ *   blocked, running, ready), and the commit's provenance collapsed
+ *   behind a `<details>` (`data-provenance`) — the repository, the
+ *   full commit, the requested ref, the fetch time and the source
+ *   line's authority sentence appear only once it is opened;
+ * - band 2 (`data-band="progress"`): the highlights panel (P5-N052),
+ *   which merged ahead of this child onto the place the specification
+ *   names for it; its own per-line progress, velocity figures and
+ *   14-day chart wait for a later child (P5-N064, C4) — this child
+ *   leaves that part empty rather than build it (D439);
+ * - band 3 (`data-band="work"`): the tree left, the panel right, each
+ *   its own scroll container, filling what bands 1 and 2 leave.
  *
-
- * "Ready" is not a category of its own: a ready node starts
- * automatically unless its `start` is `approve`, and then it waits on
- * the owner.
+ * A tree row is one line: the status mark in the gutter
+ * (./parts.ts's `classBadge`), the fold triangle (CSS, `summary::before`),
+ * the title and its identifier, and, when the node has open decisions,
+ * their count — nothing else. The stage word, the outcome sentence,
+ * the "N … below" flags, a hold's reason, a "paused by" note and
+ * D222's quasi flag all go from the row (the specification's "What is
+ * removed from the page"; D438's "Nine classes six marks" keeps D222's
+ * quasi-status as a visual edge instead of text, `data-quasi` /
+ * `data-quasi-strong`, not a word on the row). The hold's reason and
+ * the open decisions' own text still show in the node panel when the
+ * node is selected (./nodePanel.ts already carries both). A node's
+ * `data-paused-by` is kept as an attribute with no text, for a later
+ * child to read.
+ *
+ * What this child does NOT build, per D439 (each child is independent
+ * and takes whatever has merged): the children's bar (C3), the six
+ * gutter marks with their own glyphs (C2, D438 — the row still uses
+ * the nine-class badge `classBadge` carries today), the search box and
+ * "Collapse all" (C5), the progress strip's content (C4), the owner's
+ * queue in the empty panel (C6) and the panel's reordering (C7). The
+ * four fold-preset links this page used to show above the tree go with
+ * no replacement yet (the specification: "replaced by search and
+ * Collapse all"); the "Next needing you" control stays, since the
+ * specification's own proposed layout keeps it and no child retires
+ * it. The per-node fold state still survives a reload (D224): without
+ * a mode switcher to read as "active", `./appScript.ts` simply always
+ * saves and restores each node's own `<details>` state, independent of
+ * `mode` — the practical effect (a shareable `?open=` link's fold
+ * state is remembered until the next one) is unchanged, so no
+ * coverage is lost, only the visible "active mode" indicator, which
+ * had no criterion of its own.
+ *
+ * The four counts "needs you", "blocked", "running" and "ready" move
+ * from the old counts line into band 1's chips, under the same
+ * `data-count-owner` / `data-count-blocked` / `data-count-flight` /
+ * `data-count-ready` attribute names as before (the contract's
+ * "existing attributes keep their names" extends to this scheme by
+ * analogy). The other three the old line carried — open decisions,
+ * waiting on a dependency, done of total — have no home on this page
+ * until a later child gives them one (band 2's "done against total",
+ * C4): dropped for now, not carried over, per D439.
  */
 
 import {
-  attentionReason,
   childrenOf,
   classifyAll,
   nodesById,
@@ -60,6 +78,7 @@ import {
 import type { Decision, Node, State } from "../model/schema.js";
 import type { Project } from "../projects.js";
 import { committedLine, decisionForm } from "./actions.js";
+import { renderHighlightsPanel } from "./highlightsPanel.js";
 import type { PageCommit } from "./html.js";
 import {
   escapeHtml,
@@ -123,20 +142,9 @@ export function problemsSection(findings: Finding[]): string {
   ].join("\n");
 }
 
-/** An open decision under its node: the question, the default, and a
- * link to the node page, where the form that closes it is. */
-function decisionLine(d: Decision, commit: PageCommit): string {
-  const dflt = d.default
-    ? ` <span class="note">Default: ${richSpan(d.default)}</span>`
-    : "";
-  const answer =
-    d.node === null
-      ? ""
-      : ` <a href="${escapeHtml(nodeHref(commit.owner, commit.repo, d.node, commit.requestedRef))}#${escapeHtml(d.id)}">answer</a>`;
-  return `<li data-open-decision="${escapeHtml(d.id)}"><span class="id">${escapeHtml(d.id)}</span> ${richSpan(d.question)}${dflt}${answer}</li>`;
-}
-
-/** A project decision, on no node, with the form that closes it. */
+/** A project decision, on no node, with the form that closes it: the
+ * one place an open decision's question still shows outside the node
+ * panel, since it names no node whose panel it could sit in. */
 function projectDecision(d: Decision, owner: string, repo: string): string {
   const dflt = d.default
     ? ` <span class="note">Default: ${richSpan(d.default)}</span>`
@@ -149,7 +157,8 @@ function projectDecision(d: Decision, owner: string, repo: string): string {
  * `decisions`, "Ready" is `actionable`, "Running" is `inFlight`, "Just
  * finished" is `quasi`, D222). Exported for the tree skeleton
  * (node P5-N020, X3 of the specification of P5-N003), which carries
- * the same per-node counts without the tree's own markup. */
+ * the same per-node counts without the tree's own markup, and for the
+ * default-fold computation below. */
 export interface Below {
   owner: number;
   inFlight: number;
@@ -230,77 +239,21 @@ export function openDecisionsByNode(
   return openDecisions;
 }
 
-function flags(b: Below, own: Below): string {
-  const parts: string[] = [];
-  const belowOwner = b.owner - own.owner + (b.decisions - own.decisions);
-  if (belowOwner > 0) {
-    parts.push(
-      `<span class="flag f-owner" data-below-owner="${belowOwner}">${belowOwner} waiting on you below</span>`,
-    );
-  }
-  const belowFlight = b.inFlight - own.inFlight;
-  if (belowFlight > 0) {
-    parts.push(
-      `<span class="flag f-flight" data-below-flight="${belowFlight}">${belowFlight} in flight below</span>`,
-    );
-  }
-  const belowReady = b.actionable - own.actionable;
-  if (belowReady > 0) {
-    parts.push(
-      `<span class="flag f-ready" data-below-ready="${belowReady}">${belowReady} ready below</span>`,
-    );
-  }
-  const belowQuasi = b.quasi - own.quasi;
-  if (belowQuasi > 0) {
-    parts.push(
-      `<span class="flag f-quasi" data-below-quasi="${belowQuasi}">${belowQuasi} recently finished below</span>`,
-    );
-  }
-  return parts.join(" ");
+/** The decision count badge (criterion 4: at most two text elements
+ * besides the title, the identifier and this count), or nothing when
+ * the node has none open. */
+function decisionCountBadge(n: Node, count: number): string {
+  if (count === 0) return "";
+  return ` <span class="dcount" data-decisions-of="${escapeHtml(n.id)}">${count}</span>`;
 }
 
 function treeRow(
   n: Node,
   cls: NodeClass,
-  below: Below,
-  own: Below,
-  decisions: Decision[],
+  decisionCount: number,
   commit: PageCommit,
-  pausedAbove: Node | undefined,
-  questioned: boolean,
 ): string {
-  const attention =
-    cls === "gated"
-      ? `<span class="hold pre" data-hold>${richText(attentionReason(n))}</span>`
-      : cls === "blocked"
-        ? `<span class="hold pre" data-hold>blocked: ${richText(n.hold!.reason)}</span>`
-        : "";
-  const paused =
-    cls === "paused" && pausedAbove
-      ? `<span class="note" data-paused-by="${escapeHtml(pausedAbove.id)}">paused by ${escapeHtml(pausedAbove.title)} (${escapeHtml(pausedAbove.id)}), ${pausedAbove.stage === "parked" ? "parked" : "held"}</span>`
-      : "";
-  const stage =
-    n.stage === "done" && n.done
-      ? ` <span class="stage">done ${escapeHtml(n.done)}</span>`
-      : ` <span class="stage">[${escapeHtml(n.stage)}]</span>`;
-  const outcome = n.outcome
-    ? `<span class="row-outcome" data-outcome>${escapeHtml(n.outcome)}</span>`
-    : "";
-  const list =
-    decisions.length > 0
-      ? `<ul class="decisions" data-decisions-of="${escapeHtml(n.id)}">${decisions.map((d) => decisionLine(d, commit)).join("")}</ul>`
-      : "";
-  const kind =
-    n.kind === "check"
-      ? '<span class="kind" data-kind="check">check</span> '
-      : "";
-  const quasi =
-    own.quasi > 0
-      ? questioned
-        ? `<span class="flag f-quasi f-quasi-strong" data-quasi data-quasi-strong>needs a look</span>`
-        : `<span class="flag f-quasi" data-quasi>recently finished</span>`
-      : "";
-  return `${classBadge(cls)} ${quasi} ${kind}${titleLink(n, commit)}${stage} ${flags(below, own)}${outcome}${attention}${paused}${list}`;
+  return `${classBadge(cls)}${titleLink(n, commit)}${decisionCountBadge(n, decisionCount)}`;
 }
 
 /** The ids of `n.after` that have a row of their own in this tree
@@ -332,23 +285,27 @@ function renderTree(
   const visit = (n: Node, depth: number): string => {
     const kids = children.get(n.id) ?? [];
     const cls = classes.get(n.id)!;
-    const b = below.get(n.id)!;
     const own = ownBelow(n, classes, openDecisions, quasi);
     const attention = needsAttention(own) ? " attention" : "";
     // Found in tree order by the "next" control (../view/appScript.ts),
     // which needs no other field: the row's own status already says
     // why.
     const attentionAttr = needsAttention(own) ? " data-attention" : "";
-    const row = treeRow(
-      n,
-      cls,
-      b,
-      own,
-      openDecisions.get(n.id) ?? [],
-      commit,
-      pausedBy(n, byId),
-      questioned.has(n.id),
-    );
+    const isQuasi = quasi.has(n.id);
+    const isQuestioned = isQuasi && questioned.has(n.id);
+    // D222's quasi-status is a visual edge now (D438's "Nine classes
+    // six marks"), not a text flag: an attribute only, for CSS and for
+    // the background patch (../view/appScript.ts) to read and write.
+    const quasiAttr = isQuasi
+      ? isQuestioned
+        ? " data-quasi data-quasi-strong"
+        : " data-quasi"
+      : "";
+    const paused = pausedBy(n, byId);
+    const pausedAttr = paused
+      ? ` data-paused-by="${escapeHtml(paused.id)}"`
+      : "";
+    const row = treeRow(n, cls, openDecisions.get(n.id)?.length ?? 0, commit);
     // What this node waits for, among the shown nodes: the script
     // reads this to highlight, on selection, what a node requires and
     // what requires it (P5-N023, X6). Today that is `after`; once C2
@@ -359,11 +316,11 @@ function renderTree(
         ? ` data-after="${after.map(escapeHtml).join(" ")}"`
         : "";
     if (kids.length === 0) {
-      return `<li data-node="${escapeHtml(n.id)}"${attentionAttr}${afterAttr}><div class="leaf${attention}">${row}</div></li>`;
+      return `<li data-node="${escapeHtml(n.id)}"${attentionAttr}${quasiAttr}${pausedAttr}${afterAttr}><div class="leaf${attention}">${row}</div></li>`;
     }
     const open = isOpen(n, depth) ? " open" : "";
     return [
-      `<li data-node="${escapeHtml(n.id)}"${attentionAttr}${afterAttr}><details${open}><summary class="${attention.trim()}">${row}</summary>`,
+      `<li data-node="${escapeHtml(n.id)}"${attentionAttr}${quasiAttr}${pausedAttr}${afterAttr}><details${open}><summary class="${attention.trim()}">${row}</summary>`,
       "<ul>",
       ...kids.map((k) => visit(k, depth + 1)),
       "</ul>",
@@ -374,66 +331,116 @@ function renderTree(
     // `data-tree-base` (X3): the skeleton the script fetches on a
     // background update in place of the whole page
     // (../view/appScript.ts; node P5-N020). `data-project-path` (P2-N057):
-    // this project's own view base, so the script can build the mode
-    // links and scope its `localStorage` keys without a project
-    // argument of its own.
+    // this project's own view base, so the script can build mode-free
+    // fold restoration and scope its `localStorage` keys without a
+    // project argument of its own.
     `<ul class="tree" data-tree data-tree-base="${escapeHtml(treeSkeletonPath(commit.owner, commit.repo))}" data-project-path="${escapeHtml(projectPath(commit.owner, commit.repo))}">`,
     ...state.nodes.filter((n) => n.parent === null).map((n) => visit(n, 0)),
     "</ul>",
   ].join("\n");
 }
 
-function modeLinks(mode: OpenMode, commit: PageCommit): string {
-  const labels: Record<OpenMode, string> = {
-    owner: "waiting on you",
-    active: "waiting on you and in flight",
-    all: "everything",
-    roots: "roots only",
+/** Band 1's status chips: one per status that can need action, each
+ * carrying the same `data-count-*` attribute the old counts line used
+ * (the specification's contract: existing attributes keep their
+ * names). Filtering the tree on a click is the contract's own
+ * description; no child's criteria ask for it yet, so this chip is
+ * display-only until one does. */
+function statusChips(state: State, classes: Map<string, NodeClass>): string {
+  const count = (c: NodeClass): number =>
+    state.nodes.filter((n) => n.kind !== "check" && classes.get(n.id) === c)
+      .length;
+  const chip = (
+    status: string,
+    attr: string,
+    cls: NodeClass,
+    label: string,
+  ): string => {
+    const n = count(cls);
+    return `<button type="button" class="chip" data-chip="${status}" ${attr}="${n}">${n} ${label}</button>`;
   };
-  const base = projectPath(commit.owner, commit.repo);
-  const parts = OPEN_MODES.map((m) => {
-    const params = new URLSearchParams();
-    if (commit.requestedRef !== undefined)
-      params.set("ref", commit.requestedRef);
-    if (m !== "owner") params.set("open", m);
-    const query = params.toString();
-    const href = query ? `${base}?${query}` : base;
-    return m === mode
-      ? `<strong data-open-mode="${m}">${labels[m]}</strong>`
-      : `<a data-open-mode="${m}" href="${escapeHtml(href)}">${labels[m]}</a>`;
-  });
-  return `<p class="note" data-unfold>Unfolded: ${parts.join(" · ")}</p>`;
+  return [
+    '<div class="chips" data-chips>',
+    chip("owner", "data-count-owner", "gated", "needs you"),
+    chip("blocked", "data-count-blocked", "blocked", "blocked"),
+    chip("flight", "data-count-flight", "in-flight", "running"),
+    chip("ready", "data-count-ready", "actionable", "ready"),
+    "</div>",
+  ].join("");
 }
 
-function summary(
+/** Band 1's collapsed provenance control (criterion 7): the
+ * repository, the full commit, the requested ref, the fetch time and
+ * the source line's authority sentence appear only once it is opened;
+ * closed, only this summary line shows. */
+function provenanceControl(commit: PageCommit, selfPath: string): string {
+  const ref = commit.requestedRef ?? commit.resolvedRef;
+  const sha7 = commit.sha.slice(0, 7);
+  return [
+    '<details class="provenance" data-provenance>',
+    `<summary>${escapeHtml(ref)} · <code>${escapeHtml(sha7)}</code> · updated 0s ago</summary>`,
+    '<div class="provenance-body">',
+    pageHeader(commit, selfPath),
+    sourceLine(commit, commit.sha),
+    "</div>",
+    "</details>",
+  ].join("\n");
+}
+
+/** Band 1, one row of at most 40px (criterion 7): the project select,
+ * the status chips and the collapsed provenance control. */
+function bandOne(
   state: State,
   classes: Map<string, NodeClass>,
+  commit: PageCommit,
+  projects: readonly Project[],
+  selfPath: string,
+): string {
+  return [
+    '<div class="band1" data-band="project">',
+    projectSelect(projects, commit),
+    statusChips(state, classes),
+    provenanceControl(commit, selfPath),
+    "</div>",
+  ].join("\n");
+}
+
+/** Band 2: the progress strip's own figures (per-line done/total, the
+ * velocity figures, the 14-day chart) wait for a later child
+ * (P5-N064, C4; D439: this child leaves that part empty rather than
+ * build it). The highlights panel (P5-N052) merged ahead of this
+ * child, onto the band 2 the specification names for it ("Right: the
+ * highlights panel, its latest account in two lines"): it takes that
+ * place now rather than being dropped, nothing shown before the
+ * first `highlights_set` (`renderHighlightsPanel`'s own rule). */
+function bandTwo(
+  state: State,
+  classes: Map<string, NodeClass>,
+  nowMs: number,
+): string {
+  return [
+    '<div class="band2" data-band="progress">',
+    renderHighlightsPanel(state, classes, nowMs),
+    "</div>",
+  ].join("");
+}
+
+/** The project decisions, on no node: the one place an open decision
+ * still shows its question outside the node panel. Nothing when there
+ * is none. */
+function projectDecisionsSection(
   openDecisions: Map<string, Decision[]>,
   owner: string,
   repo: string,
 ): string {
-  // Counts are over the work nodes: check nodes count in no total.
-  const count = (c: NodeClass): number =>
-    state.nodes.filter((n) => n.kind !== "check" && classes.get(n.id) === c)
-      .length;
-  const total = state.nodes.filter((n) => n.kind !== "check").length;
-  const decisions = state.decisions.filter((d) => d.chosen === null).length;
-  const waitingOnOwner = count("gated");
-  const parts = [
-    `<span data-count-owner="${waitingOnOwner}">${waitingOnOwner} node${waitingOnOwner === 1 ? "" : "s"} waiting on you</span>`,
-    `<span data-count-decisions="${decisions}">${decisions} open decision${decisions === 1 ? "" : "s"}</span>`,
-    `<span data-count-ready="${count("actionable")}">${count("actionable")} ready to start</span>`,
-    `<span data-count-flight="${count("in-flight")}">${count("in-flight")} in flight</span>`,
-    `<span data-count-waiting="${count("waiting")}">${count("waiting")} waiting on a dependency</span>`,
-    `<span data-count-blocked="${count("blocked")}">${count("blocked")} blocked</span>`,
-    `<span data-count-done="${count("done")}">${count("done")} of ${total} done</span>`,
-  ];
   const project = openDecisions.get("") ?? [];
-  const projectList =
-    project.length > 0
-      ? `<p class="note">Project decisions, on no node:</p><ul class="decisions project" data-decisions-of="">${project.map((d) => projectDecision(d, owner, repo)).join("")}</ul>`
-      : "";
-  return `<section data-summary><p class="counts">${parts.join(" · ")}</p>${projectList}</section>`;
+  if (project.length === 0) return "";
+  return [
+    "<section data-summary>",
+    '<p class="note">Project decisions, on no node:</p>',
+    `<ul class="decisions project" data-decisions-of="">${project.map((d) => projectDecision(d, owner, repo)).join("")}</ul>`,
+    "</section>",
+  ].join("\n");
 }
 
 /** The control that moves the owner to the next node that needs them
@@ -442,7 +449,10 @@ function summary(
  * walks `li[data-node][data-attention]` in tree order
  * (../view/appScript.ts). Disabled when nothing needs the owner, so a
  * script-less page shows it inert rather than silently doing nothing
- * (D223 still requires the script for it to do anything at all). */
+ * (D223 still requires the script for it to do anything at all). Kept
+ * by this child (the specification's proposed layout keeps it; no
+ * child retires it), above the tree, where "above the tree" moves
+ * once C5 (search) lands. */
 function nextAttentionControl(total: number): string {
   const label =
     total > 0 ? `Next node that needs you (${total})` : "Nothing needs you";
@@ -451,21 +461,6 @@ function nextAttentionControl(total: number): string {
     `<button type="button" data-next-attention${total === 0 ? " disabled" : ""}>${escapeHtml(label)}</button>`,
     "</p>",
   ].join("");
-}
-
-function legend(): string {
-  const order: NodeClass[] = [
-    "gated",
-    "blocked",
-    "in-flight",
-    "in-progress",
-    "waiting",
-    "actionable",
-    "paused",
-    "done",
-    "parked",
-  ];
-  return `<ul class="legend">${order.map((c) => `<li>${classBadge(c)}</li>`).join("")}</ul>`;
 }
 
 export function renderTreePage(
@@ -477,19 +472,18 @@ export function renderTreePage(
   failedWatches: readonly FailedWatch[] = [],
 ): string {
   const title = read.state ? `Plan: ${read.state.project}` : "Plan";
-  const body: string[] = [
-    pageHeader(commit, projectPath(commit.owner, commit.repo)),
-    projectSelect(projects, commit),
-    failedWatchesSection(failedWatches, commit),
-    sourceLine(commit, commit.sha),
-    "<main>",
-  ];
+  const selfPath = projectPath(commit.owner, commit.repo);
   if (read.state === null) {
-    body.push(
+    const body: string[] = [
+      pageHeader(commit, selfPath),
+      projectSelect(projects, commit),
+      failedWatchesSection(failedWatches, commit),
+      sourceLine(commit, commit.sha),
+      "<main>",
       `<h1>${escapeHtml(title)}</h1>`,
       problemsSection(read.findings),
       "</main>",
-    );
+    ];
     return pageShell(title, body.join("\n"), { script: true });
   }
   // Hidden check nodes stay out of the tree; shown ones (failed or in
@@ -514,16 +508,19 @@ export function renderTreePage(
   const totalAttention = state.nodes.filter((n) =>
     needsAttention(ownBelow(n, classes, openDecisions, quasi)),
   ).length;
-  body.push(
-    `<h1>${escapeHtml(title)}</h1>`,
+  const body: string[] = [
+    bandOne(state, classes, commit, projects, selfPath),
+    bandTwo(state, classes, nowMs),
+    failedWatchesSection(failedWatches, commit),
+    '<main class="band3" data-band="work">',
+    `<h1 class="visually-hidden">${escapeHtml(title)}</h1>`,
     committedLine(commit, committed, commit.sha),
-    summary(state, classes, openDecisions, commit.owner, commit.repo),
+    projectDecisionsSection(openDecisions, commit.owner, commit.repo),
     '<div class="split">',
     "<section data-plan>",
-    modeLinks(mode, commit),
     nextAttentionControl(totalAttention),
-    legend(),
     renderTree(state, classes, openDecisions, quasi, questioned, mode, commit),
+    problemsSection(read.findings),
     "</section>",
     // The node panel (P5-N017, X1): empty and hidden until a node is
     // selected, then filled by the script from `data-panel-base` plus
@@ -532,8 +529,10 @@ export function renderTreePage(
     // (X2) for the SHA the script keeps in `localStorage` (D224).
     `<aside data-node-panel hidden data-panel-base="${escapeHtml(nodePanelBasePath(commit.owner, commit.repo))}" data-changed-since-base="${escapeHtml(changedSinceBasePath(commit.owner, commit.repo))}"></aside>`,
     "</div>",
-    problemsSection(read.findings),
     "</main>",
-  );
-  return pageShell(title, body.join("\n"), { script: true });
+  ];
+  return pageShell(title, body.join("\n"), {
+    script: true,
+    bodyClass: "landing",
+  });
 }

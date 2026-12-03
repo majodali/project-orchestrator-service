@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../src/httpApp.js";
+import { githubRateLimitTrackerForTests } from "../src/planRegister/defaultFetcher.js";
 
 /**
  * Integration test for the reachability slice (chunk 1 child B,
@@ -51,9 +52,43 @@ describe("GET /health", () => {
     const app = createApp();
     const res = await app.request("/health");
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { status: string; service: string };
+    const body = (await res.json()) as {
+      status: string;
+      service: string;
+      githubRateLimit: unknown;
+    };
     expect(body.status).toBe("ok");
     expect(body.service).toBe("project-orchestrator-service");
+    expect(body.githubRateLimit).toBeNull();
+  });
+
+  it("carries the GitHub rate limit as last seen, without a call of its own (node P2-N179, criterion 5)", async () => {
+    const tracker = githubRateLimitTrackerForTests();
+    tracker.record({
+      ok: true,
+      status: 200,
+      headers: {
+        get: (name: string) =>
+          ({
+            "x-ratelimit-remaining": "4321",
+            "x-ratelimit-limit": "5000",
+            "x-ratelimit-reset": "1800000000",
+          })[name.toLowerCase()] ?? null,
+      },
+    } as unknown as Response);
+
+    const app = createApp();
+    const res = await app.request("/health");
+    const body = (await res.json()) as {
+      githubRateLimit: { remaining: number; limit: number; resetAt: string };
+    };
+    expect(body.githubRateLimit).toEqual({
+      remaining: 4321,
+      limit: 5000,
+      resetAt: new Date(1800000000 * 1000).toISOString(),
+    });
+
+    tracker.resetForTests();
   });
 });
 
@@ -154,6 +189,9 @@ describe("POST /mcp — service_identity", () => {
       version: expect.stringMatching(/^\d+\.\d+\.\d+/),
       commit: "deadbeef",
       project: "majodali/project-orchestrator",
+      // Last-seen GitHub rate limit (node P2-N179, criterion 5): null
+      // here, since this test makes no GitHub call of its own.
+      githubRateLimit: null,
     });
   });
 });

@@ -273,13 +273,13 @@ declare const document: {
   querySelector(selector: string): {
     textContent?: string | null;
     value?: string;
+    scrollTop?: number;
   } | null;
   querySelectorAll(selector: string): Array<{
     open: boolean;
     parentElement: { getAttribute(name: string): string | null } | null;
   }>;
 };
-declare const window: { scrollTo(x: number, y: number): void; scrollY: number };
 
 let failed = false;
 function check(name: string, ok: boolean, detail = ""): void {
@@ -320,9 +320,13 @@ async function main(): Promise<void> {
 
     // 1. The open tree page picks up a new commit within 30 seconds,
     // keeping scroll and the manually-toggled `<details>` (criterion 3).
+    // A short viewport (node P5-N063, C1, criterion 1: the page itself
+    // never scrolls now) so the tree pane overflows on its own with
+    // this fixture's few rows, giving the tree pane's `scrollTop`
+    // something to keep.
     {
       const context = await browser.newContext({
-        viewport: { width: 1200, height: 800 },
+        viewport: { width: 1200, height: 220 },
       });
       await context.addCookies([
         {
@@ -341,13 +345,18 @@ async function main(): Promise<void> {
       );
 
       // Fold what the default unfolds, and unfold a leaf that starts folded.
+      // The page itself never scrolls now (node P5-N063, C1, criterion
+      // 1): the tree pane (`.split>section`) scrolls on its own.
       await page.evaluate(() => {
         document.querySelectorAll("li[data-node] > details").forEach((d) => {
           d.open = !d.open;
         });
-        window.scrollTo(0, 100000);
+        const treePane = document.querySelector(".split>section");
+        if (treePane) treePane.scrollTop = 100000;
       });
-      const scrollBefore = await page.evaluate(() => window.scrollY);
+      const scrollBefore = await page.evaluate(
+        () => document.querySelector(".split>section")?.scrollTop ?? 0,
+      );
       const foldsOf = (): Record<string, boolean> => {
         const out: Record<string, boolean> = {};
         document.querySelectorAll("li[data-node] > details").forEach((d) => {
@@ -371,9 +380,11 @@ async function main(): Promise<void> {
         true,
       );
 
-      const scrollY = await page.evaluate(() => window.scrollY);
+      const scrollY = await page.evaluate(
+        () => document.querySelector(".split>section")?.scrollTop ?? 0,
+      );
       check(
-        "scroll position is kept across the replace",
+        "the tree pane's scroll position is kept across the replace",
         scrollY === scrollBefore && scrollY > 0,
         `scrollY=${scrollY}, was ${scrollBefore}`,
       );

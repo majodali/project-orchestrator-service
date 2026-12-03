@@ -116,12 +116,52 @@ export class FileTooLargeError extends Error {
   }
 }
 
+/** One conditional-GET cache entry (node P2-N179, criterion 2): the
+ * ETag a prior 200 answered, and that answer's body — reused on a
+ * later 304, which GitHub does not count against the installation's
+ * rate limit. Keyed by the exact URL, so a different ref or repository
+ * never collides with another's entry. */
+interface ConditionalEntry {
+  etag: string;
+  bodyText: string;
+}
+
+/** A GET response read either fresh or, on a 304, from the entry a
+ * prior call cached (node P2-N179, criterion 2). `ok`/`status` reflect
+ * the *logical* answer: a 304 reusing a cached 200 reports `ok: true`,
+ * `status: 200`, never 304, so a caller never has to know the cache was
+ * involved. */
+interface ConditionalResult {
+  ok: boolean;
+  status: number;
+  bodyText: string;
+}
+
+/** At most this many entries of each bounded, per-instance cache below
+ * before the oldest are dropped — the same bound `commitChecks.ts`'s
+ * `finished` cache uses, so neither grows without limit across a warm
+ * container's life. */
+const CACHE_LIMIT = 200;
+
 export class GithubAppRegisterFetcher implements RegisterFetcher, CommitReader {
   readonly owner: string;
   readonly repo: string;
   private readonly getInstallationToken: () => Promise<string>;
   private readonly fetchImpl: typeof fetch;
   private readonly path: string;
+
+  /** The default-branch and ref-to-commit answers' ETags (node
+   * P2-N179, criterion 2, "conditional requests with ETags"): each
+   * read's URL is already unique per ref, so one map covers both. */
+  private readonly conditional = new Map<string, ConditionalEntry>();
+
+  /** A file's content at one commit, by `owner/repo/sha/path`: never
+   * invalidated, because content pinned to a commit SHA never changes
+   * (node P2-N179, criterion 2, "one resolution ... for an
+   * invocation" — the fire, merge-watch and triager checks that run
+   * after a write otherwise each re-read the same state file and
+   * settings file at the same just-written commit). */
+  private readonly contentBySha = new Map<string, string>();
 
   constructor(
     owner: string,
@@ -135,6 +175,32 @@ export class GithubAppRegisterFetcher implements RegisterFetcher, CommitReader {
     this.getInstallationToken = getInstallationToken;
     this.fetchImpl = fetchImpl;
     this.path = path;
+  }
+
+  /** `GET url` with headers, conditional on a prior answer's ETag when
+   * this instance has one cached for `url`: a 304 answers the cached
+   * body without costing the installation's rate limit; a 200
+   * refreshes the cached ETag and body. Never thrown from here: the
+   * caller reads `ok`/`status` exactly as it would a raw `Response`. */
+  private async conditionalGet(
+    url: string,
+    headers: Record<string, string>,
+  ): Promise<ConditionalResult> {
+    const cached = this.conditional.get(url);
+    const withEtag = cached
+      ? { ...headers, "If-None-Match": cached.etag }
+      : headers;
+    const res = await this.fetchImpl(url, { headers: withEtag });
+    if (res.status === 304 && cached) {
+      return { ok: true, status: 200, bodyText: cached.bodyText };
+    }
+    const etag = safeHeader(res, "etag");
+    const bodyText = await fullText(res);
+    if (res.ok && etag !== null) {
+      if (this.conditional.size >= CACHE_LIMIT) this.conditional.clear();
+      this.conditional.set(url, { etag, bodyText });
+    }
+    return { ok: res.ok, status: res.status, bodyText };
   }
 
   async fetchPlanRegister(ref?: string): Promise<FetchedRegister> {
@@ -190,18 +256,16 @@ export class GithubAppRegisterFetcher implements RegisterFetcher, CommitReader {
   private async fetchDefaultBranch(
     headers: Record<string, string>,
   ): Promise<string> {
-    const res = await this.fetchImpl(
-      `${GITHUB_API_BASE}/repos/${this.owner}/${this.repo}`,
-      { headers },
-    );
+    const url = `${GITHUB_API_BASE}/repos/${this.owner}/${this.repo}`;
+    const res = await this.conditionalGet(url, headers);
     if (!res.ok) {
       throw new GithubFetchError(
         `could not resolve ${this.owner}/${this.repo}'s default branch`,
         res.status,
-        await safeText(res),
+        res.bodyText.slice(0, 500),
       );
     }
-    const body = (await res.json()) as { default_branch: string };
+    const body = JSON.parse(res.bodyText) as { default_branch: string };
     return body.default_branch;
   }
 
@@ -209,18 +273,16 @@ export class GithubAppRegisterFetcher implements RegisterFetcher, CommitReader {
     ref: string,
     headers: Record<string, string>,
   ): Promise<string> {
-    const res = await this.fetchImpl(
-      `${GITHUB_API_BASE}/repos/${this.owner}/${this.repo}/commits/${encodeURIComponent(ref)}`,
-      { headers },
-    );
+    const url = `${GITHUB_API_BASE}/repos/${this.owner}/${this.repo}/commits/${encodeURIComponent(ref)}`;
+    const res = await this.conditionalGet(url, headers);
     if (!res.ok) {
       throw new GithubFetchError(
         `could not resolve ref ${JSON.stringify(ref)} to a commit on ${this.owner}/${this.repo}`,
         res.status,
-        await safeText(res),
+        res.bodyText.slice(0, 500),
       );
     }
-    const body = (await res.json()) as { sha: string };
+    const body = JSON.parse(res.bodyText) as { sha: string };
     return body.sha;
   }
 
@@ -236,6 +298,16 @@ export class GithubAppRegisterFetcher implements RegisterFetcher, CommitReader {
     sha: string,
     headers: Record<string, string>,
   ): Promise<string> {
+    // Content at one commit SHA never changes, so a second read of the
+    // same file at the same commit — the fire, merge-watch and
+    // triager checks that run right after the write which produced
+    // this very commit each read the state file and the settings file
+    // at it again — costs no GitHub call at all (node P2-N179,
+    // criterion 2).
+    const contentKey = `${this.owner}/${this.repo}/${sha}/${path}`;
+    const cachedContent = this.contentBySha.get(contentKey);
+    if (cachedContent !== undefined) return cachedContent;
+
     const res = await this.fetchImpl(
       `${GITHUB_API_BASE}/repos/${this.owner}/${this.repo}/contents/${path}?ref=${encodeURIComponent(sha)}`,
       { headers },
@@ -253,21 +325,25 @@ export class GithubAppRegisterFetcher implements RegisterFetcher, CommitReader {
       size?: number;
     };
     const size = typeof body.size === "number" ? body.size : undefined;
+    let content: string;
     if (
       body.encoding === "none" ||
       (body.encoding === "base64" && body.content === "" && (size ?? 0) > 0)
     ) {
       // Above the base64 limit: read the raw bytes instead (V5).
-      return this.fetchRawAtSha(path, sha, size, headers);
-    }
-    if (body.encoding !== "base64") {
+      content = await this.fetchRawAtSha(path, sha, size, headers);
+    } else if (body.encoding !== "base64") {
       throw new GithubFetchError(
         `unexpected content encoding ${JSON.stringify(body.encoding)} for ${path} at ${sha}`,
         res.status,
         "",
       );
+    } else {
+      content = Buffer.from(body.content, "base64").toString("utf-8");
     }
-    return Buffer.from(body.content, "base64").toString("utf-8");
+    if (this.contentBySha.size >= CACHE_LIMIT) this.contentBySha.clear();
+    this.contentBySha.set(contentKey, content);
+    return content;
   }
 
   /** Reads a file above the base64 limit with the raw media type, in
@@ -322,5 +398,27 @@ async function safeText(res: Response): Promise<string> {
     return (await res.text()).slice(0, 500);
   } catch {
     return "";
+  }
+}
+
+/** The full body text, never truncated: `safeText` above bounds an
+ * error body for a message; a conditional-GET cache entry (node
+ * P2-N179) needs the real content it may later answer from, on a 304,
+ * in place of asking GitHub again. */
+async function fullText(res: Response): Promise<string> {
+  try {
+    return await res.text();
+  } catch {
+    return "";
+  }
+}
+
+/** A header read defensively: a test's bare mock `Response` may carry
+ * no `headers` at all. */
+function safeHeader(res: Response, name: string): string | null {
+  try {
+    return res.headers?.get?.(name) ?? null;
+  } catch {
+    return null;
   }
 }
