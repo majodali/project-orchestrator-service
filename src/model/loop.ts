@@ -1315,3 +1315,38 @@ export function recordCost(
     },
   };
 }
+
+export interface HighlightsInput {
+  text: string;
+  session: string;
+}
+
+/**
+ * Replaces the project's highlights (P5-N052, criterion 1): the text,
+ * who wrote it, when, and `baseSha` — the commit the plan's own
+ * content stood at going into this write, which `highlights_set`
+ * itself changes nothing of. Needs no open task and no
+ * `ownerInstruction`: a session's own account of progress is never a
+ * node's work.
+ */
+export function setHighlights(
+  state: State,
+  input: HighlightsInput,
+  at: string,
+  baseSha: string,
+): { event: WriteEvent } {
+  state.highlights = {
+    text: input.text,
+    at,
+    session: input.session,
+    sha: baseSha,
+  };
+  return {
+    event: {
+      task: null,
+      node: null,
+      session: input.session,
+      note: `highlights_set: ${input.text.length} character(s)`,
+    },
+  };
+}

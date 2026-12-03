@@ -259,6 +259,30 @@ export function recentlyFinishedKind(
     : "advanced";
 }
 
+/** Work nodes whose `done` date falls within the last `days` calendar
+ * days of `nowMs` (the highlights panel's progress figures, P5-N052,
+ * criterion 3): the date alone decides it, the same field `recentlyFinished`
+ * reads for its own coarse (whole-day) case, but generalised to any
+ * window of days rather than one fixed quasi-status hour count. Check
+ * nodes count in no total, the same convention the view's own summary
+ * uses. */
+export function nodesFinishedWithinDays(
+  state: State,
+  nowMs: number,
+  days: number,
+): number {
+  const limitMs = days * 24 * 3600 * 1000;
+  return state.nodes.filter((n) => {
+    if (n.kind === "check" || n.done === null) return false;
+    const doneMs = Date.parse(`${n.done}T00:00:00Z`);
+    return (
+      Number.isFinite(doneMs) &&
+      nowMs - doneMs >= 0 &&
+      nowMs - doneMs <= limitMs
+    );
+  }).length;
+}
+
 /** Node identifiers whose observable record differs between two
  * readings of the state file: a new node, or one whose title,
  * outcome, stage, hold, done date, start or dependencies changed, or
