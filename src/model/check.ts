@@ -8,6 +8,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 
+import picomatch from "picomatch";
 import type { ZodError } from "zod";
 
 import { isOrdered, orderSiblingsByDependency } from "./order.js";
@@ -20,6 +21,8 @@ import {
   TITLE_MIN_WORDS,
   stateSchema,
   wordCount,
+  type Fence,
+  type FenceRole,
   type Node,
   type State,
   type Task,
@@ -304,6 +307,134 @@ export function changedNodesSince(oldState: State, newState: State): string[] {
     }
   }
   return changed;
+}
+
+/** The options every fence match runs under (docs/specs/
+ * p6-n005-fence-in-the-service.md, The matcher). */
+const FENCE_MATCH_OPTIONS = {
+  dot: true,
+  nocase: false,
+  nobrace: true,
+  noextglob: true,
+  noglobstar: false,
+  nonegate: true,
+} as const;
+
+/** `docs/` becomes `docs/**`, read as written before this expansion
+ * (the admission rule reads an entry before it): `picomatch` matches
+ * no file path against a pattern ending in `/`. */
+function expandTrailingSlash(pattern: string): string {
+  return pattern.endsWith("/") ? `${pattern}**` : pattern;
+}
+
+/** One fence match: splits a leading `!`, expands a trailing `/`, then
+ * calls `picomatch` with the six fixed options. */
+export function matchesFencePattern(path: string, pattern: string): boolean {
+  const excluding = pattern.startsWith("!");
+  const body = excluding ? pattern.slice(1) : pattern;
+  return picomatch.isMatch(
+    path,
+    expandTrailingSlash(body),
+    FENCE_MATCH_OPTIONS,
+  );
+}
+
+/** A root fence's own `patterns`, split into `include` and `exclude`
+ * by a leading `!` (the specification, Resolving). */
+export function splitFencePatterns(patterns: readonly string[]): {
+  include: string[];
+  exclude: string[];
+} {
+  const include: string[] = [];
+  const exclude: string[] = [];
+  for (const p of patterns) {
+    if (p.startsWith("!")) exclude.push(p.slice(1));
+    else include.push(p);
+  }
+  return { include, exclude };
+}
+
+export interface ResolvedFence {
+  include: string[];
+  exclude: string[];
+  /** `null` means every role. */
+  roles: FenceRole[] | null;
+}
+
+/** The chain of `derivesFrom` from `name` to its root, nearest first,
+ * or `null` on an unknown name or a cycle (the invariant: every chain
+ * of `derivesFrom` reaches a root fence, with no cycle). */
+export function fenceChain(state: State, name: string): string[] | null {
+  const chain: string[] = [];
+  const seen = new Set<string>();
+  let current: string | undefined = name;
+  while (current !== undefined) {
+    if (seen.has(current)) return null;
+    seen.add(current);
+    chain.push(current);
+    const fence: Fence | undefined = state.fences?.[current];
+    if (!fence) return null;
+    current = fence.derivesFrom === null ? undefined : fence.derivesFrom;
+  }
+  return chain;
+}
+
+/** A fence resolved to its `include`, `exclude` and `roles`, recursing
+ * to a root (the specification, Resolving and Role names); `null` on
+ * an unknown name or a `derivesFrom` cycle, which `fenceChain` already
+ * finds and reports on its own (invariant 3), so this need not repeat
+ * the finding. */
+export function resolveFencePure(
+  state: State,
+  name: string,
+): ResolvedFence | null {
+  const chain = fenceChain(state, name);
+  if (chain === null) return null;
+  // The chain is nearest-first; resolve from the root outward, each
+  // step narrowing the one before it.
+  let resolved: ResolvedFence | undefined;
+  for (const id of [...chain].reverse()) {
+    const fence = state.fences![id]!;
+    if (fence.derivesFrom === null) {
+      const { include, exclude } = splitFencePatterns(fence.patterns);
+      resolved = { include, exclude, roles: fence.roles ?? null };
+    } else {
+      const parent = resolved!;
+      resolved = {
+        include: fence.select ?? parent.include,
+        exclude: [...parent.exclude, ...(fence.exclude ?? [])],
+        roles: fence.roles ?? parent.roles,
+      };
+    }
+  }
+  return resolved!;
+}
+
+/** Why a derived fence's `select` entry is not admitted under its
+ * parent's resolved `include`, or `null` when it is (the
+ * specification, The admission rule): identical to a parent include
+ * entry, or beneath a literal directory entry of the parent's — read
+ * from the records alone, never by judging two glob patterns against
+ * each other. */
+export function fenceAdmissionProblem(
+  entry: string,
+  parentInclude: readonly string[],
+): string | null {
+  if (parentInclude.includes(entry)) return null;
+  if (!entry.includes("*") && !entry.includes("?")) {
+    const beneath = parentInclude.some(
+      (i) =>
+        !i.includes("*") &&
+        !i.includes("?") &&
+        i.endsWith("/") &&
+        entry.startsWith(i),
+    );
+    if (beneath) return null;
+  }
+  return (
+    `${entry} is not admitted: not identical to an include entry of its ` +
+    `parent, and not beneath a literal directory entry of its parent`
+  );
 }
 
 function zodFindings(error: ZodError): Finding[] {
@@ -647,6 +778,50 @@ export function checkState(value: unknown): {
       cycle[0] ?? null,
       `replacement cycle: ${cycle.join(" -> ")}`,
     );
+  }
+
+  // 13-15. Named fences (P6-N005, child A1). Invariant 12 — every
+  // node's `fence` names a key of `fences` — is added by child A2
+  // together with the node field itself (D442); no node carries one
+  // yet, so there is nothing for it to check here.
+  for (const [fenceId, fence] of Object.entries(state.fences ?? {})) {
+    if (fence.derivesFrom === null) continue;
+    if (!(fence.derivesFrom in (state.fences ?? {}))) {
+      find(
+        "violation",
+        13,
+        fenceId,
+        `derivesFrom ${fence.derivesFrom} is not a fence`,
+      );
+      continue;
+    }
+    const chain = fenceChain(state, fenceId);
+    if (chain === null) {
+      find(
+        "violation",
+        14,
+        fenceId,
+        "its derivesFrom chain does not reach a root fence without a cycle",
+      );
+      continue;
+    }
+    const parent = resolveFencePure(state, fence.derivesFrom);
+    if (parent === null) continue;
+    for (const entry of fence.select ?? []) {
+      const problem = fenceAdmissionProblem(entry, parent.include);
+      if (problem !== null) find("violation", 15, fenceId, problem);
+    }
+    if (fence.roles !== undefined && parent.roles !== null) {
+      const extra = fence.roles.filter((r) => !parent.roles!.includes(r));
+      if (extra.length > 0) {
+        find(
+          "violation",
+          15,
+          fenceId,
+          `roles ${extra.join(", ")} is not a subset of its parent's roles (${parent.roles.join(", ")})`,
+        );
+      }
+    }
   }
 
   // 10. Siblings follow the siblings they depend on.
