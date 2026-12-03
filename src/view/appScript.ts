@@ -12,10 +12,10 @@
  * - When the answered SHA differs from the page's own `data-sha`, it
  *   fetches the skeleton (`data-tree-base`, node P5-N020, X3) rather
  *   than the whole page and patches each existing row's badge, title,
- *   stage, attention mark and below-counts flags, and D222's own
- *   quasi-status flag, from it in place (node P5-N037). When a node
- *   was added or removed since the rows were rendered — the one case
- *   a patch cannot do —
+ *   attention mark, decision count, and D222's own quasi-status (now
+ *   a visual edge, not a flag, node P5-N063, C1), from it in place
+ *   (node P5-N037). When a node was added or removed since the rows
+ *   were rendered — the one case a patch cannot do —
  *   it falls back to re-fetching the current page (same path and
  *   query) and replacing `<body>`'s content with the fetched page's,
  *   keeping the scroll position and which `<details>` the owner had
@@ -96,16 +96,17 @@
  * transitive) by the shortest path from it either way. Closing the
  * panel clears the marks.
  *
- * The folds and the unfold mode survive a reload (node P5-N020, X3;
- * D224): on load, with no `?open=` of its own, a fold state kept in
- * `localStorage` for this deployment overlays the server's defaults
- * (which `<details>` open, which `[data-open-mode]` reads as active),
+ * The folds survive a reload (node P5-N020, X3; D224): on load, with
+ * no `?open=` of its own, a fold state kept in `localStorage` for this
+ * deployment overlays the server's defaults (which `<details>` open),
  * and every toggle of a node's own `<details>` saves the new state.
  * Visiting a link that does carry `?open=` — the shareable link,
  * D224 — instead remembers what that produced as the new preference.
  * Nothing survives where `localStorage` is unavailable (private
  * browsing, blocked storage): the page simply shows the server's
- * defaults every time, never an error.
+ * defaults every time, never an error. Node P5-N063 (C1) removed the
+ * page's visible fold-mode links; what is remembered and restored is
+ * each node's own open/closed state, never a named mode.
  *
  * Without this script a node's title is a plain `<a>` and navigates
  * to the node page; the panel itself is never fetched, so it and its
@@ -194,14 +195,16 @@ export const VIEW_APP_SCRIPT = `(function () {
     }
   }
 
-  /** The folds and the unfold mode survive a reload (D224; node
-   * P5-N020, X3): one \`localStorage\` key for this deployment, the
-   * same pattern as \`LAST_SEEN_SHA_KEY\` below. Which nodes are
-   * folded is the per-id state \`detailsState\` already reads; the
-   * mode is read from whichever \`[data-open-mode]\` element the
-   * server rendered as the active one. */
+  /** The folds survive a reload (D224; node P5-N020, X3): one
+   * \`localStorage\` key for this deployment, the same pattern as
+   * \`LAST_SEEN_SHA_KEY\` below. Which nodes are folded is the per-id
+   * state \`detailsState\` already reads. Node P5-N063 (C1) removed
+   * the visible fold-mode links (\`[data-open-mode]\`) this used to
+   * read an "active mode" from; \`detailsState\`/\`restoreDetailsState\`
+   * capture and restore each node's own open/closed state directly,
+   * so a shareable \`?open=\` link's effect on the folds still survives
+   * a later plain reload with no mode of its own to track. */
   var FOLD_STATE_KEY = "view-fold-state";
-  var OPEN_MODES = ["owner", "active", "all", "roots"];
 
   /** \`key\`, scoped to this deployment's several projects (P2-N057):
    * one browser can hold folds and a last-seen SHA for more than one
@@ -220,58 +223,20 @@ export const VIEW_APP_SCRIPT = `(function () {
     }
   }
 
-  function saveFoldState(mode, folds) {
+  function saveFoldState(folds) {
     try {
       window.localStorage.setItem(
         scopedKey(FOLD_STATE_KEY),
-        JSON.stringify({ mode: mode, folds: folds }),
+        JSON.stringify({ folds: folds }),
       );
     } catch (e) {
       // No storage: folds simply do not survive a reload.
     }
   }
 
-  function currentMode() {
-    var active = document.querySelector("strong[data-open-mode]");
-    return active ? active.getAttribute("data-open-mode") : null;
-  }
-
   function rememberFoldState() {
     if (!document.querySelector("[data-tree]")) return;
-    var mode = currentMode();
-    if (!mode) return;
-    saveFoldState(mode, detailsState());
-  }
-
-  /** Swaps which \`[data-open-mode]\` element is the active one
-   * (a \`<strong>\`, no link) without a navigation, so a mode
-   * remembered from \`localStorage\` reads back as active after a
-   * plain reload that carried no \`?open=\` of its own. */
-  function setActiveMode(mode) {
-    if ((OPEN_MODES.indexOf(mode) === -1)) return;
-    var all = document.querySelectorAll("[data-open-mode]");
-    for (var i = 0; i < all.length; i++) {
-      var el = all[i];
-      var m = el.getAttribute("data-open-mode");
-      var isActive = el.tagName === "STRONG";
-      if (m === mode && !isActive) {
-        var strong = document.createElement("strong");
-        strong.setAttribute("data-open-mode", m);
-        strong.textContent = el.textContent;
-        el.parentNode.replaceChild(strong, el);
-      } else if (m !== mode && isActive) {
-        var a = document.createElement("a");
-        a.setAttribute("data-open-mode", m);
-        var params = new URLSearchParams(location.search);
-        params.delete("open");
-        if (m !== "owner") params.set("open", m);
-        var query = params.toString();
-        var base = projectPath() || "/view";
-        a.setAttribute("href", query ? base + "?" + query : base);
-        a.textContent = el.textContent;
-        el.parentNode.replaceChild(a, el);
-      }
-    }
+    saveFoldState(detailsState());
   }
 
   /** Every node's own \`<details>\` remembers its fold state on toggle
@@ -300,7 +265,6 @@ export const VIEW_APP_SCRIPT = `(function () {
     var stored = loadFoldState();
     if (!stored) return;
     restoreDetailsState(stored.folds || {});
-    setActiveMode(stored.mode);
   }
 
   function showChangedBanner() {
@@ -640,53 +604,6 @@ export const VIEW_APP_SCRIPT = `(function () {
     parked: "parked",
   };
 
-  /** The flags over what is below a row, in the order treePage.ts's
-   * \`flags()\` renders them: waiting on the owner, in flight, ready,
-   * recently finished — each the subtree's count minus this node's
-   * own (treePage.ts, \`flags\`, \`Below\`). */
-  var BELOW_FLAGS = [
-    {
-      attr: "data-below-owner",
-      cls: "f-owner",
-      count: function (below, own) {
-        return below.owner - own.owner + (below.decisions - own.decisions);
-      },
-      label: function (count) {
-        return count + " waiting on you below";
-      },
-    },
-    {
-      attr: "data-below-flight",
-      cls: "f-flight",
-      count: function (below, own) {
-        return below.inFlight - own.inFlight;
-      },
-      label: function (count) {
-        return count + " in flight below";
-      },
-    },
-    {
-      attr: "data-below-ready",
-      cls: "f-ready",
-      count: function (below, own) {
-        return below.actionable - own.actionable;
-      },
-      label: function (count) {
-        return count + " ready below";
-      },
-    },
-    {
-      attr: "data-below-quasi",
-      cls: "f-quasi",
-      count: function (below, own) {
-        return below.quasi - own.quasi;
-      },
-      label: function (count) {
-        return count + " recently finished below";
-      },
-    },
-  ];
-
   /** The element the "needs the owner" highlight is painted on: the
    * leaf's own \`div\`, or the row's own \`<summary>\` — always the
    * \`<li>\`'s first element, before any nested row (treePage.ts,
@@ -702,54 +619,38 @@ export const VIEW_APP_SCRIPT = `(function () {
     return first.tagName === "DETAILS" ? first.firstElementChild : first;
   }
 
-  /** Creates, updates or removes each below-count flag on a row, kept
-   * in the order they are rendered server-side, anchored right after
-   * \`.stage\` (treePage.ts, \`flags\`). */
-  function patchBelowFlags(row, n) {
+  /** Creates, updates or removes this row's own decision-count badge
+   * (treePage.ts, \`decisionCountBadge\`): the one piece of the tree's
+   * prose this child (P5-N063, C1) turned into a plain count, so a
+   * background patch can keep it current with no reload. */
+  function patchDecisionCount(row, n) {
     var body = ownRowBody(row);
     if (!body) return;
-    var anchor = body.querySelector(".stage");
-    for (var i = 0; i < BELOW_FLAGS.length; i++) {
-      var spec = BELOW_FLAGS[i];
-      var count = spec.count(n.below, n.own);
-      var existing = body.querySelector("[" + spec.attr + "]");
-      if (count > 0) {
-        if (!existing) {
-          existing = document.createElement("span");
-          existing.className = "flag " + spec.cls;
-          if (anchor) anchor.insertAdjacentElement("afterend", existing);
-          else body.appendChild(existing);
-        }
-        existing.setAttribute(spec.attr, String(count));
-        existing.textContent = spec.label(count);
-        anchor = existing;
-      } else if (existing) {
-        existing.parentNode.removeChild(existing);
+    var existing = body.querySelector("[data-decisions-of]");
+    if (n.own.decisions > 0) {
+      if (!existing) {
+        existing = document.createElement("span");
+        existing.className = "dcount";
+        body.appendChild(existing);
       }
+      existing.setAttribute("data-decisions-of", row.getAttribute("data-node"));
+      existing.textContent = String(n.own.decisions);
+    } else if (existing) {
+      existing.parentNode.removeChild(existing);
     }
   }
 
-  /** Creates, updates or removes this row's own "recently finished"
-   * flag (D222), right after its badge (treePage.ts, \`treeRow\`). */
+  /** Sets or clears this row's own D222 quasi-status, kept as a
+   * visual edge on the \`<li>\` itself, never a text flag (D438's "Nine
+   * classes six marks"; treePage.ts, \`visit\`). */
   function patchOwnQuasi(row, n) {
-    var body = ownRowBody(row);
-    if (!body) return;
-    var existing = body.querySelector("[data-quasi]");
     if (n.own.quasi > 0) {
-      var strong = n.quasiKind === "questioned";
-      if (!existing) {
-        existing = document.createElement("span");
-        var badge = body.querySelector("[data-class]");
-        if (badge) badge.insertAdjacentElement("afterend", existing);
-        else body.appendChild(existing);
-      }
-      existing.className = "flag f-quasi" + (strong ? " f-quasi-strong" : "");
-      existing.setAttribute("data-quasi", "");
-      if (strong) existing.setAttribute("data-quasi-strong", "");
-      else existing.removeAttribute("data-quasi-strong");
-      existing.textContent = strong ? "needs a look" : "recently finished";
-    } else if (existing) {
-      existing.parentNode.removeChild(existing);
+      row.setAttribute("data-quasi", "");
+      if (n.quasiKind === "questioned") row.setAttribute("data-quasi-strong", "");
+      else row.removeAttribute("data-quasi-strong");
+    } else {
+      row.removeAttribute("data-quasi");
+      row.removeAttribute("data-quasi-strong");
     }
   }
 
@@ -784,14 +685,14 @@ export const VIEW_APP_SCRIPT = `(function () {
     button.disabled = total === 0;
   }
 
-  /** Patches one row's always-present fields (badge, title, stage)
-   * from its skeleton entry, together with the marks the owner's
-   * attention and D222's quasi-status depend on: whether it needs the
-   * owner, its below-counts flags, and its own recently-finished flag
-   * (node P5-N037). What is left — the outcome, the hold's reason,
-   * open decisions — is "the tree without its prose" (the
+  /** Patches one row's always-present fields (badge, title) from its
+   * skeleton entry, together with the marks the owner's attention and
+   * D222's quasi-status depend on, and its own decision count
+   * (node P5-N037; node P5-N063, C1, which turned the row's open
+   * decisions into a plain count). What is left — the hold's reason,
+   * the decisions' own text — is "the tree without its prose" (the
    * specification's "Terms introduced") and stays as it was until a
-   * real reload. */
+   * real reload: the node panel already carries both. */
   function patchRow(row, n) {
     var title = row.querySelector(".row-title");
     if (title) title.textContent = n.title;
@@ -802,12 +703,8 @@ export const VIEW_APP_SCRIPT = `(function () {
       badge.setAttribute("title", CLASS_LABEL[n.status] || n.status);
       badge.textContent = BADGE_TEXT[n.status] || n.status;
     }
-    var stage = row.querySelector(".stage");
-    if (stage) {
-      stage.textContent = n.stage === "done" ? "done" : "[" + n.stage + "]";
-    }
     patchOwnQuasi(row, n);
-    patchBelowFlags(row, n);
+    patchDecisionCount(row, n);
     patchAttention(row, n);
   }
 
@@ -877,6 +774,12 @@ export const VIEW_APP_SCRIPT = `(function () {
   function replaceWholePage() {
     var scrollX = window.scrollX;
     var scrollY = window.scrollY;
+    // The landing page's own tree pane scrolls on its own, not the
+    // window (node P5-N063, C1): its scroll position is lost when
+    // \`innerHTML\` below replaces it with a fresh element, unless kept
+    // and restored here too.
+    var treePane = document.querySelector(".split>section");
+    var treeScrollTop = treePane ? treePane.scrollTop : null;
     var folds = detailsState();
     var panel = panelContainer();
     var selected = panel ? panel.getAttribute("data-selected") : null;
@@ -894,6 +797,10 @@ export const VIEW_APP_SCRIPT = `(function () {
         restoreDetailsState(folds);
         attachFoldListeners();
         window.scrollTo(scrollX, scrollY);
+        if (treeScrollTop !== null) {
+          var newTreePane = document.querySelector(".split>section");
+          if (newTreePane) newTreePane.scrollTop = treeScrollTop;
+        }
         if (selected) selectNode(selected);
         checkChangedSince();
       })
