@@ -14,16 +14,24 @@ import {
   effectiveMergeRule,
   parseMergeRuleSetting,
 } from "../src/model/loop.js";
-import { closeDecision, updateNode } from "../src/model/mutations.js";
+import {
+  closeDecision,
+  nodeActions,
+  updateNode,
+} from "../src/model/mutations.js";
 import { StateStore, journalPathFor } from "../src/model/store.js";
 import type { State } from "../src/model/schema.js";
+import { ANSWER_BUDGETS, answerBytes } from "../src/model/answerBudgets.js";
 import { decision, node, stateJson } from "./support/states.js";
 import {
   FAKE_MCP_TOKEN,
   FakePullRequests,
   FakeRepository,
   NOW,
+  OWNER,
+  REPO,
   SHA_A,
+  validCookie,
   viewEnv,
 } from "./support/view.js";
 
@@ -55,6 +63,36 @@ function repoWith(state: State, journalLines: string[] = []): FakeRepository {
 function appOver(repo: FakeRepository, pullRequests = new FakePullRequests()) {
   const store = new StateStore({ reader: repo, writer: repo, now: () => NOW });
   return createApp({ state: { store, now: () => NOW, pullRequests } });
+}
+
+/** An app serving both `/mcp` and `/view`, the same store and
+ * repository behind each, so a test can drive a node through the task
+ * loop with `call` and then act on it as the owner would, through a
+ * posted view action. */
+function appOverView(
+  repo: FakeRepository,
+  pullRequests = new FakePullRequests(),
+) {
+  const store = new StateStore({ reader: repo, writer: repo, now: () => NOW });
+  return createApp({
+    state: { store, now: () => NOW, pullRequests },
+    view: { reader: repo, store, pullRequests, now: () => NOW },
+  });
+}
+
+function postView(
+  app: ReturnType<typeof createApp>,
+  path: string,
+  fields: Record<string, string>,
+) {
+  return app.request(path, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      Cookie: validCookie(),
+    },
+    body: new URLSearchParams(fields).toString(),
+  });
 }
 
 const GUARDED = new Set([
@@ -318,7 +356,7 @@ describe("mergeRule is not part of a node's scope (criterion 4)", () => {
 async function toVerifiedOwnerApproves(
   app: ReturnType<typeof createApp>,
   repo: FakeRepository,
-): Promise<{ checkId: string }> {
+): Promise<{ checkId: string; stop: string | null }> {
   const opened = await call(app, "task_open", {
     nodeId: "P1-N002",
     step: "execute",
@@ -346,7 +384,10 @@ async function toVerifiedOwnerApproves(
     summary: "Meets its outcome.",
   });
   expect(closedVerify.isError).toBeUndefined();
-  return { checkId };
+  return {
+    checkId,
+    stop: closedVerify.structuredContent!.stop as string | null,
+  };
 }
 
 function planWithRule(): State {
@@ -360,7 +401,7 @@ describe("a verify close on an owner-approves node (criteria 5, 9, 10, 12, 13)",
     const repo = repoWith(planWithRule());
     const pullRequests = new FakePullRequests();
     const app = appOver(repo, pullRequests);
-    const { checkId } = await toVerifiedOwnerApproves(app, repo);
+    const { checkId, stop } = await toVerifiedOwnerApproves(app, repo);
 
     expect(pullRequests.merges).toEqual([]);
     const s = stateAtHead(repo);
@@ -375,6 +416,11 @@ describe("a verify close on an owner-approves node (criteria 5, 9, 10, 12, 13)",
     expect(
       checkState(s).findings.filter((f) => f.severity === "violation"),
     ).toEqual([]);
+    // The close is never refused for the deferral, and names the
+    // accept rather than leaving the session with nothing to go on.
+    expect(stop).toBe(
+      "P1-N002 is verified and waits for your accept (merge rule owner-approves)",
+    );
   });
 
   it("classifies the node gated, both for the merge rule and for a parked decision (F5, criterion 12)", async () => {
@@ -428,6 +474,32 @@ describe("the claim's answer (criterion 10)", () => {
       step: "execute",
     });
     expect(opened.structuredContent!.mergeRule).toBe("owner-approves");
+  });
+
+  it("carries the effective rule in the verify step's claim too, within the claim's own budget", async () => {
+    const repo = repoWith(planWithRule());
+    const app = appOver(repo);
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N002",
+      step: "execute",
+    });
+    await call(app, "task_close", {
+      taskId: opened.structuredContent!.taskId as string,
+      status: "closed",
+      summary: "Built the part.",
+      pr: "majodali/project-orchestrator#40",
+    });
+    const checkId = stateAtHead(repo).nodes.find(
+      (n) => n.parent === "P1-N002" && n.kind === "check",
+    )!.id;
+    const openedVerify = await call(app, "task_open", {
+      nodeId: checkId,
+      step: "verify",
+    });
+    expect(openedVerify.structuredContent!.mergeRule).toBe("owner-approves");
+    expect(answerBytes(openedVerify.structuredContent)).toBeLessThanOrEqual(
+      ANSWER_BUDGETS.claimEnvelope.bytes,
+    );
   });
 });
 
@@ -515,8 +587,102 @@ describe("the whole move (criterion 6, F3)", () => {
   });
 });
 
+describe("the view resolves the project's own setting too (criteria 2, 6)", () => {
+  /** A check node held gated by the merge rule, with the resolving
+   * node carrying no `mergeRule` of its own: only a project setting
+   * (never recorded on the node) names `owner-approves`. Built by
+   * hand, as "classifyNode's gated check child" does, rather than
+   * through the task loop, since the loop's own MCP tools already
+   * resolve the setting correctly (T625) — this is about callers
+   * that read `node.mergeRule` alone. */
+  function settingOnlyGatedState(): State {
+    const state = plan();
+    const parent = state.nodes.find((n) => n.id === "P1-N002")!;
+    parent.stage = "verifying";
+    state.nodes.push(
+      node({
+        id: "P1-N900",
+        kind: "check",
+        title: "Verification of The part to build",
+        stage: "specified",
+        parent: "P1-N002",
+        hold: {
+          kind: "gated",
+          reason: "held for: the merge rule owner-approves on P1-N002",
+        },
+      }),
+    );
+    return state;
+  }
+
+  it("nodeActions offers lift-hold with no setting resolved, and withholds it once it is (no lift test, T640)", () => {
+    const state = settingOnlyGatedState();
+    const check = state.nodes.find((n) => n.id === "P1-N900")!;
+    // The node's own `mergeRule` is unset, so with no setting passed,
+    // `deferredCauses` under-reports: the gated hold reads as if
+    // nothing deferred it, and `lift-hold` is wrongly offered.
+    expect(nodeActions(check, state)).toContain("lift-hold");
+    expect(nodeActions(check, state, "owner-approves")).not.toContain(
+      "lift-hold",
+    );
+  });
+
+  it("the view refuses a posted lift-hold on a check node the project's setting alone gates", async () => {
+    const repo = repoWith(settingOnlyGatedState());
+    repo.setFile(
+      SHA_A,
+      "orchestration/orchestrator.json",
+      JSON.stringify({ mergeRule: "owner-approves" }),
+    );
+    const app = appOverView(repo);
+    const res = await postView(
+      app,
+      `/view/${OWNER}/${REPO}/node/P1-N900/action`,
+      { action: "lift-hold", note: "" },
+    );
+    expect(res.status).toBe(404);
+    const text = await res.text();
+    expect(text).toContain("owner-approves");
+    const s = stateAtHead(repo);
+    expect(s.nodes.find((n) => n.id === "P1-N900")!.hold).toEqual({
+      kind: "gated",
+      reason: "held for: the merge rule owner-approves on P1-N002",
+    });
+  });
+});
+
+describe("the accept path's journal line (criterion 13)", () => {
+  it("the view's accept-review action appends merge-rule-finished with path accept", async () => {
+    const repo = repoWith(planWithRule());
+    const pullRequests = new FakePullRequests();
+    const app = appOverView(repo, pullRequests);
+    await toVerifiedOwnerApproves(app, repo);
+
+    const res = await postView(
+      app,
+      `/view/${OWNER}/${REPO}/node/P1-N002/action`,
+      { action: "accept-review", note: "" },
+    );
+    expect(res.status).toBe(200);
+    expect(pullRequests.merges).toEqual(["majodali/project-orchestrator#40"]);
+    const s = stateAtHead(repo);
+    expect(s.nodes.find((n) => n.id === "P1-N002")!.stage).toBe("done");
+
+    const lines = journalLinesAt(repo);
+    expect(
+      lines.some(
+        (l) =>
+          l.event === "merge-rule-finished" &&
+          l.node === "P1-N002" &&
+          l.rule === "owner-approves" &&
+          l.path === "accept",
+      ),
+    ).toBe(true);
+  });
+});
+
 describe("merge_rule_check, the notice of a hand merge (criterion 7)", () => {
-  it("finishes a held node whose pull request is merged, and leaves one unmerged, one with none, and one closed unmerged held", async () => {
+  it("finishes a held node whose pull request is merged, and leaves one unmerged held", async () => {
     const stateA = planWithRule();
     stateA.nodes.push(
       node({
@@ -589,6 +755,91 @@ describe("merge_rule_check, the notice of a hand merge (criterion 7)", () => {
           l.path === "hand-merge",
       ),
     ).toBe(true);
+  });
+
+  it("leaves a node whose pull request was closed unmerged held, and one with no pull request at all held (criterion 7)", async () => {
+    const stateA = planWithRule();
+    stateA.nodes.push(
+      node({
+        id: "P1-N020",
+        title: "A part whose pull request was closed unmerged",
+        stage: "specified",
+        parent: "P1-N001",
+        mergeRule: "owner-approves",
+      }),
+      node({
+        id: "P1-N021",
+        title: "A part that reached verifying with no pull request",
+        stage: "specified",
+        parent: "P1-N001",
+        mergeRule: "owner-approves",
+      }),
+    );
+    const repo = repoWith(stateA);
+    const pullRequests = new FakePullRequests();
+    const app = appOver(repo, pullRequests);
+
+    const opened20 = await call(app, "task_open", {
+      nodeId: "P1-N020",
+      step: "execute",
+    });
+    await call(app, "task_close", {
+      taskId: opened20.structuredContent!.taskId as string,
+      status: "closed",
+      summary: "Built.",
+      pr: "majodali/project-orchestrator#51",
+    });
+    const checkId20 = stateAtHead(repo).nodes.find(
+      (n) => n.parent === "P1-N020" && n.kind === "check",
+    )!.id;
+    const openedVerify20 = await call(app, "task_open", {
+      nodeId: checkId20,
+      step: "verify",
+    });
+    await call(app, "task_close", {
+      taskId: openedVerify20.structuredContent!.taskId as string,
+      status: "closed",
+      summary: "Meets its outcome.",
+    });
+    // Closed on GitHub, never merged: `merge_rule_check` reads this
+    // ref's own `merged` field directly (F7), never `ensureMerged`,
+    // which would throw for a ref closed unmerged.
+    pullRequests.set("majodali/project-orchestrator#51", {
+      open: false,
+      merged: false,
+    });
+
+    const opened21 = await call(app, "task_open", {
+      nodeId: "P1-N021",
+      step: "execute",
+    });
+    await call(app, "task_close", {
+      taskId: opened21.structuredContent!.taskId as string,
+      status: "closed",
+      summary: "Built, no pull request opened yet.",
+    });
+    const checkId21 = stateAtHead(repo).nodes.find(
+      (n) => n.parent === "P1-N021" && n.kind === "check",
+    )!.id;
+    const openedVerify21 = await call(app, "task_open", {
+      nodeId: checkId21,
+      step: "verify",
+    });
+    await call(app, "task_close", {
+      taskId: openedVerify21.structuredContent!.taskId as string,
+      status: "closed",
+      summary: "Meets its outcome.",
+    });
+
+    const checked = await call(app, "merge_rule_check");
+    expect(checked.isError).toBeUndefined();
+    expect(checked.structuredContent!.finished).toEqual([]);
+    expect(checked.structuredContent!.stillHeld).toEqual(
+      expect.arrayContaining(["P1-N020", "P1-N021"]),
+    );
+    const s = stateAtHead(repo);
+    expect(s.nodes.find((n) => n.id === "P1-N020")!.stage).toBe("verifying");
+    expect(s.nodes.find((n) => n.id === "P1-N021")!.stage).toBe("verifying");
   });
 
   it("is a no-op where nothing is held for the merge rule", async () => {
@@ -695,6 +946,48 @@ describe("a node carrying no mergeRule behaves exactly as today (criterion 11)",
     const app = appOver(repo, pullRequests);
     await toVerifiedOwnerApproves(app, repo);
     expect(pullRequests.merges).toEqual(["majodali/project-orchestrator#40"]);
+    const s = stateAtHead(repo);
+    expect(s.nodes.find((n) => n.id === "P1-N002")!.stage).toBe("done");
+  });
+});
+
+describe("a verify close whose pull request is already merged (criterion 8)", () => {
+  it("still does the done move in that commit, with no merge call", async () => {
+    const repo = repoWith(plan());
+    const pullRequests = new FakePullRequests();
+    const app = appOver(repo, pullRequests);
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N002",
+      step: "execute",
+    });
+    await call(app, "task_close", {
+      taskId: opened.structuredContent!.taskId as string,
+      status: "closed",
+      summary: "Built the part.",
+      pr: "majodali/project-orchestrator#40",
+    });
+    // Merged by hand on GitHub before the verify close runs:
+    // `ensureMerged` answers `already` for it rather than merging it
+    // again (F7), and the done move still runs in the verify's own
+    // commit.
+    pullRequests.set("majodali/project-orchestrator#40", {
+      open: false,
+      merged: true,
+    });
+    const checkId = stateAtHead(repo).nodes.find(
+      (n) => n.parent === "P1-N002" && n.kind === "check",
+    )!.id;
+    const openedVerify = await call(app, "task_open", {
+      nodeId: checkId,
+      step: "verify",
+    });
+    const closedVerify = await call(app, "task_close", {
+      taskId: openedVerify.structuredContent!.taskId as string,
+      status: "closed",
+      summary: "Meets its outcome.",
+    });
+    expect(closedVerify.isError).toBeUndefined();
+    expect(pullRequests.merges).toEqual([]);
     const s = stateAtHead(repo);
     expect(s.nodes.find((n) => n.id === "P1-N002")!.stage).toBe("done");
   });

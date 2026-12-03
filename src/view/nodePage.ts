@@ -17,6 +17,7 @@ import {
   nodesById,
   type NodeClass,
 } from "../model/check.js";
+import type { MergeRule } from "../model/loop.js";
 import type { Decision, Node, State, Task } from "../model/schema.js";
 import type { Project } from "../projects.js";
 import { committedLine, decisionForm, nodeActionsSection } from "./actions.js";
@@ -220,6 +221,7 @@ export function renderNodeMain(
   commit: PageCommit,
   committed?: string,
   liveWatches: readonly LiveWatch[] = [],
+  setting?: MergeRule,
 ): string {
   const byId = nodesById(state);
   const classes = classifyAll(state);
@@ -316,7 +318,7 @@ export function renderNodeMain(
     "</dl>",
     "</section>",
     "</div>",
-    nodeActionsSection(node, state, commit.owner, commit.repo),
+    nodeActionsSection(node, state, commit.owner, commit.repo, setting),
     decisionsSection(node, state, commit.owner, commit.repo),
     tasksSection(node, state, commit),
     liveWatchesSection(liveWatches),
@@ -335,6 +337,7 @@ export function renderNodePage(
   committed?: string,
   failedWatches: readonly FailedWatch[] = [],
   liveWatches: readonly LiveWatch[] = [],
+  setting?: MergeRule,
 ): string {
   const body = [
     pageHeader(commit, nodePagePath(commit.owner, commit.repo, node.id)),
@@ -342,7 +345,7 @@ export function renderNodePage(
     failedWatchesSection(failedWatches, commit),
     sourceLine(commit, commit.sha),
     `<main data-node-main="${escapeHtml(node.id)}">`,
-    renderNodeMain(state, node, commit, committed, liveWatches),
+    renderNodeMain(state, node, commit, committed, liveWatches, setting),
     "</main>",
   ].join("\n");
   return pageShell(`${node.title} (${node.id})`, body, { script: true });

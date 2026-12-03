@@ -1014,9 +1014,12 @@ export function closeTask(
     // `closeOut` itself reads (P6-N010, criterion 3).
     const on = verifies ?? node;
     openAsks(on);
-    moved.push(...closeOut(state, node, task, today, setting));
+    const closed = closeOut(state, node, task, today, setting);
+    moved.push(...closed.moved);
     if (decisions.length > 0) {
       stop = `${decisions.join(", ")} opened on ${on.id}; the owner answers in the view${on.stage === "done" ? "" : " before the next step"}`;
+    } else if (closed.stop) {
+      stop = closed.stop;
     }
   } else if (verifies !== undefined && status === "blocked") {
     // A failed verification. The hold on the check node is what hands
@@ -1068,34 +1071,37 @@ export function closeTask(
   };
 }
 
-/** The move a closed step makes (the table in the plan). */
+/** The move a closed step makes (the table in the plan), and, when it
+ * defers a verify close rather than finishing the node, the `stop`
+ * that hands the session back to the owner (P6-N008, criterion 5: a
+ * deferred verify close answered none). */
 function closeOut(
   state: State,
   node: Node,
   task: Task,
   today: string,
   setting?: MergeRule,
-): string[] {
+): { moved: string[]; stop?: string } {
   const children = childrenOf(state);
   switch (task.step) {
     case "plan":
       if (node.stage === "identified") {
         node.stage = "planned";
-        return [`${node.id} planned`];
+        return { moved: [`${node.id} planned`] };
       }
-      return [];
+      return { moved: [] };
     case "specify":
       if (node.stage === "planned") {
         node.stage = "specified";
-        return [`${node.id} specified`];
+        return { moved: [`${node.id} specified`] };
       }
-      return [];
+      return { moved: [] };
     case "break down":
       if (node.stage === "specified" || node.stage === "executing") {
         node.stage = "broken-down";
-        return [`${node.id} broken-down`];
+        return { moved: [`${node.id} broken-down`] };
       }
-      return [];
+      return { moved: [] };
     case "execute": {
       if (node.stage === "verifying") {
         // The rework: the failed check node gets a new round.
@@ -1105,19 +1111,19 @@ function closeOut(
           c.stage = "specified";
           out.push(`${c.id} specified again`);
         }
-        return out;
+        return { moved: out };
       }
       if (node.stage === "specified" || node.stage === "executing") {
         const check = enterVerifying(state, node);
-        return [`${node.id} verifying, check node ${check.id}`];
+        return { moved: [`${node.id} verifying, check node ${check.id}`] };
       }
-      return [];
+      return { moved: [] };
     }
     case "verify": {
-      if (node.kind !== "check") return [];
+      if (node.kind !== "check") return { moved: [] };
       const byId = nodesById(state);
       const parent = node.parent === null ? undefined : byId.get(node.parent);
-      if (!parent) return [];
+      if (!parent) return { moved: [] };
       // A parked decision or an owner-approves merge rule on the
       // verified node defers the done move and the merge together
       // (P6-N008, criterion 5; P6-N010, F2, criterion 3): the check
@@ -1125,10 +1131,15 @@ function closeOut(
       // `verifying` until none remains (criterion 4).
       const causes = deferredCauses(state, parent, setting);
       if (causes.length > 0) {
-        node.hold = { kind: "gated", reason: deferredReason(causes) };
-        return [`${node.id} held gated, ${deferredReason(causes)}`];
+        const reason = deferredReason(causes);
+        node.hold = { kind: "gated", reason };
+        const stop =
+          effectiveMergeRule(parent, setting) === "owner-approves"
+            ? `${parent.id} is verified and waits for your accept (merge rule owner-approves)`
+            : `${parent.id} is verified and waits for the owner: ${reason}`;
+        return { moved: [`${node.id} held gated, ${reason}`], stop };
       }
-      return completeNode(state, parent, today);
+      return { moved: completeNode(state, parent, today) };
     }
   }
 }

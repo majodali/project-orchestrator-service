@@ -1393,9 +1393,19 @@ export function registerStateTools(
       // The claim's answer, for `execute` and `verify` only (P6-N008,
       // criterion 10): the effective rule, so a claim never has to
       // read the setting itself to know whether its own done move and
-      // merge will wait on the owner.
+      // merge will wait on the owner. A verify step claims the check
+      // node, which never carries its own `mergeRule` (only a work
+      // node does): the rule that governs its close is the verified
+      // node's, its parent's.
       ...(step === "execute" || step === "verify"
-        ? { mergeRule: effectiveMergeRule(node, mergeRuleSetting) }
+        ? {
+            mergeRule: effectiveMergeRule(
+              step === "verify" && node.kind === "check" && node.parent
+                ? (byId.get(node.parent) ?? node)
+                : node,
+              mergeRuleSetting,
+            ),
+          }
         : {}),
       ...(verification ? { pullRequests: verification } : {}),
     };

@@ -449,8 +449,16 @@ export const NODE_ACTION_LABELS: Readonly<Record<NodeAction, string>> = {
  * node's own gated hold: both wait for the last one to close, which
  * lifts the hold and finishes the node itself (P6-N010, criterion 5).
  * `state` is optional only so a caller with no decisions to hand — none
- * today — need not change; every real caller passes it. */
-export function nodeActions(node: Node, state?: State): NodeAction[] {
+ * today — need not change; every real caller passes it. `setting` is
+ * the project's own merge rule, resolved by the caller: without it, a
+ * check node held gated only by the project's setting — not the node's
+ * own `mergeRule` — reads as not deferred, and its `lift-hold` would be
+ * wrongly offered (P6-N008, criterion 6). */
+export function nodeActions(
+  node: Node,
+  state?: State,
+  setting?: MergeRule,
+): NodeAction[] {
   const out: NodeAction[] = [];
   if (node.stage === "done" || node.stage === "parked") return out;
   if (node.start === "approve") out.push("approve-start");
@@ -471,6 +479,7 @@ export function nodeActions(node: Node, state?: State): NodeAction[] {
     deferredCauses(
       state,
       state.nodes.find((n) => n.id === node.parent)!,
+      setting,
     ).length > 0;
   if (node.hold !== null && !failedCheck && !deferredCheck)
     out.push("lift-hold");

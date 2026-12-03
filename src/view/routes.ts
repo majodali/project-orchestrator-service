@@ -155,6 +155,7 @@ import {
   parseMergeRuleSetting,
   pullRequestsOf,
   supersededPullRequestsOf,
+  type MergeRule,
 } from "../model/loop.js";
 import { appendMergeRuleFinishedLine } from "../mergeRuleJournal.js";
 import { requirePendingDocs } from "../pendingDocs.js";
@@ -526,6 +527,26 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       writer: getDefaultGitWriter(owner, repo),
       now,
     });
+
+  /** The project's merge rule setting at a commit, for rendering only
+   * (which lifecycle actions a node page or panel offers): best-effort,
+   * since a page render must not break over it — an unreadable or
+   * malformed setting answers undefined, under-reporting a deferral at
+   * worst (P6-N008, "The effective rule"). The write routes resolve it
+   * themselves, unswallowed, where the answer gates what a click does. */
+  const bestEffortMergeRuleSetting = async (
+    owner: string,
+    repo: string,
+    sha: string,
+  ): Promise<MergeRule | undefined> => {
+    try {
+      return parseMergeRuleSetting(
+        await projectStoreFn(owner, repo).readSettingsAt(sha),
+      );
+    } catch {
+      return undefined;
+    }
+  };
 
   const projectPullRequestsFn = (owner: string, repo: string): PullRequests =>
     overrideFor(owner, repo)?.pullRequests ??
@@ -1173,6 +1194,11 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       id,
     );
     const liveWatches = liveWatchesOf(journalText, id);
+    const setting = await bestEffortMergeRuleSetting(
+      owner,
+      repo,
+      read.page.sha,
+    );
     return htmlResponse(
       c,
       renderNodePage(
@@ -1183,6 +1209,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         committedQuery(c),
         failedWatches,
         liveWatches,
+        setting,
       ),
       200,
     );
@@ -1252,9 +1279,10 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       state,
       node.id,
     );
+    const setting = await bestEffortMergeRuleSetting(owner, repo, page.sha);
     return htmlResponse(
       c,
-      renderNodePanel(state, node, commit, pullRequests),
+      renderNodePanel(state, node, commit, pullRequests, setting),
       200,
     );
   });
@@ -1479,6 +1507,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     state: State,
     nodeId: string | null,
     decisionClosed: string | null,
+    setting?: MergeRule,
   ): Promise<Response> {
     const fetchedAt = now().toISOString();
     const commit: PageCommit = {
@@ -1498,8 +1527,12 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       sha: result.sha,
       node: node ? node.id : null,
       decisionClosed,
-      panel: node ? renderNodePanel(state, node, commit, pullRequests) : null,
-      main: node ? renderNodeMain(state, node, commit, result.sha) : null,
+      panel: node
+        ? renderNodePanel(state, node, commit, pullRequests, setting)
+        : null,
+      main: node
+        ? renderNodeMain(state, node, commit, result.sha, [], setting)
+        : null,
       tree: buildSkeleton(state, result.sha, fetchedAt, now().getTime()),
     });
   }
@@ -1615,21 +1648,25 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
           back,
         );
       }
-      // Whether this accept finishes an owner-approves node (P6-N008,
-      // "The journal line"): read before the write, since a failure
-      // to read or parse the setting must not block the action itself
-      // — only this optional annotation goes unwritten.
-      let wasOwnerApproves = false;
-      if (action === "accept-review" && there?.stage === "verifying") {
-        try {
-          const settingsText = await store.readSettingsAt(head.sha);
-          wasOwnerApproves =
-            effectiveMergeRule(there, parseMergeRuleSetting(settingsText)) ===
-            "owner-approves";
-        } catch {
-          wasOwnerApproves = false;
-        }
-      }
+      // Read only where `updateNode`'s own guards need it (P6-N008,
+      // criteria 2, 6) — an accept on a verifying node, or a lift of a
+      // check node already held gated — and then unswallowed, as
+      // `node_update`'s own tool resolves it (src/stateTools.ts): a
+      // setting-only node's gated hold must not read as un-deferred
+      // for want of the project's own setting, which is criterion 2
+      // and 6's finding. Every other action needs no extra round trip.
+      const needsMergeRuleSetting =
+        (action === "accept-review" && there?.stage === "verifying") ||
+        (action === "lift-hold" &&
+          there?.kind === "check" &&
+          there.hold?.kind === "gated");
+      const mergeRuleSetting = needsMergeRuleSetting
+        ? parseMergeRuleSetting(await store.readSettingsAt(head.sha))
+        : undefined;
+      const wasOwnerApproves =
+        action === "accept-review" &&
+        there?.stage === "verifying" &&
+        effectiveMergeRule(there, mergeRuleSetting) === "owner-approves";
       // Done needs the node's pull requests merged: the service merges
       // them as `write`'s step, run only after the close has trialled
       // clean against the invariants, and only once even if the
@@ -1658,8 +1695,12 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
           `${id}: ${input.reason}`,
           (state) => {
             written = state;
-            return updateNode(state, input, now().toISOString().slice(0, 10))
-              .event;
+            return updateNode(
+              state,
+              input,
+              now().toISOString().slice(0, 10),
+              mergeRuleSetting,
+            ).event;
           },
           step,
         );
@@ -1704,6 +1745,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         written!,
         id,
         null,
+        mergeRuleSetting,
       );
     } catch (err) {
       return writeFailed(c, err, back);

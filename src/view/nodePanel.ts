@@ -30,6 +30,7 @@ import {
   nodesById,
   type NodeClass,
 } from "../model/check.js";
+import type { MergeRule } from "../model/loop.js";
 import type { Decision, Node, State, Task } from "../model/schema.js";
 import { decisionForm, nodeActionForms } from "./actions.js";
 import type { PageCommit } from "./html.js";
@@ -80,13 +81,21 @@ function needsSection(
   pullRequests: PullRequestPanelInfo[] | undefined,
   owner: string,
   repo: string,
+  setting?: MergeRule,
 ): string {
   const hold = node.hold
     ? `<p class="hold pre" data-hold>${richText(node.hold.reason)}</p>`
     : classes.get(node.id) === "gated"
       ? `<p class="hold pre" data-hold>${richText(attentionReason(node, nodesById(state)))}</p>`
       : "";
-  const actions = nodeActionForms(node, state, owner, repo, pullRequests);
+  const actions = nodeActionForms(
+    node,
+    state,
+    owner,
+    repo,
+    pullRequests,
+    setting,
+  );
   const open = state.decisions.filter(
     (d) => d.node === node.id && d.chosen === null,
   );
@@ -318,6 +327,7 @@ export function renderNodePanel(
   node: Node,
   commit: PageCommit,
   pullRequests?: PullRequestPanelInfo[],
+  setting?: MergeRule,
 ): string {
   const byId = nodesById(state);
   const classes = classifyAll(state);
@@ -326,7 +336,15 @@ export function renderNodePanel(
   return [
     `<div class="panel" data-node-panel-content data-node-panel-for="${escapeHtml(node.id)}">`,
     panelHeader(node, cls, commit),
-    needsSection(node, state, classes, pullRequests, commit.owner, commit.repo),
+    needsSection(
+      node,
+      state,
+      classes,
+      pullRequests,
+      commit.owner,
+      commit.repo,
+      setting,
+    ),
     criteriaSection(node, state, children, commit),
     tasksSection(node, state, pullRequests, commit.owner, commit.repo),
     dependenciesSection(node, state, byId, classes),
