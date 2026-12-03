@@ -119,6 +119,12 @@ export const PAGE_CSS = [
   ".stage{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}",
   ".badge{display:inline-block;font-size:12px;line-height:1.4;padding:0 8px;border-radius:10px;border:1px solid currentColor;white-space:nowrap;vertical-align:middle}",
   ".c-done{color:var(--done)}.c-gated{color:var(--owner)}.c-blocked{color:var(--err)}.c-in-flight,.c-in-progress{color:var(--progress)}.c-waiting{color:var(--pending)}.c-actionable{color:var(--ready)}.c-parked,.c-paused{color:var(--muted)}",
+  // The page's one status vocabulary (node P5-N064, C2; the
+  // specification's "Nine classes, six marks"): six colours, each
+  // distinct from the other five, shared by the gutter mark here and,
+  // later, band 1's chips and every children's bar.
+  ".mark{display:inline-block;flex:none;width:16px;text-align:center;font-size:13px;line-height:1.3}",
+  ".m-needs-you{color:var(--owner)}.m-blocked{color:var(--err)}.m-running{color:var(--progress)}.m-ready{color:var(--pending)}.m-waiting{color:var(--muted)}.m-done{color:var(--done)}",
   "ul.tree{list-style:none;margin:0;padding:0;background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden}",
   "ul.tree ul{list-style:none;margin:0 0 0 10px;padding:0 0 0 10px;border-left:1px solid var(--line)}",
   "ul.tree li{margin:0}",
