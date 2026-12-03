@@ -541,6 +541,147 @@ describe("the tree page", () => {
   });
 });
 
+describe("the highlights panel (P5-N052)", () => {
+  function stateWithHighlights(at: string, text = "Shipped it."): State {
+    return {
+      schema: 0,
+      project: "majodali/example",
+      nodes: [
+        node({
+          id: "P1-N001",
+          title: "A root, done today",
+          stage: "done",
+          done: "2026-10-30",
+        }),
+        node({
+          id: "P1-N002",
+          title: "A root the owner must review",
+          stage: "planned",
+          hold: { kind: "gated", reason: "owner review" },
+        }),
+      ],
+      tasks: [
+        task({
+          id: "T001",
+          node: "P1-N002",
+          status: "open",
+          closed: null,
+          ref: null,
+          summary: null,
+        }),
+      ],
+      decisions: [
+        decision({
+          id: "D001",
+          node: "P1-N002",
+          question: "Which way?",
+          default: "yes",
+        }),
+      ],
+      highlights: {
+        text,
+        at,
+        session: "session_01BoUauR49MCSqFvb32nEK2Q",
+        sha: SHA_B,
+      },
+    };
+  }
+
+  function repoWith(state: State): FakeRepository {
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    return repo;
+  }
+
+  it("renders the text verbatim, escaped, above the counts summary", async () => {
+    const text = "Shipped <b>the release</b>, next: `the migration`.";
+    const { html } = await get(
+      appOver(repoWith(stateWithHighlights("2026-10-30T10:00:00Z", text))),
+      `/view/${OWNER}/${REPO}`,
+    );
+    expect(html).toContain("data-highlights");
+    // `attributeText` already unescapes once; the text itself is never
+    // run through it a second time, or real `<b>`/`</b>` characters
+    // reconstituted by that first unescape would themselves be read as
+    // tags and stripped.
+    expect(attributeText(html, "data-highlights-text")).toBe(text);
+    // Escaped, not interpreted: no <b> or <code> element from the text.
+    expect(html).not.toContain("<b>the release</b>");
+    expect(html).not.toContain("<code>the migration</code>");
+    expect(html.indexOf("data-highlights")).toBeLessThan(
+      html.indexOf("data-summary"),
+    );
+  });
+
+  it("names how long ago it was written and by which kind of session, not stale under 24 hours", async () => {
+    const { html } = await get(
+      appOver(repoWith(stateWithHighlights("2026-10-30T10:00:00Z"))),
+      `/view/${OWNER}/${REPO}`,
+    );
+    const meta = attributeText(html, "data-highlights-meta") ?? "";
+    expect(meta).toContain("2 hours ago");
+    // The kind, not the raw identifier: a Claude session is named as
+    // one, never shown by its bare session id.
+    expect(meta).toContain("a Claude session");
+    expect(meta).not.toContain("session_01BoUauR49MCSqFvb32nEK2Q");
+    expect(html).toContain(
+      'href="https://claude.ai/code/session_01BoUauR49MCSqFvb32nEK2Q"',
+    );
+    // The page's own <style> names the `data-stale` selector regardless
+    // of whether anything carries it, so the check is on the body, not
+    // the whole page.
+    expect(html.slice(html.indexOf("<body>"))).not.toContain("data-stale");
+  });
+
+  it("names the owner when the highlights were written in the view itself", async () => {
+    const state = stateWithHighlights("2026-10-30T10:00:00Z");
+    const { html } = await get(
+      appOver(
+        repoWith({
+          ...state,
+          highlights: {
+            ...state.highlights!,
+            session: "the owner, in the view",
+          },
+        }),
+      ),
+      `/view/${OWNER}/${REPO}`,
+    );
+    const meta = attributeText(html, "data-highlights-meta") ?? "";
+    expect(meta).toContain("the owner, in the view");
+  });
+
+  it("marks the panel stale past 24 hours", async () => {
+    const { html } = await get(
+      appOver(repoWith(stateWithHighlights("2026-10-29T06:00:00Z"))), // 30h before NOW
+      `/view/${OWNER}/${REPO}`,
+    );
+    expect(attributeText(html, "data-highlights")).not.toBeNull();
+    expect(html.slice(html.indexOf("<body>"))).toContain("data-stale");
+    expect(attributeText(html, "data-highlights-meta")).toContain("stale");
+  });
+
+  it("shows the figures the service computes itself: done against total, recently finished, open tasks and decisions, and nodes waiting on the owner", async () => {
+    const { html } = await get(
+      appOver(repoWith(stateWithHighlights("2026-10-30T10:00:00Z"))),
+      `/view/${OWNER}/${REPO}`,
+    );
+    const figures = attributeText(html, "data-highlights-figures") ?? "";
+    expect(figures).toContain("1 of 2 work nodes done");
+    expect(figures).toContain("1 finished in the last 24 hours");
+    expect(figures).toContain("1 finished in the last 7 days");
+    expect(figures).toContain("1 task open");
+    expect(figures).toContain("1 decision open");
+    expect(figures).toContain("1 node waiting on the owner");
+  });
+
+  it("shows nothing before the first highlights_set", async () => {
+    const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
+    expect(html).not.toContain("data-highlights");
+  });
+});
+
 describe("the node page", () => {
   it("shows the node in its tree: crumbs, class, stage, outcome, position, dependencies, decisions and tasks", async () => {
     const { res, html } = await get(

@@ -35,7 +35,13 @@ import {
   originsOfDecisions,
   type DecisionOrigin,
 } from "../model/decisionOrigins.js";
-import type { Decision, Node, State, Task } from "../model/schema.js";
+import type {
+  Decision,
+  Node,
+  ShowcaseEntry,
+  State,
+  Task,
+} from "../model/schema.js";
 import {
   decisionDiscussForm,
   decisionForm,
@@ -71,6 +77,50 @@ function dependencyList(
   return `<ul class="plain">${nodes.map((n) => nodeSelectLink(n, classes.get(n.id)!)).join("")}</ul>`;
 }
 
+/** One task's showcase, each entry a link that opens in the browser
+ * (P5-N056, criteria 2 and 5): `target="_blank"` with no `opener`, so
+ * the entry navigates in its own tab rather than replacing the panel. */
+function showcaseList(
+  taskId: string,
+  entries: readonly ShowcaseEntry[],
+  showcaseLink: (taskId: string, path: string) => string,
+): string {
+  const rows = entries.map((e) => {
+    const href = showcaseLink(taskId, e.path);
+    const label = e.report ? `${e.title} (report)` : e.title;
+    return `<li data-showcase-entry="${escapeHtml(e.path)}"><a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a></li>`;
+  });
+  return `<ul class="plain" data-showcase-list>${rows.join("")}</ul>`;
+}
+
+/** The exact sentence `task_close` gives a decision it opens from an
+ * ask (src/model/loop.ts's `openAsks`): read here, never written, to
+ * find the task a decision's context names (criterion 5 of P5-N056). */
+const ASKED_BY_AT_CLOSE = /^Asked by (T\d+) at close\.$/;
+
+/** The task that asked `d`, when its own rationale names one exactly
+ * as `task_close` writes it; undefined for a decision opened any
+ * other way (`node_add`'s or `decision_open`'s own, or an imported
+ * one). */
+function askingTaskOf(d: Decision, state: State): Task | undefined {
+  const m = d.rationale ? ASKED_BY_AT_CLOSE.exec(d.rationale) : null;
+  return m ? state.tasks.find((t) => t.id === m[1]) : undefined;
+}
+
+/** A decision's context lists the showcase of the task that asked it
+ * (P5-N056, criterion 5): nothing when that task carries none, or
+ * `showcaseLink` is unavailable (the panel still renders without it). */
+function decisionShowcase(
+  d: Decision,
+  state: State,
+  showcaseLink: ((taskId: string, path: string) => string) | undefined,
+): string {
+  const task = askingTaskOf(d, state);
+  const entries = task?.showcase ?? [];
+  if (!task || entries.length === 0 || !showcaseLink) return "";
+  return `<p class="note">Showcase, from ${escapeHtml(task.id)}:</p>${showcaseList(task.id, entries, showcaseLink)}`;
+}
+
 /** A link to the task that asked a decision, with its close summary
  * (item 2's "the task that asked, with its close summary"); absent
  * when the journal carries no origin for it (a decision predating the
@@ -93,9 +143,9 @@ function decisionTaskLine(
 
 /** The decision's full context (item 2): its own question, every
  * option, the default, the rationale, the task that asked it with its
- * close summary, and the node's own pull requests with their check
- * state — shown only once "View context" is opened, and never beside
- * the summary alone. */
+ * close summary, the node's own pull requests with their check state,
+ * and the asking task's showcase (P5-N056) — shown only once "View
+ * context" is opened, and never beside the summary alone. */
 function decisionContextBody(
   d: Decision,
   state: State,
@@ -103,6 +153,7 @@ function decisionContextBody(
   owner: string,
   repo: string,
   pullRequests: PullRequestPanelInfo[] | undefined,
+  showcaseLink: ((taskId: string, path: string) => string) | undefined,
 ): string {
   const options =
     d.options.length > 0
@@ -122,6 +173,7 @@ function decisionContextBody(
     rationale,
     decisionTaskLine(state, origin, owner, repo),
     pullRequestsBlock(pullRequests),
+    decisionShowcase(d, state, showcaseLink),
     "</div>",
   ].join("\n");
 }
@@ -143,6 +195,7 @@ function openDecisionRow(
   owner: string,
   repo: string,
   pullRequests: PullRequestPanelInfo[] | undefined,
+  showcaseLink: ((taskId: string, path: string) => string) | undefined,
 ): string {
   const summary = decisionSummaryText(d);
   return [
@@ -151,7 +204,15 @@ function openDecisionRow(
     decisionDiscussForm(d, owner, repo),
     `<details data-decision-context>`,
     "<summary>View context</summary>",
-    decisionContextBody(d, state, origin, owner, repo, pullRequests),
+    decisionContextBody(
+      d,
+      state,
+      origin,
+      owner,
+      repo,
+      pullRequests,
+      showcaseLink,
+    ),
     decisionForm(d, owner, repo),
     "</details>",
     "</li>",
@@ -166,6 +227,7 @@ function needsSection(
   owner: string,
   repo: string,
   origins: Map<string, DecisionOrigin>,
+  showcaseLink: ((taskId: string, path: string) => string) | undefined,
 ): string {
   const hold = node.hold
     ? `<p class="hold pre" data-hold>${richText(node.hold.reason)}</p>`
@@ -178,7 +240,7 @@ function needsSection(
   );
   const decisionsHtml =
     open.length > 0
-      ? `<p class="note">Open decisions:</p><ul class="plain" data-panel-decisions>${open.map((d) => openDecisionRow(d, state, origins.get(d.id), owner, repo, pullRequests)).join("")}</ul>`
+      ? `<p class="note">Open decisions:</p><ul class="plain" data-panel-decisions>${open.map((d) => openDecisionRow(d, state, origins.get(d.id), owner, repo, pullRequests, showcaseLink)).join("")}</ul>`
       : "";
   const nothing = hold === "" && actions === "" && decisionsHtml === "";
   return [
@@ -354,6 +416,30 @@ function tasksSection(
   ].join("\n");
 }
 
+/** Section between tasks and dependencies: the latest task's showcase
+ * (P5-N056, criterion 2) — nothing when it carries none, or
+ * `showcaseLink` is unavailable. */
+function showcaseSection(
+  node: Node,
+  state: State,
+  showcaseLink: ((taskId: string, path: string) => string) | undefined,
+): string {
+  if (!showcaseLink) return "";
+  const own = state.tasks
+    .filter((t) => t.node === node.id)
+    .sort((a, b) => a.id.localeCompare(b.id));
+  const latest = own[own.length - 1];
+  const entries = latest?.showcase ?? [];
+  if (!latest || entries.length === 0) return "";
+  return [
+    "<section data-panel-showcase>",
+    "<h2>Showcase</h2>",
+    `<p class="note">From ${escapeHtml(latest.id)}:</p>`,
+    showcaseList(latest.id, entries, showcaseLink),
+    "</section>",
+  ].join("\n");
+}
+
 function dependenciesSection(
   node: Node,
   state: State,
@@ -410,6 +496,7 @@ export function renderNodePanel(
   commit: PageCommit,
   pullRequests?: PullRequestPanelInfo[],
   journalText?: string | null,
+  showcaseLink?: (taskId: string, path: string) => string,
 ): string {
   const byId = nodesById(state);
   const classes = classifyAll(state);
@@ -430,9 +517,11 @@ export function renderNodePanel(
       commit.owner,
       commit.repo,
       origins,
+      showcaseLink,
     ),
     criteriaSection(node, state, children, commit),
     tasksSection(node, state, pullRequests, commit.owner, commit.repo),
+    showcaseSection(node, state, showcaseLink),
     dependenciesSection(node, state, byId, classes),
     noteSection(node),
     "</div>",

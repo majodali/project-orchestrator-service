@@ -682,6 +682,22 @@ Resources:
       RouteKey: "POST /view/{owner}/{repo}/decision/{id}/discuss"
       Target: !Sub "integrations/${McpIntegration}"
 
+  # node P5-N056 — a showcase entry's own bytes, authenticated by its
+  # own signed `{token}` segment rather than the view cookie
+  # (src/view/viewAuth.ts's `signShowcaseToken` doc comment, criterion
+  # 3). `{path+}` is greedy: a showcase path can itself carry slashes
+  # (criterion 4's folder siblings), matching the application's own
+  # `:path{.+}` regex parameter — a different shape this repository's
+  # routeGatewayCoverage.test.ts already has a precedent for exempting
+  # (`ViewCatchAllRoute`'s `*`/`{proxy+}` pair, above), named there
+  # again for this route.
+  ViewShowcaseFileRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "GET /view/{owner}/{repo}/showcase/{taskId}/{token}/{path+}"
+      Target: !Sub "integrations/${McpIntegration}"
+
   # node P2-N069, criterion 1 — routing this one is the implementer's
   # choice: src/view/routes.ts's own `app.get("/view/*", ...)` already
   # answers "No page here yet" for any other GET under /view, so this
