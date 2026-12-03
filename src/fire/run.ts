@@ -64,6 +64,9 @@ import {
   type WatchReadResult,
 } from "./mergeWatch.js";
 import { parseFireSettings } from "./settings.js";
+import { parseWatchSettings } from "../watch/settings.js";
+import type { MailboxComments } from "../wake/mailboxComment.js";
+import { ensureRunStarted, runBudgetFireCheck } from "./budgetRun.js";
 
 const SETTINGS_PATH = "orchestration/orchestrator.json";
 
@@ -79,16 +82,23 @@ export interface FireRuntime {
    * so a test can inject either without touching the other. */
   readonly getCommitChecks?: (owner: string, repo: string) => CheckRunsReader;
   readonly getCommitReader?: (owner: string, repo: string) => CommitReader;
+  /** The run's own wake (P6-N010, criterion 9): the same mailbox
+   * comment client `src/watch/run.ts` posts a watch's wake with. */
+  readonly getMailboxComments?: (owner: string, repo: string) => MailboxComments;
 }
 
-async function readSettingsAt(reader: CommitReader, sha: string) {
+/** `orchestration/orchestrator.json`'s raw text, or null when it does
+ * not exist yet: read once and parsed for both the `fire` and the
+ * `watch` sections (P6-N010's run shares the watch tier's mailbox and
+ * cap), rather than reading the same file twice. */
+async function readSettingsText(
+  reader: CommitReader,
+  sha: string,
+): Promise<string | null> {
   try {
-    const text = await reader.readFileAtSha(sha, SETTINGS_PATH);
-    return parseFireSettings(text);
+    return await reader.readFileAtSha(sha, SETTINGS_PATH);
   } catch (err) {
-    if (err instanceof GithubFetchError && err.status === 404) {
-      return parseFireSettings(null);
-    }
+    if (err instanceof GithubFetchError && err.status === 404) return null;
     throw err;
   }
 }
@@ -279,7 +289,8 @@ export async function runFireCheck(
   if (read.state === null) return;
   const state = read.state;
 
-  const settings = await readSettingsAt(runtime.settingsReader, read.sha);
+  const settingsText = await readSettingsText(runtime.settingsReader, read.sha);
+  const settings = parseFireSettings(settingsText);
   if (!settings.enabled) return;
 
   const journalText = await store.readJournalAt(read.sha);
@@ -289,6 +300,23 @@ export async function runFireCheck(
   const lastDecisionClose = lastLineDecisionClose(journalText);
   const taskOpens = parseTaskOpens(journalText);
   const now = runtime.now();
+
+  // The run and its budget (P6-N010): stops firing under a reached
+  // budget's own node and descendants, before deciding what to fire —
+  // never anywhere else (criterion 7).
+  const watchSettings = parseWatchSettings(settingsText);
+  const { stoppedUnder, runStarted, runEnded } = await runBudgetFireCheck(
+    store,
+    state,
+    read.sha,
+    {
+      watchSettings,
+      getMailboxComments: runtime.getMailboxComments,
+      now,
+      session: trigger.session,
+    },
+  );
+
   const plan = decideFires(
     state,
     settings,
@@ -300,6 +328,7 @@ export async function runFireCheck(
     firedSession,
     taskOpens,
     fireNoSession,
+    stoppedUnder,
   );
 
   for (const report of plan.reports) {
@@ -316,6 +345,17 @@ export async function runFireCheck(
   }
 
   for (const attempt of plan.attempts) {
+    // The run starts lazily, at the first fire under its budgeted
+    // node (P6-N010, criterion 8): a no-op under no budget, or once
+    // one is already active.
+    await ensureRunStarted(
+      store,
+      state,
+      attempt.node.id,
+      runStarted,
+      runEnded,
+      now,
+    );
     // Written before the HTTP call (criterion 2): a crash between the
     // two loses a fire rather than risking a second one for the same
     // attempt.
