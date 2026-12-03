@@ -180,6 +180,10 @@ export const PAGE_CSS = [
   ".checks-failing{color:var(--err);font-weight:600}.checks-passing{color:var(--done)}",
   ".kind{display:inline-block;font-size:11px;line-height:1.4;padding:0 6px;border-radius:4px;background:var(--soft);color:var(--muted);text-transform:uppercase;letter-spacing:.04em;vertical-align:middle}",
   ".committed{margin:0 0 10px;padding:6px 12px;border-left:3px solid var(--done);background:var(--card);font-size:14px}",
+  "section.highlights{border-left:3px solid var(--link)}",
+  "section.highlights[data-stale]{border-left-color:var(--owner)}",
+  "section.highlights p{margin:0 0 6px}",
+  "section.highlights p:last-child{margin-bottom:0}",
   "input,select,button{font:inherit;font-size:16px;max-width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg)}",
   // The project select (node P5-N048, criteria 1-2): the same place on
   // every project-scoped page, whether the deployment serves one

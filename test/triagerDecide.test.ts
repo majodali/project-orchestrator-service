@@ -167,6 +167,97 @@ describe("detectTriagerEvents", () => {
     const narrowed = { ...ENABLED, events: ["stalled" as const] };
     expect(detectTriagerEvents(state, narrowed)).toEqual([]);
   });
+
+  describe("highlights-stale (P5-N052, criterion 4)", () => {
+    function withHighlights(at: string): State {
+      return baseState({
+        highlights: {
+          text: "An account of progress.",
+          at,
+          session: "session_x",
+          sha: "a".repeat(40),
+        },
+      });
+    }
+
+    it("is absent with no context, even past 24 hours", () => {
+      const state = withHighlights("2026-12-01T00:00:00Z"); // well over 24h before NOW
+      expect(detectTriagerEvents(state, ENABLED)).not.toContain(
+        "highlights-stale",
+      );
+    });
+
+    it("is absent under 24 hours old, even with the plan changed", () => {
+      const state = withHighlights("2026-12-02T00:00:00Z"); // 12h before NOW
+      expect(
+        detectTriagerEvents(state, ENABLED, {
+          now: NOW,
+          fired: [],
+          planChangedSinceHighlights: true,
+        }),
+      ).not.toContain("highlights-stale");
+    });
+
+    it("is absent past 24 hours when the plan has not changed since", () => {
+      const state = withHighlights("2026-12-01T00:00:00Z"); // 36h before NOW
+      expect(
+        detectTriagerEvents(state, ENABLED, {
+          now: NOW,
+          fired: [],
+          planChangedSinceHighlights: false,
+        }),
+      ).not.toContain("highlights-stale");
+    });
+
+    it("names it past 24 hours once the plan has changed since", () => {
+      const state = withHighlights("2026-12-01T00:00:00Z"); // 36h before NOW
+      expect(
+        detectTriagerEvents(state, ENABLED, {
+          now: NOW,
+          fired: [],
+          planChangedSinceHighlights: true,
+        }),
+      ).toContain("highlights-stale");
+    });
+
+    it("is capped at once a day, independent of the batch's own suppression", () => {
+      const state = withHighlights("2026-12-01T00:00:00Z"); // 36h before NOW
+      const firedToday: TriagerFiredLine[] = [
+        {
+          ts: "2026-12-02T01:00:00Z", // within the last 24h of NOW
+          events: ["highlights-stale"],
+          task: "trig_triager",
+          session: null,
+        },
+      ];
+      expect(
+        detectTriagerEvents(state, ENABLED, {
+          now: NOW,
+          fired: firedToday,
+          planChangedSinceHighlights: true,
+        }),
+      ).not.toContain("highlights-stale");
+    });
+
+    it("picks it back up once a day has passed since the last report of it", () => {
+      const state = withHighlights("2026-12-01T00:00:00Z");
+      const firedYesterday: TriagerFiredLine[] = [
+        {
+          ts: "2026-11-30T00:00:00Z", // more than 24h before NOW
+          events: ["highlights-stale"],
+          task: "trig_triager",
+          session: null,
+        },
+      ];
+      expect(
+        detectTriagerEvents(state, ENABLED, {
+          now: NOW,
+          fired: firedYesterday,
+          planChangedSinceHighlights: true,
+        }),
+      ).toContain("highlights-stale");
+    });
+  });
 });
 
 describe("decideTriagerFire", () => {
@@ -261,6 +352,19 @@ describe("decideTriagerFire", () => {
       NOW,
     );
     expect(plan).toEqual({ fire: false, reason: "retry-after" });
+  });
+
+  it("fires on highlights-stale when passed planChangedSinceHighlights, batched with any other event true", () => {
+    const state = baseState({
+      highlights: {
+        text: "An account of progress.",
+        at: "2026-12-01T00:00:00Z", // 36h before NOW
+        session: "session_x",
+        sha: "a".repeat(40),
+      },
+    });
+    const plan = decideTriagerFire(state, ENABLED, [], [], NOW, true);
+    expect(plan).toEqual({ fire: true, events: ["highlights-stale"] });
   });
 
   it("does not fire past the daily cap", () => {

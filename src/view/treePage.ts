@@ -13,9 +13,11 @@
  *   behind a `<details>` (`data-provenance`) — the repository, the
  *   full commit, the requested ref, the fetch time and the source
  *   line's authority sentence appear only once it is opened;
- * - band 2 (`data-band="progress"`): empty until P5-N064 (C4, the
- *   progress strip) gives it content — this child leaves its place
- *   empty rather than build it (D439);
+ * - band 2 (`data-band="progress"`): the highlights panel (P5-N052),
+ *   which merged ahead of this child onto the place the specification
+ *   names for it; its own per-line progress, velocity figures and
+ *   14-day chart wait for a later child (P5-N064, C4) — this child
+ *   leaves that part empty rather than build it (D439);
  * - band 3 (`data-band="work"`): the tree left, the panel right, each
  *   its own scroll container, filling what bands 1 and 2 leave.
  *
@@ -76,6 +78,7 @@ import {
 import type { Decision, Node, State } from "../model/schema.js";
 import type { Project } from "../projects.js";
 import { committedLine, decisionForm } from "./actions.js";
+import { renderHighlightsPanel } from "./highlightsPanel.js";
 import type { PageCommit } from "./html.js";
 import {
   escapeHtml,
@@ -402,11 +405,24 @@ function bandOne(
   ].join("\n");
 }
 
-/** Band 2, empty until a later child (P5-N064, C4, the progress
- * strip) gives it content (D439: this child leaves the other's place
- * empty rather than build it). */
-function bandTwo(): string {
-  return '<div class="band2" data-band="progress"></div>';
+/** Band 2: the progress strip's own figures (per-line done/total, the
+ * velocity figures, the 14-day chart) wait for a later child
+ * (P5-N064, C4; D439: this child leaves that part empty rather than
+ * build it). The highlights panel (P5-N052) merged ahead of this
+ * child, onto the band 2 the specification names for it ("Right: the
+ * highlights panel, its latest account in two lines"): it takes that
+ * place now rather than being dropped, nothing shown before the
+ * first `highlights_set` (`renderHighlightsPanel`'s own rule). */
+function bandTwo(
+  state: State,
+  classes: Map<string, NodeClass>,
+  nowMs: number,
+): string {
+  return [
+    '<div class="band2" data-band="progress">',
+    renderHighlightsPanel(state, classes, nowMs),
+    "</div>",
+  ].join("");
 }
 
 /** The project decisions, on no node: the one place an open decision
@@ -494,7 +510,7 @@ export function renderTreePage(
   ).length;
   const body: string[] = [
     bandOne(state, classes, commit, projects, selfPath),
-    bandTwo(),
+    bandTwo(state, classes, nowMs),
     failedWatchesSection(failedWatches, commit),
     '<main class="band3" data-band="work">',
     `<h1 class="visually-hidden">${escapeHtml(title)}</h1>`,

@@ -138,6 +138,20 @@ export function triagerFiresInLastDay(
   return fired.filter((f) => f.ts > dayAgo).length;
 }
 
+/** Whether `event` named any `triager-fired` line within the 24 hours
+ * before `now` (P5-N052, criterion 4's own cap, separate from and
+ * narrower than the batch's shared daily cap: a general event this
+ * narrow may fire at most once a day, whatever the rest of the batch
+ * does). */
+export function eventFiredInLastDay(
+  fired: readonly TriagerFiredLine[],
+  now: Date,
+  event: TriagerEvent,
+): boolean {
+  const dayAgo = new Date(now.getTime() - 24 * 3600_000).toISOString();
+  return fired.some((f) => f.ts > dayAgo && f.events.includes(event));
+}
+
 /** The latest `Retry-After` deadline recorded for the triager's task,
  * across every `triager-429` line, or undefined when none stands. */
 export function triagerRetryAfter(
