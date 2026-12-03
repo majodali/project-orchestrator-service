@@ -6,12 +6,14 @@
 
 import { nodesById } from "../model/check.js";
 import type { State, Task } from "../model/schema.js";
+import type { Project } from "../projects.js";
 import type { PageCommit } from "./html.js";
 import {
   commitUrl,
   escapeHtml,
   pageHeader,
   pageShell,
+  projectSelect,
   richText,
   sourceLine,
   viewLink,
@@ -38,6 +40,7 @@ export function renderTaskPage(
   state: State,
   task: Task,
   commit: PageCommit,
+  projects: readonly Project[],
 ): string {
   const node = nodesById(state).get(task.node);
   const nodeLink = node
@@ -61,6 +64,7 @@ export function renderTaskPage(
       : `${text(task.tokens.in)} in, ${text(task.tokens.out)} out${task.tokens.cacheRead === undefined ? "" : `, ${task.tokens.cacheRead} cache read`}${task.tokens.cacheWrite === undefined ? "" : `, ${task.tokens.cacheWrite} cache write`}${task.costSource ? ` (${task.costSource})` : ""}`;
   const body = [
     pageHeader(commit, taskPagePath(commit.owner, commit.repo, task.id)),
+    projectSelect(projects, commit),
     sourceLine(commit, commit.sha),
     "<main>",
     `<p class="crumbs"><a href="${escapeHtml(viewLink(projectPath(commit.owner, commit.repo), commit.requestedRef))}">Plan</a> › ${nodeLink}</p>`,

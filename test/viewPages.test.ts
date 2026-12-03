@@ -998,6 +998,35 @@ describe("the task page", () => {
   });
 });
 
+describe("the project select, with one project (node P5-N048, criteria 1-2)", () => {
+  it("shows the select on the tree, node and task pages, the one project selected", async () => {
+    const repo = sampleRepo();
+    const app = appOver(repo);
+    const tree = await get(app, `/view/${OWNER}/${REPO}`);
+    const node = await get(app, `/view/${OWNER}/${REPO}/node/P1-N001`);
+    const task = await get(app, `/view/${OWNER}/${REPO}/task/T001`);
+    for (const { html } of [tree, node, task]) {
+      expect(html).toContain('<form method="get" action="/view/go"');
+      expect(html).toContain(
+        `<option value="${OWNER}/${REPO}" selected>${OWNER}/${REPO}</option>`,
+      );
+      expect(html).toContain('<button type="submit">Go</button>');
+    }
+  });
+
+  it("is a plain form with no script needed: a select and a submit button, nothing else required to use it", async () => {
+    const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
+    const form = html.slice(
+      html.indexOf('<form method="get" action="/view/go"'),
+      html.indexOf("</form>", html.indexOf('action="/view/go"')) +
+        "</form>".length,
+    );
+    expect(form).toContain("<select");
+    expect(form).toContain('<button type="submit">');
+    expect(form).not.toContain("onchange");
+  });
+});
+
 describe("over the coordinating repository's state file at d4cbb7e", () => {
   it("renders the tree with 57 nodes, one gated node, no open decision, and no problem", async () => {
     const { res, html } = await get(
