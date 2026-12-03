@@ -11,7 +11,9 @@
  * It starts `createApp()` on a free port over an in-memory repository
  * and checks, in one browser session:
  *
- *   1. the panel sits at the top of the tree, above the counts summary;
+ *   1. the panel sits in band 2, above band 3's tree (node P5-N063,
+ *      C1, moved it there; the specification's "Right: the
+ *      highlights panel");
  *   2. its text renders literally — a `<b>`/backtick-laced string
  *      creates no `<b>` or `<code>` element, and the DOM's own text
  *      content is exactly what was stored;
@@ -220,13 +222,17 @@ async function main(): Promise<void> {
 
       const order = await page.evaluate(() => {
         const highlights = document.querySelector("[data-highlights]");
-        const summary = document.querySelector("[data-summary]");
-        if (!highlights || !summary) return null;
-        // Node.DOCUMENT_POSITION_FOLLOWING = 4: summary comes after.
-        return Boolean(highlights.compareDocumentPosition(summary) & 4);
+        // Node P5-N063 (C1) moved the highlights panel into band 2,
+        // ahead of the tree (band 3, `data-band="work"`); the old
+        // counts summary (`[data-summary]`) is conditional now (only
+        // project decisions), absent on this fixture.
+        const work = document.querySelector('[data-band="work"]');
+        if (!highlights || !work) return null;
+        // Node.DOCUMENT_POSITION_FOLLOWING = 4: work comes after.
+        return Boolean(highlights.compareDocumentPosition(work) & 4);
       });
       check(
-        "the panel sits above the counts summary",
+        "the panel sits above band 3, the tree",
         order === true,
         `order=${order}`,
       );
