@@ -421,10 +421,7 @@ async function main(): Promise<void> {
     // the same as a tree row's title.
     await page.click('[data-queue-list="approval"] [data-select="P9-N004"]');
     await page.waitForFunction(
-      () =>
-        document
-          .querySelector("[data-node-panel]")
-          ?.getAttribute("data-selected") === "P9-N004",
+      () => !!document.querySelector('[data-node-panel-for="P9-N004"]'),
       undefined,
       { timeout: 5_000 },
     );
