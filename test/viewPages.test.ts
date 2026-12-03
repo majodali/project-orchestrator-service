@@ -128,6 +128,46 @@ function fieldText(html: string, name: string): string {
   return textOf(html.slice(start, html.indexOf("</dd>", start)));
 }
 
+/** A node row's own `data-mark` value (node P5-N064, C2), or null when
+ * the row carries none (`in-progress`, `parked`): the row's own
+ * content sits between its `data-node="<id>"` opening tag and the
+ * next row's, nested children included. */
+function markOf(html: string, nodeId: string): string | null {
+  const at = html.indexOf(`data-node="${nodeId}"`);
+  if (at < 0) return null;
+  const nextLi = html.indexOf("<li data-node=", at + 1);
+  const window = nextLi >= 0 ? html.slice(at, nextLi) : html.slice(at);
+  const m = /data-mark="([^"]+)"/.exec(window);
+  return m ? m[1]! : null;
+}
+
+/** A node row's own children's bar (node P5-N065, C3): its accessible
+ * name and each segment's width, as a percentage of the bar's own
+ * `viewBox` (an SVG, not a `<div>` sized by inline style — the
+ * policy blocks that; ./src/view/parts.ts's `childrenBar`), in the
+ * row's markup order (`GUTTER_MARK_ORDER`'s fixed order); null when
+ * the row carries no bar at all — "No descendants, no bar." Reuses
+ * `markOf`'s windowing: the row's own content, nested children
+ * included, sits before the next row's `<li data-node=`. */
+function barOf(
+  html: string,
+  nodeId: string,
+): { label: string; widths: number[] } | null {
+  const at = html.indexOf(`data-node="${nodeId}"`);
+  if (at < 0) return null;
+  const nextLi = html.indexOf("<li data-node=", at + 1);
+  const window = nextLi >= 0 ? html.slice(at, nextLi) : html.slice(at);
+  const barAt = window.indexOf("data-bar");
+  if (barAt < 0) return null;
+  const label = /aria-label="([^"]*)"/.exec(window.slice(barAt))?.[1] ?? "";
+  const viewBox = /viewBox="0 0 (\d+) /.exec(window.slice(barAt))?.[1];
+  const units = viewBox ? Number(viewBox) : 1000;
+  const widths = [...window.matchAll(/<rect[^>]*\bwidth="([\d.]+)"/g)].map(
+    (m) => (Number(m[1]) / units) * 100,
+  );
+  return { label, widths };
+}
+
 /** Every `data-<name>` element's text, in page order. */
 function all(html: string, attribute: string): string[] {
   const out: string[] = [];
@@ -233,10 +273,10 @@ describe("the tree page", () => {
     );
   });
 
-  it("shows every node in its tree with its class and identifier, one line each (node P5-N063, C1, criterion 4)", async () => {
+  it("shows every node in its tree with its mark and identifier, one line each (node P5-N063, C1, criterion 4; node P5-N064, C2, criterion 3)", async () => {
     const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
     const tree = html.slice(html.indexOf("data-tree"));
-    expect(all(tree, "data-node-id")).toEqual([
+    const ids = [
       "P1-N001",
       "P1-N002",
       "P1-N003",
@@ -246,20 +286,24 @@ describe("the tree page", () => {
       "P1-N007",
       "P1-N008",
       "P2-N001",
-    ]);
-    const classes = [...tree.matchAll(/data-class="([a-z-]+)"/g)].map(
-      (m) => m[1],
-    );
-    expect(classes).toEqual([
-      "in-progress",
+    ];
+    expect(all(tree, "data-node-id")).toEqual(ids);
+    // D438's "Nine classes six marks" (node P5-N064, C2): the nine
+    // NodeClass values map to the gutter's six marks, `in-progress`
+    // and `parked` carrying none — this change replaces the assertion
+    // the old nine-class badge carried here (D451, RU-014 by analogy);
+    // the same mapping, over a fixture built to carry all nine, is
+    // src/view/preview/gutterMarkCheck.ts's own criterion 3.
+    expect(ids.map((id) => markOf(tree, id))).toEqual([
+      null, // in-progress
       "done",
-      "gated",
-      "in-flight",
+      "needs you", // gated
+      "running", // in-flight
       "waiting",
-      "actionable",
+      "ready", // actionable
       "blocked",
-      "gated",
-      "parked",
+      "needs you", // gated, start: approve
+      null, // parked
     ]);
     // The outcome sentence, the hold's reason, the stage word and the
     // "N … below" flags are gone from the row (the specification's
@@ -270,6 +314,87 @@ describe("the tree page", () => {
     expect(tree).not.toContain('class="stage"');
     expect(tree).not.toContain('class="flag');
     expect(expectLinksPinned(html, undefined).pageLinks).toBeGreaterThan(5);
+  });
+
+  it("carries a children's bar on a parent row, counting its descendants by status, in the six statuses' fixed order (node P5-N065, C3, criteria 1 and 3)", async () => {
+    const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
+    const tree = html.slice(html.indexOf("data-tree"));
+    // P1-N001's seven children cover the six marks (needs you twice:
+    // P1-N003 is gated, P1-N008 needs a go-ahead): the bar's segments
+    // sit in GUTTER_MARK_ORDER regardless, each width proportional to
+    // its count over the seven.
+    const bar = barOf(tree, "P1-N001");
+    expect(bar).not.toBeNull();
+    expect(bar!.label).toBe(
+      "2 needs you, 1 blocked, 1 running, 1 ready, 1 waiting, 1 done",
+    );
+    expect(bar!.widths).toHaveLength(6);
+    expect(bar!.widths[0]).toBeCloseTo((2 / 7) * 100, 5);
+    for (const w of bar!.widths.slice(1))
+      expect(w).toBeCloseTo((1 / 7) * 100, 5);
+  });
+
+  it("carries no bar on a leaf row — no descendants, no bar (node P5-N065, C3)", async () => {
+    const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
+    const tree = html.slice(html.indexOf("data-tree"));
+    expect(barOf(tree, "P1-N006")).toBeNull();
+    expect(barOf(tree, "P2-N001")).toBeNull();
+  });
+
+  it("counts a bar over the whole subtree below a node, not just its immediate children (node P5-N065, C3, the specification's 'The children's bar')", async () => {
+    // A deep, lopsided shape: a parent whose one child is itself the
+    // parent of three, the case the specification names by name — a
+    // bar counting children, not descendants, would show the
+    // in-progress child alone and say nothing.
+    const state: State = {
+      schema: 0,
+      project: "majodali/project-orchestrator",
+      nodes: [
+        node({ id: "P1-N001", title: "A deep parent", stage: "broken-down" }),
+        node({
+          id: "P1-N002",
+          title: "A broken-down middle child",
+          stage: "broken-down",
+          parent: "P1-N001",
+        }),
+        node({
+          id: "P1-N003",
+          title: "A finished grandchild",
+          stage: "done",
+          parent: "P1-N002",
+          done: "2026-10-01",
+        }),
+        node({
+          id: "P1-N004",
+          title: "Another finished grandchild",
+          stage: "done",
+          parent: "P1-N002",
+          done: "2026-10-01",
+        }),
+        node({
+          id: "P1-N005",
+          title: "A third finished grandchild",
+          stage: "done",
+          parent: "P1-N002",
+          done: "2026-10-01",
+        }),
+      ],
+      tasks: [],
+      decisions: [],
+    };
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(
+      appOver(repo),
+      `/view/${OWNER}/${REPO}?open=all`,
+    );
+    const tree = html.slice(html.indexOf("data-tree"));
+    const bar = barOf(tree, "P1-N001");
+    expect(bar!.label).toBe(
+      "0 needs you, 0 blocked, 0 running, 0 ready, 0 waiting, 3 done",
+    );
+    expect(bar!.widths).toEqual([0, 0, 0, 0, 0, 100]);
   });
 
   it("marks what waits on the owner in context: the row, and a decision count under its node (node P5-N063, C1, criteria 4 and 6)", async () => {
@@ -674,6 +799,117 @@ describe("the highlights panel (P5-N052)", () => {
   it("shows nothing before the first highlights_set", async () => {
     const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
     expect(html).not.toContain("data-highlights");
+  });
+});
+
+describe("the progress and velocity strip (P5-N066)", () => {
+  // Relative to NOW (2026-10-30T12:00:00Z, test/support/view.ts): a
+  // node done today, one 5 days ago, one 13 days ago (the oldest day
+  // the 14-day chart carries), one done with no recorded `done` date
+  // at all, and one on the second plan line done 19 days ago (older
+  // than the chart's window) — so the done-against-total count (5)
+  // differs from what the 14-day chart sums (3).
+  function stripState(): State {
+    return {
+      schema: 0,
+      project: "majodali/example",
+      nodes: [
+        node({
+          id: "P1-N001",
+          title: "Done today",
+          stage: "done",
+          done: "2026-10-30",
+        }),
+        node({
+          id: "P1-N002",
+          title: "Done 5 days ago",
+          stage: "done",
+          done: "2026-10-25",
+        }),
+        node({
+          id: "P1-N003",
+          title: "Done 13 days ago",
+          stage: "done",
+          done: "2026-10-17",
+        }),
+        node({
+          id: "P1-N004",
+          title: "Done before dates were recorded",
+          stage: "done",
+        }),
+        node({ id: "P1-N005", title: "Not done", stage: "specified" }),
+        node({
+          id: "P2-N001",
+          title: "Done 19 days ago, on P2",
+          stage: "done",
+          done: "2026-10-11",
+        }),
+        node({ id: "P2-N002", title: "Not done, on P2", stage: "specified" }),
+      ],
+      tasks: [
+        task({
+          id: "T001",
+          node: "P1-N001",
+          closed: "2026-10-30T10:00:00Z", // 2 hours before NOW
+        }),
+        task({
+          id: "T002",
+          node: "P1-N002",
+          closed: "2026-10-25T00:00:00Z", // over a day before NOW
+        }),
+      ],
+      decisions: [],
+    };
+  }
+
+  function repoWith(state: State): FakeRepository {
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    return repo;
+  }
+
+  it("shows the done-against-total count and percentage, and the same per plan line (criterion 1)", async () => {
+    const { html } = await get(
+      appOver(repoWith(stripState())),
+      `/view/${OWNER}/${REPO}`,
+    );
+    expect(attributeText(html, "data-progress-total")).toBe(
+      "5 of 7 done (71%)",
+    );
+    expect(html).toContain('<li data-line-progress="P1">P1 4/5 (80%)</li>');
+    expect(html).toContain('<li data-line-progress="P2">P2 1/2 (50%)</li>');
+  });
+
+  it("shows nodes done today and in 7 days, and tasks closed in 24 hours (criterion 2)", async () => {
+    const { html } = await get(
+      appOver(repoWith(stripState())),
+      `/view/${OWNER}/${REPO}`,
+    );
+    const velocity = attributeText(html, "data-velocity") ?? "";
+    expect(velocity).toContain("1 node done today");
+    expect(velocity).toContain("2 nodes in 7 days");
+    expect(velocity).toContain("1 task closed in 24 hours");
+  });
+
+  it("charts nodes done per day over the last 14 days, oldest first, counting only nodes with a done date (criterion 3)", async () => {
+    const { html } = await get(
+      appOver(repoWith(stripState())),
+      `/view/${OWNER}/${REPO}`,
+    );
+    expect(html).toContain("data-velocity-chart");
+    const label = attributeText(html, "data-velocity-chart") ?? "";
+    // Oldest first: index 0 is 2026-10-17 (P1-N003), index 8 is
+    // 2026-10-25 (P1-N002), index 13 is 2026-10-30, today (P1-N001).
+    // P1-N004 (no done date) and P2-N001 (19 days ago, outside the
+    // window) carry no bar.
+    expect(label).toBe("");
+    expect(html).toContain(
+      "nodes done per day, the last 14 days: 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1",
+    );
+    expect(html).toContain(
+      "A node with no recorded <code>done</code> date is not counted.",
+    );
   });
 });
 

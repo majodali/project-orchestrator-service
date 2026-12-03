@@ -13,16 +13,17 @@
  *   behind a `<details>` (`data-provenance`) — the repository, the
  *   full commit, the requested ref, the fetch time and the source
  *   line's authority sentence appear only once it is opened;
- * - band 2 (`data-band="progress"`): the highlights panel (P5-N052),
- *   which merged ahead of this child onto the place the specification
- *   names for it; its own per-line progress, velocity figures and
- *   14-day chart wait for a later child (P5-N064, C4) — this child
- *   leaves that part empty rather than build it (D439);
+ * - band 2 (`data-band="progress"`): the left and middle are the
+ *   progress and velocity strip (P5-N066, C4) — the done-against-total
+ *   count and the per-line figures, and the velocity text and 14-day
+ *   chart; the right is the highlights panel (P5-N052), which merged
+ *   ahead of both children onto the place the specification names for
+ *   it;
  * - band 3 (`data-band="work"`): the tree left, the panel right, each
  *   its own scroll container, filling what bands 1 and 2 leave.
  *
  * A tree row is one line: the status mark in the gutter
- * (./parts.ts's `classBadge`), the fold triangle (CSS, `summary::before`),
+ * (./parts.ts's `gutterMark`, node P5-N064, C2), the fold triangle (CSS, `summary::before`),
  * the title and its identifier, and, when the node has open decisions,
  * their count — nothing else. The stage word, the outcome sentence,
  * the "N … below" flags, a hold's reason, a "paused by" note and
@@ -35,14 +36,20 @@
  * `data-paused-by` is kept as an attribute with no text, for a later
  * child to read.
  *
+ * The children's bar (C3, ./parts.ts's `childrenBar`) sits on a
+ * parent row that has at least one descendant: one row of segments,
+ * the six marks' colours in `GUTTER_MARK_ORDER`, each width
+ * proportional to that status's count over the node's descendants —
+ * `descendantMarkCounts` below. No descendants, no bar.
+ *
  * What this child does NOT build, per D439 (each child is independent
- * and takes whatever has merged): the children's bar (C3), the six
- * gutter marks with their own glyphs (C2, D438 — the row still uses
- * the nine-class badge `classBadge` carries today), the search box and
- * "Collapse all" (C5), the progress strip's content (C4), the owner's
- * queue in the empty panel (C6) and the panel's reordering (C7). The
- * four fold-preset links this page used to show above the tree go with
- * no replacement yet (the specification: "replaced by search and
+ * and takes whatever has merged): the search
+ * box and "Collapse all" (C5), the progress strip's content (C4), the
+ * owner's queue in the empty panel (C6) and the panel's reordering
+ * (C7). C2 (the six gutter marks with their own glyphs, D438) is
+ * built below, in `gutterMark`. The four fold-preset links this page
+ * used to show above the tree go with no replacement yet (the
+ * specification: "replaced by search and
  * Collapse all"); the "Next needing you" control stays, since the
  * specification's own proposed layout keeps it and no child retires
  * it. The per-node fold state still survives a reload (D224): without
@@ -61,7 +68,7 @@
  * analogy). The other three the old line carried — open decisions,
  * waiting on a dependency, done of total — have no home on this page
  * until a later child gives them one (band 2's "done against total",
- * C4): dropped for now, not carried over, per D439.
+ * C4, built by P5-N066): dropped for now, not carried over, per D439.
  */
 
 import {
@@ -80,6 +87,7 @@ import type { Project } from "../projects.js";
 import { committedLine, decisionForm } from "./actions.js";
 import { renderHighlightsPanel } from "./highlightsPanel.js";
 import type { PageCommit } from "./html.js";
+import { renderProgressStrip } from "./progressStrip.js";
 import {
   escapeHtml,
   pageHeader,
@@ -90,12 +98,16 @@ import {
 } from "./html.js";
 import {
   changedSinceBasePath,
-  classBadge,
+  childrenBar,
   failedWatchesSection,
+  GUTTER_MARK_ORDER,
+  gutterMark,
+  markForClass,
   nodeHref,
   nodePanelBasePath,
   projectPath,
   treeSkeletonPath,
+  type GutterMark,
 } from "./parts.js";
 import type { FailedWatch } from "./mergeWatchFailures.js";
 import type { StateAtPage } from "./stateRead.js";
@@ -216,6 +228,40 @@ export function needsAttention(b: Below): boolean {
   return b.owner > 0 || b.decisions > 0;
 }
 
+function emptyMarkCounts(): Record<GutterMark, number> {
+  const out = {} as Record<GutterMark, number>;
+  for (const mark of GUTTER_MARK_ORDER) out[mark] = 0;
+  return out;
+}
+
+/** A node's descendants, counted into the six marks (node P5-N065,
+ * C3): the bar counts the whole subtree below a node, not its
+ * immediate children — "a parent whose one child is itself the parent
+ * of thirty says nothing" — so an in-progress (or parked) descendant
+ * contributes nothing of its own and recursion carries on into its
+ * children instead. The node itself is never counted into its own
+ * bar. */
+export function descendantMarkCounts(
+  state: State,
+  classes: Map<string, NodeClass>,
+): Map<string, Readonly<Record<GutterMark, number>>> {
+  const children = childrenOf(state);
+  const out = new Map<string, Readonly<Record<GutterMark, number>>>();
+  const visit = (n: Node): Record<GutterMark, number> => {
+    const own = emptyMarkCounts();
+    for (const c of children.get(n.id) ?? []) {
+      const mark = markForClass(classes.get(c.id)!);
+      if (mark !== null) own[mark] += 1;
+      const sub = visit(c);
+      for (const m of GUTTER_MARK_ORDER) own[m] += sub[m];
+    }
+    out.set(n.id, own);
+    return own;
+  };
+  for (const n of state.nodes) if (n.parent === null) visit(n);
+  return out;
+}
+
 /** The open decisions keyed to the node whose row carries them: a
  * decision on a hidden check node has no row of its own, so it is
  * keyed to the node the check verifies instead, among `shownIds`.
@@ -251,9 +297,11 @@ function treeRow(
   n: Node,
   cls: NodeClass,
   decisionCount: number,
+  bar: Readonly<Record<GutterMark, number>> | undefined,
   commit: PageCommit,
 ): string {
-  return `${classBadge(cls)}${titleLink(n, commit)}${decisionCountBadge(n, decisionCount)}`;
+  const barHtml = bar ? childrenBar(bar) : "";
+  return `${gutterMark(cls)}${titleLink(n, commit)}${decisionCountBadge(n, decisionCount)}${barHtml}`;
 }
 
 /** The ids of `n.after` that have a row of their own in this tree
@@ -275,6 +323,7 @@ function renderTree(
   const children = childrenOf(state);
   const byId = nodesById(state);
   const below = countBelow(state, classes, openDecisions, quasi);
+  const bars = descendantMarkCounts(state, classes);
   const isOpen = (n: Node, depth: number): boolean => {
     if (mode === "all") return true;
     if (mode === "roots") return depth === 0;
@@ -305,7 +354,14 @@ function renderTree(
     const pausedAttr = paused
       ? ` data-paused-by="${escapeHtml(paused.id)}"`
       : "";
-    const row = treeRow(n, cls, openDecisions.get(n.id)?.length ?? 0, commit);
+    const hasDescendants = kids.length > 0;
+    const row = treeRow(
+      n,
+      cls,
+      openDecisions.get(n.id)?.length ?? 0,
+      hasDescendants ? bars.get(n.id) : undefined,
+      commit,
+    );
     // What this node waits for, among the shown nodes: the script
     // reads this to highlight, on selection, what a node requires and
     // what requires it (P5-N023, X6). Today that is `after`; once C2
@@ -405,13 +461,12 @@ function bandOne(
   ].join("\n");
 }
 
-/** Band 2: the progress strip's own figures (per-line done/total, the
- * velocity figures, the 14-day chart) wait for a later child
- * (P5-N064, C4; D439: this child leaves that part empty rather than
- * build it). The highlights panel (P5-N052) merged ahead of this
- * child, onto the band 2 the specification names for it ("Right: the
- * highlights panel, its latest account in two lines"): it takes that
- * place now rather than being dropped, nothing shown before the
+/** Band 2: left and middle are the progress and velocity strip
+ * (P5-N066, C4, ./progressStrip.ts) — the done-against-total count,
+ * the per-line figures, the velocity text and the 14-day chart. The
+ * highlights panel (P5-N052) merged ahead of this child, onto the
+ * band 2 the specification names for it ("Right: the highlights
+ * panel, its latest account in two lines"); nothing shown before the
  * first `highlights_set` (`renderHighlightsPanel`'s own rule). */
 function bandTwo(
   state: State,
@@ -420,7 +475,10 @@ function bandTwo(
 ): string {
   return [
     '<div class="band2" data-band="progress">',
+    renderProgressStrip(state, classes, nowMs),
+    '<div class="progress-right">',
     renderHighlightsPanel(state, classes, nowMs),
+    "</div>",
     "</div>",
   ].join("");
 }

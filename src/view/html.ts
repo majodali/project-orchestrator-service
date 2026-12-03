@@ -119,6 +119,20 @@ export const PAGE_CSS = [
   ".stage{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}",
   ".badge{display:inline-block;font-size:12px;line-height:1.4;padding:0 8px;border-radius:10px;border:1px solid currentColor;white-space:nowrap;vertical-align:middle}",
   ".c-done{color:var(--done)}.c-gated{color:var(--owner)}.c-blocked{color:var(--err)}.c-in-flight,.c-in-progress{color:var(--progress)}.c-waiting{color:var(--pending)}.c-actionable{color:var(--ready)}.c-parked,.c-paused{color:var(--muted)}",
+  // The page's one status vocabulary (node P5-N064, C2; the
+  // specification's "Nine classes, six marks"): six colours, each
+  // distinct from the other five, shared by the gutter mark here and,
+  // later, band 1's chips and every children's bar.
+  ".mark{display:inline-block;flex:none;width:16px;text-align:center;font-size:13px;line-height:1.3}",
+  ".m-needs-you{color:var(--owner)}.m-blocked{color:var(--err)}.m-running{color:var(--progress)}.m-ready{color:var(--pending)}.m-waiting{color:var(--muted)}.m-done{color:var(--done)}",
+  // The children's bar (node P5-N065, C3): an SVG, not a `<div>` sized
+  // by inline `style="width:…"` (the policy below blocks every
+  // inline style attribute; ./parts.ts's `childrenBar` says why). Each
+  // `<rect>` is one segment, in the same fixed order, the gutter
+  // mark's own colour (`.m-<slug>` above sets `color`; `fill` just
+  // reads it back), so the six-colour vocabulary never forks.
+  ".bar{display:block;flex:1 1 60px;min-width:40px;max-width:160px;height:6px;border-radius:3px;overflow:hidden;background:var(--soft)}",
+  ".bar rect{fill:currentColor}",
   "ul.tree{list-style:none;margin:0;padding:0;background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden}",
   "ul.tree ul{list-style:none;margin:0 0 0 10px;padding:0 0 0 10px;border-left:1px solid var(--line)}",
   "ul.tree li{margin:0}",
@@ -179,11 +193,13 @@ export const PAGE_CSS = [
   ".choice{display:flex;align-items:center;gap:6px;flex-wrap:wrap}",
   ".choice input[type=radio],.choice input[type=checkbox]{margin:0;padding:0}",
   "form.decide input[type=text],form.act input[type=text]{font-size:14px;padding:5px 8px}",
-  "form.decide button,form.act button{font-size:14px;padding:5px 12px}",
+  "form.decide button,form.act button,form.discuss button{font-size:14px;padding:5px 12px}",
   "form.act{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 8px}",
   "form.act [data-action-sentence]{flex-basis:100%}",
-  "form.act [data-action-status]{flex-basis:100%;margin:0}",
+  "form.act [data-action-status],form.discuss [data-action-status]{flex-basis:100%;margin:4px 0 0}",
   "[data-action-status]{font-weight:600}",
+  "form.discuss{display:inline-block;margin:0 0 4px}",
+  "[data-decision-context-body]{margin:6px 0 0}",
   ".checks-failing{color:var(--err);font-weight:600}.checks-passing{color:var(--done)}",
   ".kind{display:inline-block;font-size:11px;line-height:1.4;padding:0 6px;border-radius:4px;background:var(--soft);color:var(--muted);text-transform:uppercase;letter-spacing:.04em;vertical-align:middle}",
   ".committed{margin:0 0 10px;padding:6px 12px;border-left:3px solid var(--done);background:var(--card);font-size:14px}",
@@ -230,7 +246,28 @@ export const PAGE_CSS = [
   "body.landing{margin:0;padding:0;height:100vh;overflow:hidden;display:flex;flex-direction:column}",
   ".band1{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;padding:4px 16px;border-bottom:1px solid var(--line);background:var(--card);max-height:40px;overflow:hidden}",
   ".band1 [data-project-select]{margin:0}",
-  ".band2{flex:none}",
+  // Band 2 (node P5-N066, C4, contract table "the left and middle are
+  // the progress and velocity strip; the right is the highlights
+  // panel"): three columns side by side, so the row's own height is
+  // the tallest column's, not their sum.
+  ".band2{flex:none;display:flex;flex-wrap:wrap;align-items:flex-start;gap:2px 24px;padding:3px 16px;border-bottom:1px solid var(--line);background:var(--card);font-size:12px;line-height:1.2}",
+  // Left and middle size to their own content rather than share band
+  // 2's width in equal thirds; the highlights panel (P5-N052), often
+  // the only one of the three with real width to spare, absorbs
+  // whatever is left over. Within each, the total and the per-line
+  // figures sit on the one line where there is room (not stacked),
+  // and so do the velocity text and its chart — but still wrap, each
+  // down to nothing below `min-width:0`, rather than hold the page
+  // open past a narrow viewport's own width (V12's phone check).
+  ".progress-left,.progress-middle{flex:0 1 auto;min-width:0;max-width:100%;display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px}",
+  ".progress-left>*,.progress-middle>*{min-width:0}",
+  ".progress-right{flex:1 1 200px;min-width:0}",
+  ".progress-left p,.progress-middle p{margin:0}",
+  ".lines{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:2px 10px}",
+  ".lines>li{padding:0}",
+  ".velocity-chart{display:flex;align-items:flex-end;gap:2px;height:14px}",
+  ".velocity-chart span{display:block;flex:1;min-width:3px;background:var(--link);border-radius:1px 1px 0 0}",
+  ".progress-right .highlights{margin:0}",
   ".chips{display:flex;flex-wrap:nowrap;gap:6px}",
   ".chip{font-size:12px;padding:2px 9px;border-radius:12px}",
   ".provenance{font-size:12px;color:var(--muted);margin-left:auto}",

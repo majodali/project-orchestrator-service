@@ -21,10 +21,11 @@
  *   never told about, still reaches an open page (criterion 8).
  * - When the answered SHA differs from the page's own `data-sha`, it
  *   fetches the skeleton (`data-tree-base`, node P5-N020, X3) rather
- *   than the whole page and patches each existing row's badge, title,
- *   attention mark, decision count, and D222's own quasi-status (now
- *   a visual edge, not a flag, node P5-N063, C1), from it in place
- *   (node P5-N037). When a node was added or removed since the rows
+ *   than the whole page and patches each existing row's gutter mark
+ *   (node P5-N064, C2), title, attention mark, decision count, and
+ *   D222's own quasi-status (now a visual edge, not a flag, node
+ *   P5-N063, C1), from it in place (node P5-N037). When a node was
+ *   added or removed since the rows
  *   were rendered — the one case a patch cannot do —
  *   it falls back to re-fetching the current page (same path and
  *   query) and replacing `<body>`'s content with the fetched page's,
@@ -157,7 +158,7 @@ export const VIEW_APP_SCRIPT = `(function () {
   var SAFETY_POLL_MS = ${SAFETY_POLL_MS};
   var ACTION_TIMEOUT_MS = ${ACTION_TIMEOUT_MS};
   var TEXT_FIELDS = 'input[type="text"], input:not([type]), textarea';
-  var ACTION_FORMS = "form.decide, form.act";
+  var ACTION_FORMS = "form.decide, form.act, form.discuss";
 
   function isLive() {
     var header = document.querySelector("header[data-live]");
@@ -620,27 +621,27 @@ export const VIEW_APP_SCRIPT = `(function () {
     return el ? el.getAttribute("data-tree-base") : null;
   }
 
-  var BADGE_TEXT = {
-    gated: "waiting on the owner",
+  // The page's one status vocabulary (node P5-N064, C2; the
+  // specification's "Nine classes, six marks", D438), mirroring
+  // ./parts.ts's \`markForClass\` and \`GUTTER_MARK_GLYPH\`: \`in-progress\`
+  // and \`parked\` carry no mark, read instead from the absence of a
+  // key here.
+  var MARK_FOR_CLASS = {
+    gated: "needs you",
     blocked: "blocked",
-    "in-flight": "in flight",
-    "in-progress": "in progress",
-    waiting: "waiting on a dependency",
+    "in-flight": "running",
     actionable: "ready",
-    paused: "paused above",
+    waiting: "waiting",
+    paused: "waiting",
     done: "done",
-    parked: "parked",
   };
-  var CLASS_LABEL = {
-    gated: "waiting on the owner",
-    blocked: "blocked",
-    "in-flight": "in flight",
-    "in-progress": "in progress, its children carry the work",
-    waiting: "waiting on a dependency",
-    actionable: "ready, starts automatically",
-    paused: "paused by a hold or a park above",
-    done: "done",
-    parked: "parked",
+  var MARK_GLYPH = {
+    "needs you": "■",
+    blocked: "✕",
+    running: "●",
+    ready: "○",
+    waiting: "–",
+    done: "✓",
   };
 
   /** The element the "needs the owner" highlight is painted on: the
@@ -724,7 +725,32 @@ export const VIEW_APP_SCRIPT = `(function () {
     button.disabled = total === 0;
   }
 
-  /** Patches one row's always-present fields (badge, title) from its
+  /** Creates, updates or removes this row's own gutter mark
+   * (./parts.ts's \`gutterMark\`, node P5-N064, C2): a glyph only, its
+   * accessible name the mark's own word, first among the row's own
+   * elements, as a fresh render places it. */
+  function patchMark(row, n) {
+    var body = ownRowBody(row);
+    if (!body) return;
+    var mark = MARK_FOR_CLASS[n.status] || null;
+    var existing = body.querySelector("[data-mark]");
+    if (mark) {
+      if (!existing) {
+        existing = document.createElement("span");
+        body.insertBefore(existing, body.firstChild);
+      }
+      existing.setAttribute("data-mark", mark);
+      existing.setAttribute("class", "mark m-" + mark.replace(" ", "-"));
+      existing.setAttribute("role", "img");
+      existing.setAttribute("aria-label", mark);
+      existing.setAttribute("title", mark);
+      existing.textContent = MARK_GLYPH[mark];
+    } else if (existing) {
+      existing.parentNode.removeChild(existing);
+    }
+  }
+
+  /** Patches one row's always-present fields (mark, title) from its
    * skeleton entry, together with the marks the owner's attention and
    * D222's quasi-status depend on, and its own decision count
    * (node P5-N037; node P5-N063, C1, which turned the row's open
@@ -735,13 +761,7 @@ export const VIEW_APP_SCRIPT = `(function () {
   function patchRow(row, n) {
     var title = row.querySelector(".row-title");
     if (title) title.textContent = n.title;
-    var badge = row.querySelector("[data-class]");
-    if (badge) {
-      badge.setAttribute("data-class", n.status);
-      badge.setAttribute("class", "badge c-" + n.status);
-      badge.setAttribute("title", CLASS_LABEL[n.status] || n.status);
-      badge.textContent = BADGE_TEXT[n.status] || n.status;
-    }
+    patchMark(row, n);
     patchOwnQuasi(row, n);
     patchDecisionCount(row, n);
     patchAttention(row, n);
@@ -1064,7 +1084,7 @@ export const VIEW_APP_SCRIPT = `(function () {
    * P5-N003): the changed node's panel and page, and the tree's
    * counts, patched in place wherever this page carries them. No
    * whole page is fetched for a write that succeeds. */
-  function applyWriteAnswer(data) {
+  function applyWriteAnswer(data, form, label) {
     patchRowsFrom(data.tree);
     if (data.decisionClosed) removeOpenDecision(data.decisionClosed);
     var panel = panelContainer();
@@ -1079,6 +1099,14 @@ export const VIEW_APP_SCRIPT = `(function () {
     if (data.node && data.main) {
       var main = nodeMainFor(data.node);
       if (main) main.innerHTML = data.main;
+    }
+    // "Discuss with the assistant" (P5-N051): never a page or a panel
+    // to replace, so the message is shown beside the form itself, and
+    // the button's own label is restored either way.
+    if (data.discuss && form) {
+      var button = form.querySelector('button[type="submit"]');
+      if (button && label) button.textContent = label;
+      showActionStatus(form, data.discuss.message, !data.discuss.posted);
     }
   }
 
@@ -1121,7 +1149,7 @@ export const VIEW_APP_SCRIPT = `(function () {
       .then(function (data) {
         pending = false;
         setFormsDisabled(false);
-        applyWriteAnswer(data);
+        applyWriteAnswer(data, form, label);
       })
       .catch(function (err) {
         window.clearTimeout(timer);
