@@ -745,6 +745,16 @@ Resources:
       RouteKey: "POST /view/{owner}/{repo}/node/{id}/action"
       Target: !Sub "integrations/${McpIntegration}"
 
+  # node P5-N051 — "Discuss with the assistant": never a write of
+  # orchestration/state.json, but still a POST under /view, so it
+  # needs its own route the same way the two above do.
+  ViewDecisionDiscussRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "POST /view/{owner}/{repo}/decision/{id}/discuss"
+      Target: !Sub "integrations/${McpIntegration}"
+
   # node P5-N056 — a showcase entry's own bytes, authenticated by its
   # own signed `{token}` segment rather than the view cookie
   # (src/view/viewAuth.ts's `signShowcaseToken` doc comment, criterion

@@ -35,6 +35,11 @@ import {
   nodesById,
   type NodeClass,
 } from "../model/check.js";
+import { decisionSummaryText } from "../model/decisionSummary.js";
+import {
+  originsOfDecisions,
+  type DecisionOrigin,
+} from "../model/decisionOrigins.js";
 import type {
   Decision,
   Node,
@@ -42,7 +47,11 @@ import type {
   State,
   Task,
 } from "../model/schema.js";
-import { decisionForm, nodeActionForms } from "./actions.js";
+import {
+  decisionDiscussForm,
+  decisionForm,
+  nodeActionForms,
+} from "./actions.js";
 import type { PageCommit } from "./html.js";
 import { blobUrl, escapeHtml, richText } from "./html.js";
 import {
@@ -117,21 +126,102 @@ function decisionShowcase(
   return `<p class="note">Showcase, from ${escapeHtml(task.id)}:</p>${showcaseList(task.id, entries, showcaseLink)}`;
 }
 
-/** An open decision, with the form that closes it; a decision already
- * answered is not the owner's to act on, so it stays off the panel
- * (item 3: most decisions are answered in a session, and this is just
- * what is left for the view). */
+/** A link to the task that asked a decision, with its close summary
+ * (item 2's "the task that asked, with its close summary"); absent
+ * when the journal carries no origin for it (a decision predating the
+ * journal, or opened some other way). */
+function decisionTaskLine(
+  state: State,
+  origin: DecisionOrigin | undefined,
+  owner: string,
+  repo: string,
+): string {
+  const taskId = origin?.task ?? null;
+  if (taskId === null) {
+    return `<p class="note" data-decision-task>No task recorded for this decision.</p>`;
+  }
+  const task = state.tasks.find((t) => t.id === taskId);
+  const link = `<a href="${escapeHtml(taskPagePath(owner, repo, taskId))}">${escapeHtml(taskId)}</a>`;
+  const summary = task?.summary ? `: ${richSpan(task.summary)}` : "";
+  return `<p data-decision-task>Asked by ${link}${summary}</p>`;
+}
+
+/** The decision's full context (item 2): its own question, every
+ * option, the default, the rationale, the task that asked it with its
+ * close summary, the node's own pull requests with their check state,
+ * and the asking task's showcase (P5-N056) — shown only once "View
+ * context" is opened, and never beside the summary alone. */
+function decisionContextBody(
+  d: Decision,
+  state: State,
+  origin: DecisionOrigin | undefined,
+  owner: string,
+  repo: string,
+  pullRequests: PullRequestPanelInfo[] | undefined,
+  showcaseLink: ((taskId: string, path: string) => string) | undefined,
+): string {
+  const options =
+    d.options.length > 0
+      ? `<ul class="plain" data-decision-options>${d.options.map((o) => `<li>${richSpan(o)}</li>`).join("")}</ul>`
+      : `<p class="note" data-decision-options>No options recorded.</p>`;
+  const dflt = d.default
+    ? `<p data-decision-default>Default: ${richSpan(d.default)}</p>`
+    : "";
+  const rationale = d.rationale
+    ? `<p class="note" data-decision-rationale>${richSpan(d.rationale)}</p>`
+    : "";
+  return [
+    `<div data-decision-context-body>`,
+    `<p class="pre" data-decision-question>${richText(d.question)}</p>`,
+    options,
+    dflt,
+    rationale,
+    decisionTaskLine(state, origin, owner, repo),
+    pullRequestsBlock(pullRequests),
+    decisionShowcase(d, state, showcaseLink),
+    "</div>",
+  ].join("\n");
+}
+
+/** An open decision: its own short summary, the "Discuss with the
+ * assistant" button, and "View context" — a plain disclosure, so it
+ * opens with no script running too — which alone carries the full
+ * question, the options, the default, the rationale, the task that
+ * asked and the node's pull requests, and only inside that the form
+ * that closes it (criterion 2: the answer buttons are shown only
+ * there, never beside the summary alone). A decision already answered
+ * is not the owner's to act on, so it stays off the panel (item 3:
+ * most decisions are answered in a session, and this is just what is
+ * left for the view). */
 function openDecisionRow(
   d: Decision,
   state: State,
+  origin: DecisionOrigin | undefined,
   owner: string,
   repo: string,
+  pullRequests: PullRequestPanelInfo[] | undefined,
   showcaseLink: ((taskId: string, path: string) => string) | undefined,
 ): string {
-  const dflt = d.default
-    ? ` <span class="note">Default: ${richSpan(d.default)}</span>`
-    : "";
-  return `<li id="${escapeHtml(d.id)}" data-decision="${escapeHtml(d.id)}"><span class="id">${escapeHtml(d.id)}</span> ${richSpan(d.question)}${dflt}${decisionShowcase(d, state, showcaseLink)}${decisionForm(d, owner, repo)}</li>`;
+  const summary = decisionSummaryText(d);
+  return [
+    `<li id="${escapeHtml(d.id)}" data-decision="${escapeHtml(d.id)}">`,
+    `<span class="id">${escapeHtml(d.id)}</span> ${richSpan(summary)}`,
+    decisionDiscussForm(d, owner, repo),
+    `<details data-decision-context>`,
+    "<summary>View context</summary>",
+    decisionContextBody(
+      d,
+      state,
+      origin,
+      owner,
+      repo,
+      pullRequests,
+      showcaseLink,
+    ),
+    decisionForm(d, owner, repo),
+    "</details>",
+    "</li>",
+  ].join("\n");
 }
 
 function needsSection(
@@ -141,6 +231,7 @@ function needsSection(
   pullRequests: PullRequestPanelInfo[] | undefined,
   owner: string,
   repo: string,
+  origins: Map<string, DecisionOrigin>,
   showcaseLink: ((taskId: string, path: string) => string) | undefined,
 ): string {
   const hold = node.hold
@@ -154,7 +245,7 @@ function needsSection(
   );
   const decisionsHtml =
     open.length > 0
-      ? `<p class="note">Open decisions:</p><ul class="plain" data-panel-decisions>${open.map((d) => openDecisionRow(d, state, owner, repo, showcaseLink)).join("")}</ul>`
+      ? `<p class="note">Open decisions:</p><ul class="plain" data-panel-decisions>${open.map((d) => openDecisionRow(d, state, origins.get(d.id), owner, repo, pullRequests, showcaseLink)).join("")}</ul>`
       : "";
   const nothing = hold === "" && actions === "" && decisionsHtml === "";
   return [
@@ -401,18 +492,28 @@ function panelHeader(node: Node, cls: NodeClass, commit: PageCommit): string {
 }
 
 /** The panel's content for one node, in the order above; nothing here
- * is a page, so it carries no `<header>`, no style and no script. */
+ * is a page, so it carries no `<header>`, no style and no script.
+ * `journalText` is the journal at this page's own commit, read the
+ * same way `open_decisions` reads it (src/model/decisionOrigins.ts),
+ * for each open decision's "the task that asked" (item 2); absent or
+ * unreadable answers no origin for any of them, same as a decision
+ * the journal itself carries none for. */
 export function renderNodePanel(
   state: State,
   node: Node,
   commit: PageCommit,
   pullRequests?: PullRequestPanelInfo[],
+  journalText?: string | null,
   showcaseLink?: (taskId: string, path: string) => string,
 ): string {
   const byId = nodesById(state);
   const classes = classifyAll(state);
   const children = childrenOf(state);
   const cls = classes.get(node.id)!;
+  const origins =
+    journalText != null
+      ? originsOfDecisions(journalText, state.decisions)
+      : new Map<string, DecisionOrigin>();
   return [
     `<div class="panel" data-node-panel-content data-node-panel-for="${escapeHtml(node.id)}">`,
     panelHeader(node, cls, commit),
@@ -423,6 +524,7 @@ export function renderNodePanel(
       pullRequests,
       commit.owner,
       commit.repo,
+      origins,
       showcaseLink,
     ),
     criteriaSection(node, state, children, commit, pullRequests),

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../src/httpApp.js";
+import { journalPathFor } from "../src/model/store.js";
 import type { PullRequestDetails } from "../src/planRegister/pullRequestDetails.js";
 import {
   decision,
@@ -533,6 +534,123 @@ describe("the node panel's pull request detail (P5-N036)", () => {
   });
 });
 
+describe("an open decision's own summary and its context (P5-N051)", () => {
+  function repoWithJournal(journalText: string): FakeRepository {
+    const state = sampleState();
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    repo.setFile(SHA_A, journalPathFor(NOW), journalText);
+    return repo;
+  }
+
+  it("shows the recorded summary, not the full question, beside the decision", async () => {
+    const state = sampleState();
+    state.decisions.find((d) => d.id === "D001")!.summary = "A short summary.";
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), panelPath("P1-N003"));
+    expect(html).toContain("A short summary.");
+    const row = html.slice(
+      html.indexOf('data-decision="D001"'),
+      html.indexOf("<details", html.indexOf('data-decision="D001"')),
+    );
+    expect(row).not.toContain("Which store holds the answers?");
+  });
+
+  it("falls back to the question's own first sentence when there is no summary", async () => {
+    const { html } = await get(appOver(sampleRepo()), panelPath("P1-N003"));
+    const row = html.slice(
+      html.indexOf('data-decision="D001"'),
+      html.indexOf("<details", html.indexOf('data-decision="D001"')),
+    );
+    expect(row).toContain("Which store holds the answers?");
+  });
+
+  it("carries the full question, the options, the default, the rationale, the asking task's close summary and the node's pull requests only inside \"View context\"", async () => {
+    const state = sampleState();
+    const d = state.decisions.find((d) => d.id === "D001")!;
+    d.options = ["git", "database"];
+    d.rationale = "the owner wants it durable";
+    const pr = "majodali/project-orchestrator-service#101";
+    state.tasks.push(
+      task({ id: "T200", node: "P1-N003", pr, summary: "Looked into it." }),
+    );
+    const journal = [
+      JSON.stringify({
+        ts: "2026-10-30T09:00:00Z",
+        event: "state-written",
+        task: "T200",
+        node: "P1-N003",
+        session: "session_abc",
+        note: "decision_open D001: Which store holds the answers?",
+      }),
+    ].join("\n");
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    repo.setFile(SHA_A, journalPathFor(NOW), journal);
+
+    const details = new FakePullRequestDetails();
+    details.set(pr, {
+      mergeableState: "clean",
+      checks: [{ name: "build", conclusion: "success" }],
+    });
+
+    const { html } = await get(appOver(repo, details), panelPath("P1-N003"));
+    const context = html.slice(
+      html.indexOf("<details", html.indexOf('data-decision="D001"')),
+    );
+    expect(context).toContain("data-decision-question");
+    expect(context).toContain("Which store holds the answers?");
+    expect(context).toContain("data-decision-options");
+    expect(context).toContain("git");
+    expect(context).toContain("database");
+    expect(context).toContain("Default: ");
+    expect(context).toContain("the owner wants it durable");
+    expect(context).toContain("data-decision-task");
+    expect(context).toContain("T200");
+    expect(context).toContain("Looked into it.");
+    expect(context).toContain(`data-pull-request="${pr}"`);
+    expect(context).toContain("build: success");
+    // The answer form is inside the context, never beside the summary
+    // alone (criterion 2): it is not found before "View context".
+    const beforeContext = html.slice(
+      html.indexOf('data-decision="D001"'),
+      html.indexOf("<details", html.indexOf('data-decision="D001"')),
+    );
+    expect(beforeContext).not.toContain("data-decision-form");
+    expect(context).toContain('data-decision-form="D001"');
+  });
+
+  it("says no task is recorded when the journal carries none for the decision", async () => {
+    const { html } = await get(
+      appOver(repoWithJournal("")),
+      panelPath("P1-N003"),
+    );
+    expect(html).toContain("No task recorded for this decision.");
+  });
+
+  it('offers "Discuss with the assistant" beside the summary, for an open decision', async () => {
+    const { html } = await get(appOver(sampleRepo()), panelPath("P1-N003"));
+    expect(html).toContain('data-decision-discuss="D001"');
+    expect(html).toContain(
+      `action="/view/${OWNER}/${REPO}/decision/D001/discuss"`,
+    );
+    expect(html).toContain("Discuss with the assistant");
+  });
+
+  it("adds no journal read for a node with no open decision", async () => {
+    const repo = sampleRepo();
+    const { html } = await get(appOver(repo), panelPath("P1-N002"));
+    expect(html).not.toContain("data-decision-discuss");
+    expect(
+      repo.readCalls.some((c) => c.path.startsWith("orchestration/journal/")),
+    ).toBe(false);
+  });
+});
+
 describe("a project decision with no node", () => {
   it("does not appear on any node's panel", async () => {
     const state = sampleState();
@@ -581,9 +699,14 @@ describe("a decision's context lists the showcase of the task that asked it (P5-
     const { html } = await get(appOver(repo), panelPath("P1-N001"));
     const decisionAt = html.indexOf('data-decision="D900"');
     expect(decisionAt).toBeGreaterThanOrEqual(0);
+    // The context (and so the showcase) sits inside "View context"
+    // (P5-N051, criterion 2), itself inside the decision's own <li>;
+    // a pull request's own <li> (P5-N036) can close before that, so
+    // the boundary is the </details> that ends the context, not the
+    // first </li> after it.
     const decisionLi = html.slice(
       decisionAt,
-      html.indexOf("</li>", decisionAt),
+      html.indexOf("</li>", html.indexOf("</details>", decisionAt)),
     );
     expect(decisionLi).toContain("Showcase, from T900:");
     expect(decisionLi).toContain(
