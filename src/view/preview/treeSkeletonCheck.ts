@@ -248,6 +248,7 @@ async function activeMode(page: Page): Promise<string | null> {
 
 async function main(): Promise<void> {
   process.env.VIEW_TOKEN = VIEW_TOKEN;
+  process.env.MCP_PROJECT = "majodali/project-orchestrator";
   delete process.env.MCP_AUTH_TOKEN;
 
   const repo = new InMemoryRepo();
@@ -276,7 +277,7 @@ async function main(): Promise<void> {
         { name: VIEW_COOKIE_NAME, value: cookieValue, url: base },
       ]);
       const page = await context.newPage();
-      await page.goto(`${base}/view`);
+      await page.goto(`${base}/view/majodali/project-orchestrator`);
 
       check(
         "the default ('owner') mode folds both roots: nothing needs the owner",
@@ -306,7 +307,7 @@ async function main(): Promise<void> {
       // Visit the shareable "everything" link; it opens every
       // `<details>`, and the script remembers it as the new
       // preference.
-      await page.goto(`${base}/view?open=all`);
+      await page.goto(`${base}/view/majodali/project-orchestrator?open=all`);
       check(
         '"everything" opens every node',
         (await foldOf(page, "P1-N010")) === true,
@@ -315,7 +316,7 @@ async function main(): Promise<void> {
       // A further plain reload (no `?open=`, the server's own
       // default is "owner") still shows everything open, and
       // "everything" reads as the active mode.
-      await page.goto(`${base}/view`);
+      await page.goto(`${base}/view/majodali/project-orchestrator`);
       await page.waitForFunction(
         () => !!document.querySelector("[data-tree]"),
         undefined,
@@ -344,7 +345,7 @@ async function main(): Promise<void> {
         { name: VIEW_COOKIE_NAME, value: cookieValue, url: base },
       ]);
       const page = await context.newPage();
-      await page.goto(`${base}/view`);
+      await page.goto(`${base}/view/majodali/project-orchestrator`);
       await page.waitForFunction(
         () => !!document.querySelector("[data-tree]"),
         undefined,
@@ -352,7 +353,8 @@ async function main(): Promise<void> {
       );
 
       const responsePromise = page.waitForResponse(
-        (res) => /\/view(\/[^/]+\/[^/]+\/api\/tree)?$/.test(res.url()),
+        (res) =>
+          /\/majodali\/project-orchestrator(\/api\/tree)?$/.test(res.url()),
         { timeout: 8_000 },
       );
       commit(repo, 2); // the node set is unchanged: the common case

@@ -10,6 +10,8 @@ import {
   FakePullRequests,
   FakeRepository,
   NOW,
+  OWNER,
+  REPO,
   SHA_A,
   validCookie,
   viewEnv,
@@ -134,7 +136,7 @@ describe("the fire check after the view's own writes", () => {
       },
     });
 
-    const res = await post(app, "/view/node/P1-N001/action", {
+    const res = await post(app, `/view/${OWNER}/${REPO}/node/P1-N001/action`, {
       action: "lift-hold",
       note: "plan reviewed",
     });
@@ -180,7 +182,7 @@ describe("the fire check after the view's own writes", () => {
 
     // D001 is on P1-N003, which is held; closing it alone does not
     // move the node, but the fire check still runs over the write.
-    const res = await post(app, "/view/decision/D001/close", {
+    const res = await post(app, `/view/${OWNER}/${REPO}/decision/D001/close`, {
       chosen: "git",
     });
 
@@ -215,7 +217,7 @@ describe("the fire check after the view's own writes", () => {
       },
     });
 
-    const res = await post(app, "/view/node/P1-N001/action", {
+    const res = await post(app, `/view/${OWNER}/${REPO}/node/P1-N001/action`, {
       action: "lift-hold",
       note: "plan reviewed",
     });
@@ -254,7 +256,7 @@ describe("the fire check after the view's own writes", () => {
       },
     });
 
-    const res = await post(app, "/view/node/P1-N001/action", {
+    const res = await post(app, `/view/${OWNER}/${REPO}/node/P1-N001/action`, {
       action: "lift-hold",
       note: "plan reviewed",
     });

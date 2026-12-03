@@ -13,6 +13,8 @@ import {
   FakeRepository,
   NOW,
   NOW_SECONDS,
+  OWNER,
+  REPO,
   SHA_A,
   expectViewHeaders,
   validCookie,
@@ -168,12 +170,21 @@ describe("V15 — the cookie is checked on every route but sign-in", () => {
   }
 
   it("accepts a valid cookie on the same routes", async () => {
-    const tree = await app().request("/view", {
+    const index = await app().request("/view", {
       headers: { Cookie: validCookie() },
     });
-    expect(tree.status).toBe(200);
-    // A node the state file lacks answers 404 to a signed-in request.
-    const node = await app().request("/view/node/P1-N999", {
+    expect(index.status).toBe(200);
+    // The old, single-project node path redirects to the first
+    // project's (P2-N057, criterion 3); a node the state file lacks
+    // there answers 404 to a signed-in request.
+    const redirected = await app().request("/view/node/P1-N999", {
+      headers: { Cookie: validCookie() },
+    });
+    expect(redirected.status).toBe(302);
+    expect(redirected.headers.get("Location")).toBe(
+      `/view/${OWNER}/${REPO}/node/P1-N999`,
+    );
+    const node = await app().request(`/view/${OWNER}/${REPO}/node/P1-N999`, {
       headers: { Cookie: validCookie() },
     });
     expect(node.status).toBe(404);

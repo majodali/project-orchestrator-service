@@ -5,8 +5,10 @@
 # coordinating repository). Four checks, in order: `/health` returns
 # 200; `tools/list` carries the eleven tools; `plan_read` answers the
 # state file at a commit (a read: the smoke test never writes); and (node
-# P2-N021, the web view) signing in with the view token and reading
-# `/view` returns 200 with a 40-character SHA in the page's header.
+# P2-N021, the web view) signing in with the view token, reading
+# `/view` (the index over this deployment's projects, node P2-N057),
+# and following its first project's own link, which returns 200 with
+# a 40-character SHA in the page's header.
 # Any failure
 # prints "SMOKE FAILURE" naming the check and exits non-zero — the
 # deploy workflow (.github/workflows/deploy.yml) runs this against the
@@ -216,11 +218,28 @@ if [ "$VIEW_STATUS" != "200" ]; then
   echo "SMOKE FAILURE (check 4/4, /view): GET ${BASE_URL}/view returned ${VIEW_STATUS}, expected 200." >&2
   exit 1
 fi
-VIEW_SHA="$(grep -Eo '<code data-sha>[0-9a-f]{40}</code>' "${VIEW_WORK_DIR}/view.html" \
+# /view is the index over the deployment's projects (node P2-N057): it
+# carries no commit of its own, so this check follows the first
+# project's own link to its tree, which does.
+VIEW_PROJECT_PATH="$(grep -Eo '<a class="row-title" href="/view/[^"]+"' "${VIEW_WORK_DIR}/view.html" \
+  | head -n 1 \
+  | sed -E 's/^<a class="row-title" href="([^"]+)"$/\1/')"
+if [ -z "$VIEW_PROJECT_PATH" ]; then
+  echo "SMOKE FAILURE (check 4/4, /view): the index names no project." >&2
+  exit 1
+fi
+VIEW_TREE_STATUS="$(curl -sS -o "${VIEW_WORK_DIR}/view-tree.html" -w '%{http_code}' \
+  -H "@${VIEW_WORK_DIR}/cookie-header" \
+  "${BASE_URL}${VIEW_PROJECT_PATH}")"
+if [ "$VIEW_TREE_STATUS" != "200" ]; then
+  echo "SMOKE FAILURE (check 4/4, ${VIEW_PROJECT_PATH}): GET ${BASE_URL}${VIEW_PROJECT_PATH} returned ${VIEW_TREE_STATUS}, expected 200." >&2
+  exit 1
+fi
+VIEW_SHA="$(grep -Eo '<code data-sha>[0-9a-f]{40}</code>' "${VIEW_WORK_DIR}/view-tree.html" \
   | head -n 1 \
   | sed -E 's/<[^>]*>//g' || true)"
 if [ -z "$VIEW_SHA" ]; then
-  echo "SMOKE FAILURE (check 4/4, /view): the page's header carries no 40-character SHA." >&2
+  echo "SMOKE FAILURE (check 4/4, ${VIEW_PROJECT_PATH}): the page's header carries no 40-character SHA." >&2
   exit 1
 fi
 echo "OK — /view returned 200 at commit ${VIEW_SHA}."

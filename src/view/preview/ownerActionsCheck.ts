@@ -292,6 +292,7 @@ function check(name: string, ok: boolean, detail = ""): void {
 
 async function main(): Promise<void> {
   process.env.VIEW_TOKEN = VIEW_TOKEN;
+  process.env.MCP_PROJECT = "majodali/project-orchestrator";
   delete process.env.MCP_AUTH_TOKEN;
 
   const repo = new InMemoryRepo();
@@ -501,7 +502,9 @@ async function main(): Promise<void> {
       await page.click(
         'form[data-node-action="approve-start"] button[type="submit"]',
       );
-      await page.waitForURL(`${base}/view/node/P1-N002/action`);
+      await page.waitForURL(
+        `${base}/view/majodali/project-orchestrator/node/P1-N002/action`,
+      );
       check(
         "a node action form still posts and commits with scripts disabled",
         repo.heads.get("main") !== before,

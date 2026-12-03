@@ -298,6 +298,15 @@ function refLine(
  * commit here: a page read at a named ref shows that commit only
  * (section 3, "A page read at a named ref does not update").
  */
+/** The project-scoped poll a live page's script reads a newer commit
+ * from (P2-N057): `/view/<owner>/<repo>/version`, parallel to
+ * `treeSkeletonPath`. Kept here, not imported from ./parts.ts, since
+ * html.ts is the one module every page and panel imports (./parts.ts
+ * imports this file, not the reverse). */
+function versionPath(repo: RepoCoordinates): string {
+  return `/view/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}/version`;
+}
+
 export function pageHeader(
   commit: PageCommit | ErrorPageCommit,
   selfPath: string,
@@ -315,7 +324,7 @@ export function pageHeader(
         ? `<p>Checks: <span data-checks="unavailable">unavailable</span></p>`
         : `<p>Checks: <span class="checks-${escapeHtml(checks.state)}" data-checks="${escapeHtml(checks.state)}">${escapeHtml(checks.state === "none" ? "none ran" : checks.state)}${checks.failing.length > 0 ? `: ${escapeHtml(checks.failing.join(", "))}` : ""}</span></p>`;
   return [
-    `<header data-live="${commit.requestedRef === undefined}">`,
+    `<header data-live="${commit.requestedRef === undefined}" data-version-path="${escapeHtml(versionPath(commit))}">`,
     `<p>Repository: <code>${escapeHtml(commit.owner)}/${escapeHtml(commit.repo)}</code></p>`,
     refLine(commit.requestedRef, commit.resolvedRef),
     shaLine,

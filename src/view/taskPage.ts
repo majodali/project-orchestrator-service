@@ -19,6 +19,7 @@ import {
 import {
   claudeSessionUrl,
   nodePagePath,
+  projectPath,
   pullRequestUrl,
   taskPagePath,
 } from "./parts.js";
@@ -40,7 +41,7 @@ export function renderTaskPage(
 ): string {
   const node = nodesById(state).get(task.node);
   const nodeLink = node
-    ? `<a href="${escapeHtml(viewLink(nodePagePath(node.id), commit.requestedRef))}">${escapeHtml(node.title)}</a> <span class="id">${escapeHtml(node.id)}</span>`
+    ? `<a href="${escapeHtml(viewLink(nodePagePath(commit.owner, commit.repo, node.id), commit.requestedRef))}">${escapeHtml(node.title)}</a> <span class="id">${escapeHtml(node.id)}</span>`
     : `<span class="id">${escapeHtml(task.node)}</span> <span class="note">(not in the state file)</span>`;
   const pr = task.pr ? pullRequestUrl(task.pr) : null;
   const ref = task.ref
@@ -59,10 +60,10 @@ export function renderTaskPage(
       ? '<span class="note">not recorded</span>'
       : `${text(task.tokens.in)} in, ${text(task.tokens.out)} out${task.tokens.cacheRead === undefined ? "" : `, ${task.tokens.cacheRead} cache read`}${task.tokens.cacheWrite === undefined ? "" : `, ${task.tokens.cacheWrite} cache write`}${task.costSource ? ` (${task.costSource})` : ""}`;
   const body = [
-    pageHeader(commit, taskPagePath(task.id)),
+    pageHeader(commit, taskPagePath(commit.owner, commit.repo, task.id)),
     sourceLine(commit, commit.sha),
     "<main>",
-    `<p class="crumbs"><a href="${escapeHtml(viewLink("/view", commit.requestedRef))}">Plan</a> › ${nodeLink}</p>`,
+    `<p class="crumbs"><a href="${escapeHtml(viewLink(projectPath(commit.owner, commit.repo), commit.requestedRef))}">Plan</a> › ${nodeLink}</p>`,
     `<h1 data-title>Task <span data-task-id>${escapeHtml(task.id)}</span></h1>`,
     task.summary
       ? `<p class="outcome pre" data-summary>${richText(task.summary)}</p>`

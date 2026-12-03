@@ -66,11 +66,11 @@ function dependencyList(
  * answered is not the owner's to act on, so it stays off the panel
  * (item 3: most decisions are answered in a session, and this is just
  * what is left for the view). */
-function openDecisionRow(d: Decision): string {
+function openDecisionRow(d: Decision, owner: string, repo: string): string {
   const dflt = d.default
     ? ` <span class="note">Default: ${richSpan(d.default)}</span>`
     : "";
-  return `<li id="${escapeHtml(d.id)}" data-decision="${escapeHtml(d.id)}"><span class="id">${escapeHtml(d.id)}</span> ${richSpan(d.question)}${dflt}${decisionForm(d)}</li>`;
+  return `<li id="${escapeHtml(d.id)}" data-decision="${escapeHtml(d.id)}"><span class="id">${escapeHtml(d.id)}</span> ${richSpan(d.question)}${dflt}${decisionForm(d, owner, repo)}</li>`;
 }
 
 function needsSection(
@@ -78,19 +78,21 @@ function needsSection(
   state: State,
   classes: Map<string, NodeClass>,
   pullRequests: PullRequestPanelInfo[] | undefined,
+  owner: string,
+  repo: string,
 ): string {
   const hold = node.hold
     ? `<p class="hold pre" data-hold>${richText(node.hold.reason)}</p>`
     : classes.get(node.id) === "gated"
       ? `<p class="hold pre" data-hold>${richText(attentionReason(node))}</p>`
       : "";
-  const actions = nodeActionForms(node, state, pullRequests);
+  const actions = nodeActionForms(node, state, owner, repo, pullRequests);
   const open = state.decisions.filter(
     (d) => d.node === node.id && d.chosen === null,
   );
   const decisionsHtml =
     open.length > 0
-      ? `<p class="note">Open decisions:</p><ul class="plain" data-panel-decisions>${open.map(openDecisionRow).join("")}</ul>`
+      ? `<p class="note">Open decisions:</p><ul class="plain" data-panel-decisions>${open.map((d) => openDecisionRow(d, owner, repo)).join("")}</ul>`
       : "";
   const nothing = hold === "" && actions === "" && decisionsHtml === "";
   return [
@@ -157,9 +159,9 @@ function criteriaSection(
     judgement === null
       ? `<p class="note" data-verify-judgement="none">Not yet verified.</p>`
       : judgement.status === "closed"
-        ? `<p data-verify-judgement="met">Verified: every criterion was met (<a href="${escapeHtml(taskPagePath(judgement.taskId))}">${escapeHtml(judgement.taskId)}</a>).</p>`
+        ? `<p data-verify-judgement="met">Verified: every criterion was met (<a href="${escapeHtml(taskPagePath(commit.owner, commit.repo, judgement.taskId))}">${escapeHtml(judgement.taskId)}</a>).</p>`
         : judgement.status === "blocked"
-          ? `<p class="error" data-verify-judgement="unmet">Verified: one or more criteria were not met (<a href="${escapeHtml(taskPagePath(judgement.taskId))}">${escapeHtml(judgement.taskId)}</a>).</p><p class="pre" data-verify-summary>${richText(judgement.summary ?? "")}</p>`
+          ? `<p class="error" data-verify-judgement="unmet">Verified: one or more criteria were not met (<a href="${escapeHtml(taskPagePath(commit.owner, commit.repo, judgement.taskId))}">${escapeHtml(judgement.taskId)}</a>).</p><p class="pre" data-verify-summary>${richText(judgement.summary ?? "")}</p>`
           : `<p class="note" data-verify-judgement="none">Verification is in progress.</p>`;
   return [
     "<section data-panel-criteria>",
@@ -173,7 +175,7 @@ function criteriaSection(
   ].join("\n");
 }
 
-function taskRow(t: Task): string {
+function taskRow(t: Task, owner: string, repo: string): string {
   const pr = t.pr ? pullRequestUrl(t.pr) : null;
   const prCell = t.pr
     ? pr
@@ -182,7 +184,7 @@ function taskRow(t: Task): string {
     : "";
   return [
     `<tr data-task="${escapeHtml(t.id)}">`,
-    `<td><a href="${escapeHtml(taskPagePath(t.id))}">${escapeHtml(t.id)}</a></td>`,
+    `<td><a href="${escapeHtml(taskPagePath(owner, repo, t.id))}">${escapeHtml(t.id)}</a></td>`,
     `<td>${escapeHtml(t.step)}</td>`,
     `<td>${escapeHtml(t.status)}</td>`,
     `<td>${escapeHtml(t.model ?? "")}</td>`,
@@ -241,6 +243,8 @@ function tasksSection(
   node: Node,
   state: State,
   pullRequests: PullRequestPanelInfo[] | undefined,
+  owner: string,
+  repo: string,
 ): string {
   const own = state.tasks
     .filter((t) => t.node === node.id)
@@ -252,7 +256,7 @@ function tasksSection(
           '<div class="table-wrap"><table class="tasks">',
           "<thead><tr><th>Task</th><th>Step</th><th>Status</th><th>Model</th><th>Pull request</th><th>Summary</th></tr></thead>",
           "<tbody>",
-          ...own.map((t) => taskRow(t)),
+          ...own.map((t) => taskRow(t, owner, repo)),
           "</tbody></table></div>",
         ].join("\n");
   return [
@@ -302,7 +306,7 @@ function panelHeader(node: Node, cls: NodeClass, commit: PageCommit): string {
     '<div class="panel-head">',
     `<h1 data-panel-title>${escapeHtml(node.title)} <span class="id" data-node-id>${escapeHtml(node.id)}</span></h1>`,
     `<p>${classBadge(cls)} <span class="stage" data-stage>${escapeHtml(stage)}</span></p>`,
-    `<p><a href="${escapeHtml(nodeHref(node.id, commit.requestedRef))}">Open the full page</a> · <button type="button" data-panel-close>Close</button></p>`,
+    `<p><a href="${escapeHtml(nodeHref(commit.owner, commit.repo, node.id, commit.requestedRef))}">Open the full page</a> · <button type="button" data-panel-close>Close</button></p>`,
     "</div>",
   ].join("\n");
 }
@@ -322,9 +326,9 @@ export function renderNodePanel(
   return [
     `<div class="panel" data-node-panel-content data-node-panel-for="${escapeHtml(node.id)}">`,
     panelHeader(node, cls, commit),
-    needsSection(node, state, classes, pullRequests),
+    needsSection(node, state, classes, pullRequests, commit.owner, commit.repo),
     criteriaSection(node, state, children, commit),
-    tasksSection(node, state, pullRequests),
+    tasksSection(node, state, pullRequests, commit.owner, commit.repo),
     dependenciesSection(node, state, byId, classes),
     noteSection(node),
     "</div>",

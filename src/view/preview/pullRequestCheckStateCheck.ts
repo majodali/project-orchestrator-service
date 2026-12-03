@@ -212,6 +212,7 @@ function check(name: string, ok: boolean, detail = ""): void {
 
 async function main(): Promise<void> {
   process.env.VIEW_TOKEN = VIEW_TOKEN;
+  process.env.MCP_PROJECT = "majodali/project-orchestrator";
   delete process.env.MCP_AUTH_TOKEN;
 
   const repo = new InMemoryRepo();
@@ -241,7 +242,7 @@ async function main(): Promise<void> {
       { name: VIEW_COOKIE_NAME, value: cookieValue, url: base },
     ]);
     const page = await context.newPage();
-    await page.goto(`${base}/view`);
+    await page.goto(`${base}/view/majodali/project-orchestrator`);
 
     // Selects the node: the panel is fetched in the background and
     // injected beside the tree (appScript.ts), never server-rendered

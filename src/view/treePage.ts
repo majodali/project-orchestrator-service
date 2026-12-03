@@ -73,6 +73,7 @@ import {
   failedWatchesSection,
   nodeHref,
   nodePanelBasePath,
+  projectPath,
   treeSkeletonPath,
 } from "./parts.js";
 import type { FailedWatch } from "./mergeWatchFailures.js";
@@ -93,7 +94,7 @@ export function openMode(value: string | undefined): OpenMode {
  * still points at the full node page, so a middle-click, a modifier
  * click, or a request with no script running all still work. */
 function titleLink(n: Node, commit: PageCommit): string {
-  return `<a class="row-title" data-node-link data-select="${escapeHtml(n.id)}" href="${escapeHtml(nodeHref(n.id, commit.requestedRef))}">${escapeHtml(n.title)}</a> <span class="id" data-node-id>${escapeHtml(n.id)}</span>`;
+  return `<a class="row-title" data-node-link data-select="${escapeHtml(n.id)}" href="${escapeHtml(nodeHref(commit.owner, commit.repo, n.id, commit.requestedRef))}">${escapeHtml(n.title)}</a> <span class="id" data-node-id>${escapeHtml(n.id)}</span>`;
 }
 
 /** An author's free text, with its line breaks and blank lines shown
@@ -129,16 +130,16 @@ function decisionLine(d: Decision, commit: PageCommit): string {
   const answer =
     d.node === null
       ? ""
-      : ` <a href="${escapeHtml(nodeHref(d.node, commit.requestedRef))}#${escapeHtml(d.id)}">answer</a>`;
+      : ` <a href="${escapeHtml(nodeHref(commit.owner, commit.repo, d.node, commit.requestedRef))}#${escapeHtml(d.id)}">answer</a>`;
   return `<li data-open-decision="${escapeHtml(d.id)}"><span class="id">${escapeHtml(d.id)}</span> ${richSpan(d.question)}${dflt}${answer}</li>`;
 }
 
 /** A project decision, on no node, with the form that closes it. */
-function projectDecision(d: Decision): string {
+function projectDecision(d: Decision, owner: string, repo: string): string {
   const dflt = d.default
     ? ` <span class="note">Default: ${richSpan(d.default)}</span>`
     : "";
-  return `<li id="${escapeHtml(d.id)}" data-open-decision="${escapeHtml(d.id)}"><span class="id">${escapeHtml(d.id)}</span> ${richSpan(d.question)}${dflt}${decisionForm(d)}</li>`;
+  return `<li id="${escapeHtml(d.id)}" data-open-decision="${escapeHtml(d.id)}"><span class="id">${escapeHtml(d.id)}</span> ${richSpan(d.question)}${dflt}${decisionForm(d, owner, repo)}</li>`;
 }
 
 /** Counts over a node's subtree, the node itself included: the four
@@ -370,8 +371,11 @@ function renderTree(
   return [
     // `data-tree-base` (X3): the skeleton the script fetches on a
     // background update in place of the whole page
-    // (../view/appScript.ts; node P5-N020).
-    `<ul class="tree" data-tree data-tree-base="${escapeHtml(treeSkeletonPath(commit.owner, commit.repo))}">`,
+    // (../view/appScript.ts; node P5-N020). `data-project-path` (P2-N057):
+    // this project's own view base, so the script can build the mode
+    // links and scope its `localStorage` keys without a project
+    // argument of its own.
+    `<ul class="tree" data-tree data-tree-base="${escapeHtml(treeSkeletonPath(commit.owner, commit.repo))}" data-project-path="${escapeHtml(projectPath(commit.owner, commit.repo))}">`,
     ...state.nodes.filter((n) => n.parent === null).map((n) => visit(n, 0)),
     "</ul>",
   ].join("\n");
@@ -384,13 +388,14 @@ function modeLinks(mode: OpenMode, commit: PageCommit): string {
     all: "everything",
     roots: "roots only",
   };
+  const base = projectPath(commit.owner, commit.repo);
   const parts = OPEN_MODES.map((m) => {
     const params = new URLSearchParams();
     if (commit.requestedRef !== undefined)
       params.set("ref", commit.requestedRef);
     if (m !== "owner") params.set("open", m);
     const query = params.toString();
-    const href = query ? `/view?${query}` : "/view";
+    const href = query ? `${base}?${query}` : base;
     return m === mode
       ? `<strong data-open-mode="${m}">${labels[m]}</strong>`
       : `<a data-open-mode="${m}" href="${escapeHtml(href)}">${labels[m]}</a>`;
@@ -402,6 +407,8 @@ function summary(
   state: State,
   classes: Map<string, NodeClass>,
   openDecisions: Map<string, Decision[]>,
+  owner: string,
+  repo: string,
 ): string {
   // Counts are over the work nodes: check nodes count in no total.
   const count = (c: NodeClass): number =>
@@ -409,9 +416,9 @@ function summary(
       .length;
   const total = state.nodes.filter((n) => n.kind !== "check").length;
   const decisions = state.decisions.filter((d) => d.chosen === null).length;
-  const owner = count("gated");
+  const waitingOnOwner = count("gated");
   const parts = [
-    `<span data-count-owner="${owner}">${owner} node${owner === 1 ? "" : "s"} waiting on you</span>`,
+    `<span data-count-owner="${waitingOnOwner}">${waitingOnOwner} node${waitingOnOwner === 1 ? "" : "s"} waiting on you</span>`,
     `<span data-count-decisions="${decisions}">${decisions} open decision${decisions === 1 ? "" : "s"}</span>`,
     `<span data-count-ready="${count("actionable")}">${count("actionable")} ready to start</span>`,
     `<span data-count-flight="${count("in-flight")}">${count("in-flight")} in flight</span>`,
@@ -422,7 +429,7 @@ function summary(
   const project = openDecisions.get("") ?? [];
   const projectList =
     project.length > 0
-      ? `<p class="note">Project decisions, on no node:</p><ul class="decisions project" data-decisions-of="">${project.map(projectDecision).join("")}</ul>`
+      ? `<p class="note">Project decisions, on no node:</p><ul class="decisions project" data-decisions-of="">${project.map((d) => projectDecision(d, owner, repo)).join("")}</ul>`
       : "";
   return `<section data-summary><p class="counts">${parts.join(" · ")}</p>${projectList}</section>`;
 }
@@ -468,7 +475,7 @@ export function renderTreePage(
 ): string {
   const title = read.state ? `Plan: ${read.state.project}` : "Plan";
   const body: string[] = [
-    pageHeader(commit, "/view"),
+    pageHeader(commit, projectPath(commit.owner, commit.repo)),
     failedWatchesSection(failedWatches, commit),
     sourceLine(commit, commit.sha),
     "<main>",
@@ -506,7 +513,7 @@ export function renderTreePage(
   body.push(
     `<h1>${escapeHtml(title)}</h1>`,
     committedLine(commit, committed, commit.sha),
-    summary(state, classes, openDecisions),
+    summary(state, classes, openDecisions, commit.owner, commit.repo),
     '<div class="split">',
     "<section data-plan>",
     modeLinks(mode, commit),

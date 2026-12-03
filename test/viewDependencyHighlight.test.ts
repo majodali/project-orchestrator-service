@@ -6,6 +6,8 @@ import { node, stateJson } from "./support/states.js";
 import {
   FakeRepository,
   NOW,
+  OWNER,
+  REPO,
   SHA_A,
   attributeText,
   validCookie,
@@ -112,9 +114,10 @@ function afterOf(html: string, id: string): string[] | null {
 describe("the tree's dependency edges (P5-N023, X6)", () => {
   it("carries each shown node's direct `after` edges, among the shown nodes", async () => {
     const { res, html } = await (async () => {
-      const r = await appOver(repoWith(subtreeState())).request("/view", {
-        headers: { Cookie: validCookie() },
-      });
+      const r = await appOver(repoWith(subtreeState())).request(
+        `/view/${OWNER}/${REPO}`,
+        { headers: { Cookie: validCookie() } },
+      );
       return { res: r, html: await r.text() };
     })();
     expect(res.status).toBe(200);

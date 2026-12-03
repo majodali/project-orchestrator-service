@@ -257,6 +257,7 @@ async function checkPageSpansWidth(
 
 async function main(): Promise<void> {
   process.env.VIEW_TOKEN = VIEW_TOKEN;
+  process.env.MCP_PROJECT = "majodali/project-orchestrator";
   delete process.env.MCP_AUTH_TOKEN;
 
   const repo = new InMemoryRepo();
@@ -296,25 +297,25 @@ async function main(): Promise<void> {
       await checkPageSpansWidth(
         page,
         base,
-        "/view?open=all",
+        "/view/majodali/project-orchestrator?open=all",
         `${size.name} tree page`,
       );
       await checkPageSpansWidth(
         page,
         base,
-        "/view/node/P1-N002",
+        "/view/majodali/project-orchestrator/node/P1-N002",
         `${size.name} node page`,
       );
       await checkPageSpansWidth(
         page,
         base,
-        "/view/task/T001",
+        "/view/majodali/project-orchestrator/task/T001",
         `${size.name} task page`,
       );
 
       // 2. The tree and the panel: back on the tree page, select the
       // node so the panel is shown, then measure both (criterion 2).
-      await page.goto(`${base}/view?open=all`);
+      await page.goto(`${base}/view/majodali/project-orchestrator?open=all`);
       await page.click('a[data-select="P1-N002"]');
       await page.waitForFunction(
         () =>
@@ -388,7 +389,7 @@ async function main(): Promise<void> {
         { name: VIEW_COOKIE_NAME, value: cookieValue, url: base },
       ]);
       const page = await context.newPage();
-      await page.goto(`${base}/view?open=all`);
+      await page.goto(`${base}/view/majodali/project-orchestrator?open=all`);
       await page.click('a[data-select="P1-N002"]');
       await page.waitForFunction(
         () =>

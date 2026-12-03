@@ -134,6 +134,22 @@ export const VIEW_APP_SCRIPT = `(function () {
     return !!header && header.getAttribute("data-live") === "true";
   }
 
+  /** This page's own project base path, \`/view/<owner>/<repo>\`
+   * (P2-N057): the tree's own \`data-project-path\`. Every caller of
+   * this only runs where \`[data-tree]\` is present, the tree page. */
+  function projectPath() {
+    var tree = document.querySelector("[data-tree]");
+    return tree ? tree.getAttribute("data-project-path") : null;
+  }
+
+  /** The project-scoped poll path a live page's header carries
+   * (P2-N057), so several projects in one deployment each poll their
+   * own commit. */
+  function versionPath() {
+    var header = document.querySelector("header[data-version-path]");
+    return header ? header.getAttribute("data-version-path") : "/view/version";
+  }
+
   function currentSha() {
     var el = document.querySelector("[data-sha]");
     return el ? el.textContent.trim() : null;
@@ -181,9 +197,17 @@ export const VIEW_APP_SCRIPT = `(function () {
   var FOLD_STATE_KEY = "view-fold-state";
   var OPEN_MODES = ["owner", "active", "all", "roots"];
 
+  /** \`key\`, scoped to this deployment's several projects (P2-N057):
+   * one browser can hold folds and a last-seen SHA for more than one
+   * project, so each key carries the project path that set it. */
+  function scopedKey(key) {
+    var p = projectPath();
+    return p ? key + ":" + p : key;
+  }
+
   function loadFoldState() {
     try {
-      var raw = window.localStorage.getItem(FOLD_STATE_KEY);
+      var raw = window.localStorage.getItem(scopedKey(FOLD_STATE_KEY));
       return raw ? JSON.parse(raw) : null;
     } catch (e) {
       return null;
@@ -193,7 +217,7 @@ export const VIEW_APP_SCRIPT = `(function () {
   function saveFoldState(mode, folds) {
     try {
       window.localStorage.setItem(
-        FOLD_STATE_KEY,
+        scopedKey(FOLD_STATE_KEY),
         JSON.stringify({ mode: mode, folds: folds }),
       );
     } catch (e) {
@@ -236,7 +260,8 @@ export const VIEW_APP_SCRIPT = `(function () {
         params.delete("open");
         if (m !== "owner") params.set("open", m);
         var query = params.toString();
-        a.setAttribute("href", query ? "/view?" + query : "/view");
+        var base = projectPath() || "/view";
+        a.setAttribute("href", query ? base + "?" + query : base);
         a.textContent = el.textContent;
         el.parentNode.replaceChild(a, el);
       }
@@ -433,14 +458,14 @@ export const VIEW_APP_SCRIPT = `(function () {
       });
   }
 
-  /** One \`localStorage\` key for this deployment (D224): there is one
-   * project per deployment (P2-N054), so no owner/repo is needed in
-   * it. */
+  /** One \`localStorage\` key per project (D224; scoped per-project by
+   * P2-N057, several projects now sharing one deployment and one
+   * browser). */
   var LAST_SEEN_SHA_KEY = "view-last-seen-sha";
 
   function lastSeenSha() {
     try {
-      return window.localStorage.getItem(LAST_SEEN_SHA_KEY);
+      return window.localStorage.getItem(scopedKey(LAST_SEEN_SHA_KEY));
     } catch (e) {
       return null;
     }
@@ -448,7 +473,7 @@ export const VIEW_APP_SCRIPT = `(function () {
 
   function rememberSeenSha(sha) {
     try {
-      window.localStorage.setItem(LAST_SEEN_SHA_KEY, sha);
+      window.localStorage.setItem(scopedKey(LAST_SEEN_SHA_KEY), sha);
     } catch (e) {
       // No storage: every load looks like the first, which is safe.
     }
@@ -887,7 +912,7 @@ export const VIEW_APP_SCRIPT = `(function () {
 
   function poll() {
     if (!isLive()) return;
-    fetch("/view/version", { credentials: "same-origin" })
+    fetch(versionPath(), { credentials: "same-origin" })
       .then(function (res) {
         return res.ok ? res.json() : null;
       })

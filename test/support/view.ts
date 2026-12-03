@@ -54,8 +54,8 @@ export const NOW_SECONDS = Math.floor(NOW.getTime() / 1000);
  * test can move, and file content by SHA. It records every call.
  */
 export class FakeRepository implements CommitReader, GitWriter {
-  readonly owner = OWNER;
-  readonly repo = REPO;
+  readonly owner: string;
+  readonly repo: string;
   readonly defaultBranch = "main";
   readonly heads = new Map<string, string>();
   readonly files = new Map<string, Map<string, string>>();
@@ -64,6 +64,13 @@ export class FakeRepository implements CommitReader, GitWriter {
   /** Runs after each resolution: lets a test move a head mid-page. */
   afterResolve: (() => void) | undefined;
   failRead: { path: string; status: number } | undefined;
+
+  /** Defaults to the one project every other test fixture here
+   * assumes; a second project (P2-N057) names its own. */
+  constructor(owner: string = OWNER, repo: string = REPO) {
+    this.owner = owner;
+    this.repo = repo;
+  }
 
   setFile(sha: string, path: string, content: string): void {
     const atSha = this.files.get(sha) ?? new Map<string, string>();

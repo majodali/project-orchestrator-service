@@ -14,6 +14,8 @@ import {
   FakePullRequests,
   FakeRepository,
   NOW,
+  OWNER,
+  REPO,
   SHA_A,
   attributeText,
   expectViewHeaders,
@@ -130,30 +132,40 @@ afterEach(() => {
 
 describe("the forms on the pages", () => {
   it("puts the closing form under an open decision, the default preselected, and none under a closed one", async () => {
-    const { html } = await get(appOver(repoWith()), "/view/node/P1-N003");
+    const { html } = await get(
+      appOver(repoWith()),
+      `/view/${OWNER}/${REPO}/node/P1-N003`,
+    );
     expect(html).toContain('data-decision-form="D001"');
-    expect(html).toContain('action="/view/decision/D001/close"');
+    expect(html).toContain(
+      `action="/view/${OWNER}/${REPO}/decision/D001/close"`,
+    );
     expect(html).toMatch(
       /<input type="radio" name="chosen" value="git" checked> <span class="pre">git<\/span> <span class="note">\(the default\)<\/span>/,
     );
     expect(html).toContain('name="chosen" value="__other__"');
     expect(html).toContain('name="standing"');
-    const closed = await get(appOver(repoWith()), "/view/node/P1-N002");
+    const closed = await get(
+      appOver(repoWith()),
+      `/view/${OWNER}/${REPO}/node/P1-N002`,
+    );
     expect(closed.html).not.toContain("data-decision-form");
   });
 
   it("offers each lifecycle action open on a node, and none on a node with none", async () => {
     const app = appOver(repoWith());
-    const gated = await get(app, "/view/node/P1-N003");
+    const gated = await get(app, `/view/${OWNER}/${REPO}/node/P1-N003`);
     expect(attributeText(gated.html, "data-actions")).toContain(
       "Lift the hold",
     );
     expect(gated.html).toContain('data-node-action="lift-hold"');
-    expect(gated.html).toContain('action="/view/node/P1-N003/action"');
-    const approve = await get(app, "/view/node/P1-N008");
+    expect(gated.html).toContain(
+      `action="/view/${OWNER}/${REPO}/node/P1-N003/action"`,
+    );
+    const approve = await get(app, `/view/${OWNER}/${REPO}/node/P1-N008`);
     expect(approve.html).toContain('data-node-action="approve-start"');
     expect(approve.html).not.toContain('data-node-action="lift-hold"');
-    const done = await get(app, "/view/node/P1-N002");
+    const done = await get(app, `/view/${OWNER}/${REPO}/node/P1-N002`);
     expect(done.html).not.toContain("data-actions");
   });
 
@@ -161,7 +173,10 @@ describe("the forms on the pages", () => {
     const state = sampleState();
     state.nodes.find((n) => n.id === "P1-N004")!.stage = "verifying";
     state.tasks = state.tasks.filter((t) => t.node !== "P1-N004");
-    const { html } = await get(appOver(repoWith(state)), "/view/node/P1-N004");
+    const { html } = await get(
+      appOver(repoWith(state)),
+      `/view/${OWNER}/${REPO}/node/P1-N004`,
+    );
     expect(html).toContain('data-node-action="accept-review"');
   });
 
@@ -179,10 +194,17 @@ describe("the forms on the pages", () => {
       standing: false,
       source: null,
     });
-    const { html } = await get(appOver(repoWith(state)), "/view");
-    expect(html).toContain('href="/view/node/P1-N003#D001">answer</a>');
+    const { html } = await get(
+      appOver(repoWith(state)),
+      `/view/${OWNER}/${REPO}`,
+    );
+    expect(html).toContain(
+      `href="/view/${OWNER}/${REPO}/node/P1-N003#D001">answer</a>`,
+    );
     expect(html).toContain('data-decision-form="D009"');
-    expect(html).toContain('action="/view/decision/D009/close"');
+    expect(html).toContain(
+      `action="/view/${OWNER}/${REPO}/decision/D009/close"`,
+    );
   });
 });
 
@@ -218,7 +240,7 @@ describe("nodeActionSentence", () => {
 
   it("shows the sentence beside the button on the node page", async () => {
     const app = appOver(repoWith());
-    const onNodePage = await get(app, "/view/node/P1-N003");
+    const onNodePage = await get(app, `/view/${OWNER}/${REPO}/node/P1-N003`);
     expect(onNodePage.html).toContain(
       'data-action-sentence="lift-hold">P1-N003 then decision D001 is open on it',
     );
@@ -229,10 +251,14 @@ describe("closing a decision", () => {
   it("commits the chosen option with today's date and the note, appends the journal event, and answers the changed node's panel and page in place, with no whole page served", async () => {
     const repo = repoWith();
     const app = appOver(repo);
-    const { res, data } = await postJson(app, "/view/decision/D001/close", {
-      chosen: "git",
-      note: "git is the only state",
-    });
+    const { res, data } = await postJson(
+      app,
+      `/view/${OWNER}/${REPO}/decision/D001/close`,
+      {
+        chosen: "git",
+        note: "git is the only state",
+      },
+    );
     expect(res.status).toBe(200);
     expectViewHeaders(res);
     const sha = repo.heads.get("main")!;
@@ -275,7 +301,7 @@ describe("closing a decision", () => {
 
   it("takes another answer from the text field, and the standing flag", async () => {
     const repo = repoWith();
-    await post(appOver(repo), "/view/decision/D001/close", {
+    await post(appOver(repo), `/view/${OWNER}/${REPO}/decision/D001/close`, {
       chosen: "__other__",
       other: "a file in S3",
       standing: "yes",
@@ -303,7 +329,7 @@ describe("closing a decision", () => {
     const repo = repoWith(state);
     const { res, data } = await postJson(
       appOver(repo),
-      "/view/decision/D009/close",
+      `/view/${OWNER}/${REPO}/decision/D009/close`,
       { chosen: "main" },
     );
     expect(res.status).toBe(200);
@@ -318,22 +344,34 @@ describe("closing a decision", () => {
   it("refuses an empty answer, an unknown decision and a closed one, committing nothing", async () => {
     const repo = repoWith();
     const app = appOver(repo);
-    const empty = await post(app, "/view/decision/D001/close", {
-      chosen: "__other__",
-      other: "  ",
-    });
+    const empty = await post(
+      app,
+      `/view/${OWNER}/${REPO}/decision/D001/close`,
+      {
+        chosen: "__other__",
+        other: "  ",
+      },
+    );
     expect(empty.res.status).toBe(400);
     expect(textOf(empty.html)).toContain("Nothing was committed");
-    const unknown = await post(app, "/view/decision/D999/close", {
-      chosen: "x",
-    });
+    const unknown = await post(
+      app,
+      `/view/${OWNER}/${REPO}/decision/D999/close`,
+      {
+        chosen: "x",
+      },
+    );
     expect(unknown.res.status).toBe(404);
     expect(attributeText(unknown.html, "data-error")).toBe(
       "no decision D999. Nothing was committed.",
     );
-    const closed = await post(app, "/view/decision/RU-001/close", {
-      chosen: "x",
-    });
+    const closed = await post(
+      app,
+      `/view/${OWNER}/${REPO}/decision/RU-001/close`,
+      {
+        chosen: "x",
+      },
+    );
     expect(closed.res.status).toBe(404);
     expect(textOf(closed.html)).toContain("already closed");
     expect(repo.commits).toHaveLength(0);
@@ -344,10 +382,14 @@ describe("acting on a node", () => {
   it("lifts a hold, with the note as the reason, and answers the changed node's panel and page naming the commit, with no whole page served", async () => {
     const repo = repoWith();
     const app = appOver(repo);
-    const { res, data } = await postJson(app, "/view/node/P1-N003/action", {
-      action: "lift-hold",
-      note: "plan reviewed",
-    });
+    const { res, data } = await postJson(
+      app,
+      `/view/${OWNER}/${REPO}/node/P1-N003/action`,
+      {
+        action: "lift-hold",
+        note: "plan reviewed",
+      },
+    );
     expect(res.status).toBe(200);
     const sha = repo.heads.get("main")!;
     expect(data.sha).toBe(sha);
@@ -369,7 +411,7 @@ describe("acting on a node", () => {
 
   it("approves a start: the node then starts automatically", async () => {
     const repo = repoWith();
-    await post(appOver(repo), "/view/node/P1-N008/action", {
+    await post(appOver(repo), `/view/${OWNER}/${REPO}/node/P1-N008/action`, {
       action: "approve-start",
     });
     const n = stateAtHead(repo).nodes.find((x) => x.id === "P1-N008")!;
@@ -382,7 +424,7 @@ describe("acting on a node", () => {
     state.nodes.find((n) => n.id === "P1-N004")!.stage = "verifying";
     state.tasks = state.tasks.filter((t) => t.node !== "P1-N004");
     const repo = repoWith(state);
-    await post(appOver(repo), "/view/node/P1-N004/action", {
+    await post(appOver(repo), `/view/${OWNER}/${REPO}/node/P1-N004/action`, {
       action: "accept-review",
     });
     const n = stateAtHead(repo).nodes.find((x) => x.id === "P1-N004")!;
@@ -415,9 +457,13 @@ describe("acting on a node", () => {
       now: () => NOW,
     });
     const app = createApp({ view: { reader: repo, store, now: () => NOW } });
-    const { res, html } = await post(app, "/view/node/P1-N001/action", {
-      action: "accept-review",
-    });
+    const { res, html } = await post(
+      app,
+      `/view/${OWNER}/${REPO}/node/P1-N001/action`,
+      {
+        action: "accept-review",
+      },
+    );
     expect(res.status).toBe(422);
     expectViewHeaders(res);
     expect(attributeText(html, "data-error")).toContain(
@@ -425,24 +471,32 @@ describe("acting on a node", () => {
     );
     expect(attributeText(html, "data-error")).toContain("violation 3");
     expect(repo.commits).toHaveLength(0);
-    expect(html).toContain('href="/view/node/P1-N001"');
+    expect(html).toContain(`href="/view/${OWNER}/${REPO}/node/P1-N001"`);
   });
 
   it("refuses an action it does not offer and an unknown node, committing nothing", async () => {
     const repo = repoWith();
     const app = appOver(repo);
-    const bad = await post(app, "/view/node/P1-N003/action", {
+    const bad = await post(app, `/view/${OWNER}/${REPO}/node/P1-N003/action`, {
       action: "delete",
     });
     expect(bad.res.status).toBe(400);
-    const missing = await post(app, "/view/node/P9-N999/action", {
-      action: "lift-hold",
-    });
+    const missing = await post(
+      app,
+      `/view/${OWNER}/${REPO}/node/P9-N999/action`,
+      {
+        action: "lift-hold",
+      },
+    );
     expect(missing.res.status).toBe(404);
     // A hold already lifted: nothing differs, so nothing to change.
-    const nothing = await post(app, "/view/node/P1-N004/action", {
-      action: "lift-hold",
-    });
+    const nothing = await post(
+      app,
+      `/view/${OWNER}/${REPO}/node/P1-N004/action`,
+      {
+        action: "lift-hold",
+      },
+    );
     expect(nothing.res.status).toBe(404);
     expect(textOf(nothing.html)).toContain("nothing to change");
     expect(repo.commits).toHaveLength(0);
@@ -460,7 +514,7 @@ describe("acting on a node", () => {
     };
     const { res, html } = await post(
       appOver(repo),
-      "/view/node/P1-N003/action",
+      `/view/${OWNER}/${REPO}/node/P1-N003/action`,
       { action: "lift-hold" },
     );
     expect(res.status).toBe(409);
@@ -472,11 +526,14 @@ describe("acting on a node", () => {
 describe("what a write route refuses before reading anything", () => {
   it("sends a request without the cookie to sign in", async () => {
     const repo = repoWith();
-    const res = await appOver(repo).request("/view/decision/D001/close", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: "chosen=git",
-    });
+    const res = await appOver(repo).request(
+      `/view/${OWNER}/${REPO}/decision/D001/close`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: "chosen=git",
+      },
+    );
     expect(res.status).toBe(303);
     expect(res.headers.get("Location")).toBe("/view/sign-in");
     expect(repo.commits).toHaveLength(0);
@@ -487,7 +544,7 @@ describe("what a write route refuses before reading anything", () => {
     const app = appOver(repo);
     const foreign = await post(
       app,
-      "/view/node/P1-N003/action",
+      `/view/${OWNER}/${REPO}/node/P1-N003/action`,
       { action: "lift-hold" },
       { Origin: "https://evil.example" },
     );
@@ -495,7 +552,7 @@ describe("what a write route refuses before reading anything", () => {
     expectViewHeaders(foreign.res);
     const marked = await post(
       app,
-      "/view/node/P1-N003/action",
+      `/view/${OWNER}/${REPO}/node/P1-N003/action`,
       { action: "lift-hold" },
       { "Sec-Fetch-Site": "cross-site", Origin: "http://localhost" },
     );
@@ -505,7 +562,7 @@ describe("what a write route refuses before reading anything", () => {
     // posting under `Referrer-Policy: no-referrer` sends `Origin: null`.
     const same = await post(
       app,
-      "/view/node/P1-N003/action",
+      `/view/${OWNER}/${REPO}/node/P1-N003/action`,
       { action: "lift-hold" },
       { "Sec-Fetch-Site": "same-origin", Origin: "null" },
     );
@@ -513,7 +570,7 @@ describe("what a write route refuses before reading anything", () => {
     expect(repo.commits).toHaveLength(1);
     const plain = await post(
       app,
-      "/view/node/P1-N008/action",
+      `/view/${OWNER}/${REPO}/node/P1-N008/action`,
       { action: "approve-start" },
       { Origin: "http://localhost" },
     );
@@ -523,12 +580,15 @@ describe("what a write route refuses before reading anything", () => {
 
   it("accepts no method but POST on a write path, and no POST on a read path", async () => {
     const app = appOver(repoWith());
-    const read = await app.request("/view/decision/D001/close", {
-      headers: { Cookie: validCookie() },
-    });
+    const read = await app.request(
+      `/view/${OWNER}/${REPO}/decision/D001/close`,
+      {
+        headers: { Cookie: validCookie() },
+      },
+    );
     expect(read.status).toBe(405);
     expect(read.headers.get("Allow")).toBe("POST");
-    const write = await app.request("/view/node/P1-N003", {
+    const write = await app.request(`/view/${OWNER}/${REPO}/node/P1-N003`, {
       method: "POST",
       headers: { Cookie: validCookie() },
     });

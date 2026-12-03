@@ -26,18 +26,26 @@ import {
   richText,
   type RepoCoordinates,
 } from "./html.js";
-import type { PullRequestPanelInfo } from "./parts.js";
+import { projectPath, type PullRequestPanelInfo } from "./parts.js";
 
 /** The value of the `chosen` radio that takes the answer from the
  * `other` text field. */
 export const OTHER_ANSWER = "__other__";
 
-export function decisionClosePath(id: string): string {
-  return `/view/decision/${encodeURIComponent(id)}/close`;
+export function decisionClosePath(
+  owner: string,
+  repo: string,
+  id: string,
+): string {
+  return `${projectPath(owner, repo)}/decision/${encodeURIComponent(id)}/close`;
 }
 
-export function nodeActionPath(id: string): string {
-  return `/view/node/${encodeURIComponent(id)}/action`;
+export function nodeActionPath(
+  owner: string,
+  repo: string,
+  id: string,
+): string {
+  return `${projectPath(owner, repo)}/node/${encodeURIComponent(id)}/action`;
 }
 
 function radio(
@@ -54,7 +62,7 @@ function radio(
  * default marked and preselected, another answer as free text, a
  * one-line note, and the standing flag.
  */
-export function decisionForm(d: Decision): string {
+export function decisionForm(d: Decision, owner: string, repo: string): string {
   if (d.chosen !== null) return "";
   const choices: string[] = [];
   const options = [...d.options];
@@ -82,7 +90,7 @@ export function decisionForm(d: Decision): string {
     ),
   );
   return [
-    `<form class="decide" method="post" action="${decisionClosePath(d.id)}" data-decision-form="${escapeHtml(d.id)}">`,
+    `<form class="decide" method="post" action="${decisionClosePath(owner, repo, d.id)}" data-decision-form="${escapeHtml(d.id)}">`,
     `<div class="choices">${choices.join("")}</div>`,
     `<p><input type="text" name="note" size="60" maxlength="500" placeholder="A one-line note, optional" aria-label="Note"></p>`,
     `<p><label class="choice"><input type="checkbox" name="standing" value="yes"> Standing: decides the same question again without asking</label></p>`,
@@ -169,6 +177,8 @@ export function nodeActionSentence(
 export function nodeActionForms(
   node: Node,
   state: State,
+  owner: string,
+  repo: string,
   pullRequests?: readonly PullRequestPanelInfo[],
 ): string {
   const actions = nodeActions(node);
@@ -176,7 +186,7 @@ export function nodeActionForms(
   return actions
     .map((action: NodeAction) =>
       [
-        `<form class="act" method="post" action="${nodeActionPath(node.id)}" data-node-action="${action}">`,
+        `<form class="act" method="post" action="${nodeActionPath(owner, repo, node.id)}" data-node-action="${action}">`,
         `<input type="hidden" name="action" value="${action}">`,
         `<input type="text" name="note" size="40" maxlength="500" placeholder="A one-line note, optional" aria-label="Note">`,
         `<button type="submit">${escapeHtml(NODE_ACTION_LABELS[action])}</button>`,
@@ -188,8 +198,13 @@ export function nodeActionForms(
 }
 
 /** The node page's "Actions" section: the forms, under their heading. */
-export function nodeActionsSection(node: Node, state: State): string {
-  const forms = nodeActionForms(node, state);
+export function nodeActionsSection(
+  node: Node,
+  state: State,
+  owner: string,
+  repo: string,
+): string {
+  const forms = nodeActionForms(node, state, owner, repo);
   if (forms === "") return "";
   return [
     "<section data-actions>",

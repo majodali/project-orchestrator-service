@@ -24,6 +24,8 @@ import {
   FakePullRequests,
   FakeRepository,
   NOW,
+  OWNER,
+  REPO,
   SHA_A,
   attributeText,
   validCookie,
@@ -225,9 +227,12 @@ describe("a hold or a park above", () => {
   it("shows what pauses a node in the tree", async () => {
     const state = plan();
     state.nodes[3]!.stage = "parked";
-    const res = await appOver(repoWith(state)).request("/view?open=all", {
-      headers: { Cookie: validCookie() },
-    });
+    const res = await appOver(repoWith(state)).request(
+      `/view/${OWNER}/${REPO}?open=all`,
+      {
+        headers: { Cookie: validCookie() },
+      },
+    );
     const html = await res.text();
     expect(html).toContain('data-paused-by="P2-N001"');
     expect(html).toContain("paused by Another line (P2-N001), parked");
@@ -535,7 +540,7 @@ describe("done needs the pull request merged", () => {
     await built(app);
     prs.set(PR, { mergeableState: "dirty" });
     const post = () =>
-      app.request("/view/node/P1-N002/action", {
+      app.request(`/view/${OWNER}/${REPO}/node/P1-N002/action`, {
         method: "POST",
         headers: {
           Cookie: validCookie(),
@@ -754,14 +759,17 @@ describe("GitHub's own answer in a refused merge (P2-N163)", () => {
       reason: "accepted",
       stage: "done",
     });
-    const viewAnswer = await app.request("/view/node/P1-N002/action", {
-      method: "POST",
-      headers: {
-        Cookie: validCookie(),
-        "Content-Type": "application/x-www-form-urlencoded",
+    const viewAnswer = await app.request(
+      `/view/${OWNER}/${REPO}/node/P1-N002/action`,
+      {
+        method: "POST",
+        headers: {
+          Cookie: validCookie(),
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: "action=accept-review",
       },
-      body: "action=accept-review",
-    });
+    );
     const rawAnswer =
       "GitHub's own answer: mergeable false, mergeable_state dirty.";
     expect(toolAnswer.content[0]!.text).toContain(rawAnswer);
@@ -894,14 +902,17 @@ describe("a superseded pull request left out of a node's merge (P2-N146)", () =>
     const app = appOver(repo, prs);
     await rework(app);
     prs.set(PR_OLD, { open: false, merged: false });
-    const res = await app.request("/view/node/P1-N002/action", {
-      method: "POST",
-      headers: {
-        Cookie: validCookie(),
-        "Content-Type": "application/x-www-form-urlencoded",
+    const res = await app.request(
+      `/view/${OWNER}/${REPO}/node/P1-N002/action`,
+      {
+        method: "POST",
+        headers: {
+          Cookie: validCookie(),
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: "action=accept-review",
       },
-      body: "action=accept-review",
-    });
+    );
     expect(res.status).toBe(200);
     expect(prs.merges).toEqual([PR_NEW]);
     expect(stateAtHead(repo).nodes.find((n) => n.id === "P1-N002")!.stage).toBe(
@@ -1108,14 +1119,17 @@ describe("close validated before its pull request is merged (P4-N073)", () => {
       return original(request);
     };
 
-    const res = await app.request("/view/node/P1-N002/action", {
-      method: "POST",
-      headers: {
-        Cookie: validCookie(),
-        "Content-Type": "application/x-www-form-urlencoded",
+    const res = await app.request(
+      `/view/${OWNER}/${REPO}/node/P1-N002/action`,
+      {
+        method: "POST",
+        headers: {
+          Cookie: validCookie(),
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: "action=accept-review",
       },
-      body: "action=accept-review",
-    });
+    );
     expect(res.status).toBe(422);
     const text = await res.text();
     expect(prs.merges).toEqual([PR]);
@@ -1320,7 +1334,7 @@ describe("the commit's check status in the view", () => {
       const app = createApp({
         view: { reader: repo, store, checks, now: () => NOW },
       });
-      const res = await app.request("/view", {
+      const res = await app.request(`/view/${OWNER}/${REPO}`, {
         headers: { Cookie: validCookie() },
       });
       return res.text();
@@ -1394,7 +1408,7 @@ describe("task_cost", () => {
     // costSource already existed, so this second record only changes
     // its value, never its position: still canonical.
     expect(isCanonical(repo)).toBe(true);
-    const page = await app.request("/view/task/T001", {
+    const page = await app.request(`/view/${OWNER}/${REPO}/task/T001`, {
       headers: { Cookie: validCookie() },
     });
     expect(await page.text()).toContain("2000 in, 500 out (headless)");
@@ -1550,14 +1564,17 @@ describe("a session's write needs a task", () => {
     state.nodes[1]!.hold = { kind: "gated", reason: "owner review" };
     const repo = repoWith(state);
     const app = appOver(repo);
-    const lifted = await app.request("/view/node/P1-N002/action", {
-      method: "POST",
-      headers: {
-        Cookie: validCookie(),
-        "Content-Type": "application/x-www-form-urlencoded",
+    const lifted = await app.request(
+      `/view/${OWNER}/${REPO}/node/P1-N002/action`,
+      {
+        method: "POST",
+        headers: {
+          Cookie: validCookie(),
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: "action=lift-hold",
       },
-      body: "action=lift-hold",
-    });
+    );
     expect(lifted.status).toBe(200);
     const opened = await raw(app, "task_open", {
       nodeId: "P1-N002",

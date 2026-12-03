@@ -404,6 +404,7 @@ function sameMarks(
 
 async function main(): Promise<void> {
   process.env.VIEW_TOKEN = VIEW_TOKEN;
+  process.env.MCP_PROJECT = "majodali/project-orchestrator";
   delete process.env.MCP_AUTH_TOKEN;
 
   const repo = new InMemoryRepo();
@@ -439,7 +440,7 @@ async function main(): Promise<void> {
     // The open tab: stays on the first commit until each background
     // patch below.
     const page = await context.newPage();
-    await page.goto(`${base}/view?open=all`);
+    await page.goto(`${base}/view/majodali/project-orchestrator?open=all`);
     await page.waitForFunction(
       () => !!document.querySelector('li[data-node="P1-N013"]'),
       undefined,
@@ -448,7 +449,8 @@ async function main(): Promise<void> {
 
     // 1, 2 and 4: the commit with all four transitions.
     const responsePromise = page.waitForResponse(
-      (res) => /\/view(\/[^/]+\/[^/]+\/api\/tree)?$/.test(res.url()),
+      (res) =>
+        /\/majodali\/project-orchestrator(\/api\/tree)?$/.test(res.url()),
       { timeout: 8_000 },
     );
     commit(repo, 2);
@@ -478,7 +480,7 @@ async function main(): Promise<void> {
     const patched = await marks(page);
 
     const freshPage = await context.newPage();
-    await freshPage.goto(`${base}/view?open=all`);
+    await freshPage.goto(`${base}/view/majodali/project-orchestrator?open=all`);
     await freshPage.waitForFunction(
       () => !!document.querySelector('li[data-node="P1-N013"]'),
       undefined,
@@ -556,7 +558,9 @@ async function main(): Promise<void> {
 
     const lapsed = await marks(page);
     const freshLapsed = await context.newPage();
-    await freshLapsed.goto(`${base}/view?open=all`);
+    await freshLapsed.goto(
+      `${base}/view/majodali/project-orchestrator?open=all`,
+    );
     await freshLapsed.waitForFunction(
       () => !!document.querySelector('li[data-node="P1-N013"]'),
       undefined,
