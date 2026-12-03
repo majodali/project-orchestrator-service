@@ -106,6 +106,7 @@ class FixedPullRequestDetails implements PullRequestDetails {
         title: "The panel reordered",
         description: "",
         headSha: HEAD_SHA,
+        mergeCommitSha: null,
         open: true,
         merged: false,
         mergeable: false,
