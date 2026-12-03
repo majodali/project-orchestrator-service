@@ -73,9 +73,10 @@ describe("V18 — the template", () => {
         // every registered path has a route key. Widened again by
         // P2-N057 for the view's own project paths and the old
         // single-project node and task paths it keeps as a redirect,
-        // and by P5-N048 for the project select's own target.
+        // by P5-N048 for the project select's own target, and by
+        // P5-N056 for a showcase entry's own bytes.
         expect(key).toMatch(
-          /^(GET \/view|GET \/view\/sign-in|POST \/view\/sign-in|GET \/view\/node\/\{nodeId\}|GET \/view\/task\/\{taskId\}|GET \/view\/app\.js|GET \/view\/version|GET \/view\/go|POST \/view\/\{owner\}\/\{repo\}\/decision\/\{id\}\/close|POST \/view\/\{owner\}\/\{repo\}\/node\/\{id\}\/action|GET \/view\/\{proxy\+\}|GET \/view\/\{owner\}\/\{repo\}|GET \/view\/\{owner\}\/\{repo\}\/node\/\{id\}|GET \/view\/\{owner\}\/\{repo\}\/task\/\{id\}|GET \/view\/\{owner\}\/\{repo\}\/version|GET \/view\/\{owner\}\/\{repo\}\/api\/node\/\{id\}|GET \/view\/\{owner\}\/\{repo\}\/api\/changed-since\/\{sha\}|GET \/view\/\{owner\}\/\{repo\}\/api\/tree)$/,
+          /^(GET \/view|GET \/view\/sign-in|POST \/view\/sign-in|GET \/view\/node\/\{nodeId\}|GET \/view\/task\/\{taskId\}|GET \/view\/app\.js|GET \/view\/version|GET \/view\/go|POST \/view\/\{owner\}\/\{repo\}\/decision\/\{id\}\/close|POST \/view\/\{owner\}\/\{repo\}\/node\/\{id\}\/action|GET \/view\/\{proxy\+\}|GET \/view\/\{owner\}\/\{repo\}|GET \/view\/\{owner\}\/\{repo\}\/node\/\{id\}|GET \/view\/\{owner\}\/\{repo\}\/task\/\{id\}|GET \/view\/\{owner\}\/\{repo\}\/version|GET \/view\/\{owner\}\/\{repo\}\/api\/node\/\{id\}|GET \/view\/\{owner\}\/\{repo\}\/api\/changed-since\/\{sha\}|GET \/view\/\{owner\}\/\{repo\}\/api\/tree|GET \/view\/\{owner\}\/\{repo\}\/showcase\/\{taskId\}\/\{token\}\/\{path\+\})$/,
         );
       }
     }

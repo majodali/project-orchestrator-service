@@ -50,6 +50,11 @@ export interface PullRequestState {
   /** The name of the branch this pull request merges into (P2-N165):
    * where the rules evaluation for a `blocked` reading is read. */
   baseRef: string;
+  /** GitHub's `merge_commit_sha`: the commit the merge landed as, once
+   * `merged` is true; null before then (P5-N056, criterion 2 — the
+   * showcase reads a merged task's files here, never at `headSha`,
+   * which the base branch may have moved past). */
+  mergeCommitSha: string | null;
 }
 
 export interface PullRequests {
@@ -417,6 +422,7 @@ export class GithubAppPullRequests implements PullRequests {
       mergeable_state?: string;
       head: { sha: string };
       base: { ref: string };
+      merge_commit_sha?: string | null;
     };
     return {
       ref,
@@ -427,6 +433,8 @@ export class GithubAppPullRequests implements PullRequests {
       mergeableState: body.mergeable_state ?? "unknown",
       headSha: body.head.sha,
       baseRef: body.base.ref,
+      mergeCommitSha:
+        body.merged === true ? (body.merge_commit_sha ?? null) : null,
     };
   }
 

@@ -115,3 +115,79 @@ export function viewTokenMatches(
 ): boolean {
   return safeEqual(submitted, viewToken);
 }
+
+/** The fixed label the showcase link's key is derived over, distinct
+ * from the view cookie's own (P5-N056): a showcase entry's HTML is
+ * served sandboxed (criterion 3), so its own requests, and a sibling
+ * file's it loads by a relative link (criterion 4), carry no cookie —
+ * the browser treats a sandboxed document's origin as opaque, and an
+ * opaque origin's requests as cross-site, which `SameSite=Strict`
+ * excludes. The link the node panel renders carries this signed,
+ * short-lived token instead, placed ahead of the repository path in
+ * the URL so an unmodified relative reference still carries it (the
+ * part of the path a relative reference replaces is only the last
+ * segment). */
+export const SHOWCASE_LINK_KEY_LABEL =
+  "project-orchestrator-service showcase link key v1";
+/** How long a showcase link is good for, once rendered into the node
+ * panel (P5-N056): long enough to read a report, short enough that a
+ * leaked link (a log, a browser history) stops working soon. */
+export const SHOWCASE_LINK_MAX_AGE_SECONDS = 2 * 60 * 60;
+
+function showcaseLinkKey(viewToken: string): Buffer {
+  return createHmac("sha256", viewToken)
+    .update(SHOWCASE_LINK_KEY_LABEL)
+    .digest();
+}
+
+function showcaseLinkSignature(
+  viewToken: string,
+  owner: string,
+  repo: string,
+  taskId: string,
+  expiresAt: number,
+): string {
+  return createHmac("sha256", showcaseLinkKey(viewToken))
+    .update(`${COOKIE_VERSION}.${owner}/${repo}.${taskId}.${expiresAt}`)
+    .digest("base64url");
+}
+
+/** A showcase link's token: expiry and signature, scoped to one task
+ * in one repository — not to any one entry or path, so a relative
+ * reference between two showcase files of the same task still
+ * resolves under it (criterion 4). */
+export function signShowcaseToken(
+  viewToken: string,
+  owner: string,
+  repo: string,
+  taskId: string,
+  nowSeconds: number,
+): string {
+  const expiresAt = nowSeconds + SHOWCASE_LINK_MAX_AGE_SECONDS;
+  return `${expiresAt}.${showcaseLinkSignature(viewToken, owner, repo, taskId, expiresAt)}`;
+}
+
+/** True only for a token signed under the current view token, for
+ * this exact `owner/repo` and `taskId`, whose expiry has not passed
+ * and lies no further ahead than one link's lifetime. */
+export function verifyShowcaseToken(
+  viewToken: string,
+  token: string | undefined,
+  owner: string,
+  repo: string,
+  taskId: string,
+  nowSeconds: number,
+): boolean {
+  if (!token) return false;
+  const parts = token.split(".");
+  if (parts.length !== 2) return false;
+  const [expiresText, presented] = parts as [string, string];
+  if (!/^[0-9]{1,12}$/.test(expiresText)) return false;
+  const expiresAt = Number.parseInt(expiresText, 10);
+  if (expiresAt <= nowSeconds) return false;
+  if (expiresAt > nowSeconds + SHOWCASE_LINK_MAX_AGE_SECONDS) return false;
+  return safeEqual(
+    presented,
+    showcaseLinkSignature(viewToken, owner, repo, taskId, expiresAt),
+  );
+}

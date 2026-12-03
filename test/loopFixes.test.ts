@@ -1182,6 +1182,7 @@ describe("GithubAppPullRequests", () => {
       mergeableState: "clean",
       headSha: "abc",
       baseRef: "main",
+      mergeCommitSha: null,
     });
     expect(await client.merge(PR, "abc")).toEqual({ sha: "m1" });
     expect(calls[1]).toEqual({

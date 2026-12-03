@@ -126,6 +126,7 @@ import {
   getDefaultGitWriter,
   getDefaultPullRequestDetails,
   getDefaultPullRequests,
+  getDefaultShowcaseFiles,
 } from "../planRegister/defaultFetcher.js";
 import { findProject, loadProjectList, parseProjectId } from "../projects.js";
 import type { Project } from "../projects.js";
@@ -143,8 +144,16 @@ import {
   ensureMerged,
   mergeableStateReason,
   mergeRefusalRawText,
+  parsePullRequestRef,
   type PullRequests,
 } from "../planRegister/pullRequests.js";
+import {
+  ShowcaseFileNotFoundError,
+  ShowcaseFileTooLargeError,
+  SHOWCASE_MAX_BYTES,
+  type ShowcaseFileReader,
+} from "../planRegister/showcaseFiles.js";
+import { showcasePathProblem, type ShowcaseEntry } from "../model/schema.js";
 import type {
   PullRequestDetails,
   PullRequestDetailsAnswer,
@@ -213,6 +222,8 @@ import { buildSkeleton } from "./treeSkeleton.js";
 import {
   VIEW_COOKIE_NAME,
   loadViewTokenConfig,
+  signShowcaseToken,
+  verifyShowcaseToken,
   verifyViewCookie,
   viewCookieHeader,
   viewTokenMatches,
@@ -231,6 +242,7 @@ export interface ProjectOverride {
   pullRequestDetails?: PullRequestDetails;
   checks?: CommitChecks;
   fire?: FireRuntime;
+  showcaseFiles?: ShowcaseFileReader;
 }
 
 export interface ViewOptions {
@@ -261,12 +273,22 @@ export interface ViewOptions {
   /** Test-only: per-project overrides, for a test over more than one
    * project (P2-N057). */
   projects?: ProjectOverride[];
+  /** Test-only: the showcase file reader (P5-N056). Production uses
+   * the App. Not per-project: it takes `owner`/`repo` on each call. */
+  showcaseFiles?: ShowcaseFileReader;
 }
 
 const SIGN_IN_PATH = "/view/sign-in";
 const DECISION_CLOSE = /^\/view\/[^/]+\/[^/]+\/decision\/[^/]+\/close$/;
 const NODE_ACTION = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/action$/;
 const SHA = /^[0-9a-f]{40}$/;
+/** A showcase content path (P5-N056, criterion 3): authenticated by
+ * its own signed token, never the view cookie, so a sandboxed entry's
+ * own requests — which a sandboxed document's opaque origin keeps the
+ * cookie off (viewAuth.ts's `signShowcaseToken` doc comment) — still
+ * reach it; excluded from `cookieGuard` and from `securityHeaders`'s
+ * fixed policy, which the route sets its own narrower one instead of. */
+const SHOWCASE_FILE = /^\/view\/[^/]+\/[^/]+\/showcase\//;
 
 /** The paths that accept `POST`. */
 function acceptsPost(path: string): boolean {
@@ -445,6 +467,65 @@ function notFoundPage(
   return htmlResponse(c, pageShell("Not found", body), 404);
 }
 
+/** The content type a showcase entry's extension gives (P5-N056,
+ * criterion 2); an extension not named here is served generically,
+ * never guessed from its bytes. */
+const SHOWCASE_CONTENT_TYPES: Readonly<Record<string, string>> = {
+  html: "text/html; charset=utf-8",
+  htm: "text/html; charset=utf-8",
+  svg: "image/svg+xml",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  pdf: "application/pdf",
+  txt: "text/plain; charset=utf-8",
+  md: "text/markdown; charset=utf-8",
+  json: "application/json; charset=utf-8",
+  css: "text/css; charset=utf-8",
+  csv: "text/csv; charset=utf-8",
+  log: "text/plain; charset=utf-8",
+};
+
+/** The extensions criterion 3 sandboxes: a script in either can run in
+ * a browser that opens it, html as itself and svg embedded as an
+ * image or opened directly (both can carry `<script>`). */
+const SHOWCASE_SANDBOXED_EXTENSIONS: ReadonlySet<string> = new Set([
+  "html",
+  "htm",
+  "svg",
+]);
+
+function showcaseExtension(path: string): string {
+  const i = path.lastIndexOf(".");
+  return i === -1 ? "" : path.slice(i + 1).toLowerCase();
+}
+
+function showcaseContentType(path: string): string {
+  return (
+    SHOWCASE_CONTENT_TYPES[showcaseExtension(path)] ??
+    "application/octet-stream"
+  );
+}
+
+function showcaseDirOf(path: string): string {
+  const i = path.lastIndexOf("/");
+  return i === -1 ? "" : path.slice(0, i);
+}
+
+/** Whether `path` is one this task's showcase may serve (P5-N056,
+ * criteria 2 and 4): one of its own entries, or a sibling in the same
+ * folder as one of them, so a report may show its own pictures. */
+function showcasePathServable(
+  entries: readonly ShowcaseEntry[],
+  path: string,
+): boolean {
+  return entries.some(
+    (e) => e.path === path || showcaseDirOf(e.path) === showcaseDirOf(path),
+  );
+}
+
 /** How long a project's version answers from memory before it reads
  * the repository again (section 3: several tabs cost one read).
  * Paired with `appScript.ts`'s `POLL_MS` so a commit shows within
@@ -535,6 +616,36 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     overrideFor(owner, repo)?.pullRequestDetails ??
     options.pullRequestDetails ??
     getDefaultPullRequestDetails(owner, repo);
+
+  /** The showcase file reader (P5-N056): not keyed by the project's
+   * own `owner`/`repo` the way the functions above are — a showcase's
+   * files live wherever its task's pull request opened, read by
+   * `owner`/`repo` on each call instead (showcaseFiles.ts). */
+  const showcaseFilesFn = (owner: string, repo: string): ShowcaseFileReader =>
+    overrideFor(owner, repo)?.showcaseFiles ??
+    options.showcaseFiles ??
+    getDefaultShowcaseFiles();
+
+  /** The node panel's link for one showcase entry (P5-N056): `undefined`
+   * when the view token itself is unreadable, which `configGuard`
+   * already refused the whole request over before any page runs this
+   * far, so that is only ever defence in depth here. */
+  function showcaseLinkFor(
+    owner: string,
+    repo: string,
+  ): ((taskId: string, path: string) => string) | undefined {
+    const config = loadViewTokenConfig();
+    if (!config.ok) return undefined;
+    return (taskId: string, path: string): string =>
+      showcaseLinkPath(
+        config.viewToken,
+        owner,
+        repo,
+        taskId,
+        path,
+        nowSeconds(now),
+      );
+  }
 
   /** A node's own pull requests, read the same way a verify claim's
    * answer reads them (P2-N087), for the node panel's tasks section
@@ -737,7 +848,9 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   // Headers first, so every `/view` response carries them, refusals
   // and errors included (V11).
   const securityHeaders: MiddlewareHandler = async (c, next) => {
-    if (!isViewPath(c.req.path)) return next();
+    if (!isViewPath(c.req.path) || SHOWCASE_FILE.test(c.req.path)) {
+      return next();
+    }
     await next();
     for (const [name, value] of Object.entries(VIEW_SECURITY_HEADERS)) {
       c.res.headers.set(name, value);
@@ -811,7 +924,11 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
 
   // Every route but sign-in requires a valid view cookie (V15).
   const cookieGuard: MiddlewareHandler = async (c, next) => {
-    if (!isViewPath(c.req.path) || c.req.path === SIGN_IN_PATH) {
+    if (
+      !isViewPath(c.req.path) ||
+      c.req.path === SIGN_IN_PATH ||
+      SHOWCASE_FILE.test(c.req.path)
+    ) {
       return next();
     }
     const config = loadViewTokenConfig();
@@ -1250,7 +1367,13 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     );
     return htmlResponse(
       c,
-      renderNodePanel(state, node, commit, pullRequests),
+      renderNodePanel(
+        state,
+        node,
+        commit,
+        pullRequests,
+        showcaseLinkFor(owner, repo),
+      ),
       200,
     );
   });
@@ -1494,7 +1617,15 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       sha: result.sha,
       node: node ? node.id : null,
       decisionClosed,
-      panel: node ? renderNodePanel(state, node, commit, pullRequests) : null,
+      panel: node
+        ? renderNodePanel(
+            state,
+            node,
+            commit,
+            pullRequests,
+            showcaseLinkFor(source.owner, source.repo),
+          )
+        : null,
       main: node ? renderNodeMain(state, node, commit, result.sha) : null,
       tree: buildSkeleton(state, result.sha, fetchedAt, now().getTime()),
     });
@@ -1726,6 +1857,158 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     );
   });
 
+  // A showcase entry's own bytes (P5-N056, criteria 2 to 4):
+  // authenticated by `:token` alone, never the view cookie
+  // (`SHOWCASE_FILE`'s doc comment, above). `:path` covers the whole
+  // remainder, slashes included, so a relative reference from inside
+  // a served HTML or SVG entry resolves to this same route, one
+  // directory level at a time, and `:token` sits ahead of it, so it
+  // survives that resolution (viewAuth.ts's `signShowcaseToken`).
+  app.get("/view/:owner/:repo/showcase/:taskId/:token/:path{.+}", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) {
+      return simplePage(
+        c,
+        resolved.status === 500 ? "The view is not configured" : "Not found",
+        resolved.message,
+        resolved.status,
+      );
+    }
+    const config = loadViewTokenConfig();
+    if (!config.ok) {
+      return simplePage(c, "The view is not configured", config.reason, 500);
+    }
+    const taskId = c.req.param("taskId");
+    const token = c.req.param("token");
+    if (
+      !verifyShowcaseToken(
+        config.viewToken,
+        token,
+        owner,
+        repo,
+        taskId,
+        nowSeconds(now),
+      )
+    ) {
+      return simplePage(
+        c,
+        "Not found",
+        "This showcase link has expired or is not valid. Open the node panel again for a fresh one.",
+        404,
+      );
+    }
+    const path = c.req.param("path");
+    const pathProblem = showcasePathProblem(path);
+    if (pathProblem !== null) {
+      return simplePage(c, "Not found", pathProblem, 404);
+    }
+    // Read-only, like every other page (statePage): no `GitWriter` is
+    // built just to read a task, unlike `projectStoreFn`'s store.
+    const read = await statePage(
+      c,
+      owner,
+      repo,
+      undefined,
+      `/view/${owner}/${repo}/showcase/${taskId}`,
+      resolved.projects,
+    );
+    if (!read.ok) return read.response;
+    const { state } = stateAtPage(read.page.files.get(STATE_PATH)!);
+    const task = state?.tasks.find((t) => t.id === taskId);
+    const entries = task?.showcase ?? [];
+    if (
+      state === null ||
+      task === undefined ||
+      task.pr === null ||
+      !showcasePathServable(entries, path)
+    ) {
+      return simplePage(
+        c,
+        "Not found",
+        `No showcase file at ${JSON.stringify(path)} for ${taskId} in ${owner}/${repo}.`,
+        404,
+      );
+    }
+    const parsedRef = parsePullRequestRef(task.pr);
+    if (parsedRef === null) {
+      return simplePage(
+        c,
+        "Not found",
+        `${task.pr} is not owner/repo#number`,
+        404,
+      );
+    }
+    let sha: string;
+    try {
+      const prState = await projectPullRequestsFn(
+        parsedRef.owner,
+        parsedRef.repo,
+      ).get(task.pr);
+      sha = prState.merged
+        ? (prState.mergeCommitSha ?? prState.headSha)
+        : prState.headSha;
+    } catch (err) {
+      return simplePage(
+        c,
+        "Read failed",
+        `Could not read ${task.pr}'s state: ${err instanceof Error ? err.message : String(err)}.`,
+        502,
+      );
+    }
+    let bytes: Buffer;
+    try {
+      bytes = await showcaseFilesFn(parsedRef.owner, parsedRef.repo).readFile(
+        parsedRef.owner,
+        parsedRef.repo,
+        sha,
+        path,
+        SHOWCASE_MAX_BYTES,
+      );
+    } catch (err) {
+      if (err instanceof ShowcaseFileNotFoundError) {
+        return simplePage(
+          c,
+          "Not found",
+          `${path} is not in ${task.pr}'s tree at ${sha.slice(0, 7)}.`,
+          404,
+        );
+      }
+      if (err instanceof ShowcaseFileTooLargeError) {
+        return simplePage(
+          c,
+          "Too large",
+          `${path} is ${err.size} bytes, over the ${err.maxBytes}-byte showcase bound.`,
+          404,
+        );
+      }
+      return simplePage(
+        c,
+        "Read failed",
+        `Could not read ${path} at ${sha.slice(0, 7)} from ${parsedRef.owner}/${parsedRef.repo}: ${err instanceof Error ? err.message : String(err)}.`,
+        502,
+      );
+    }
+    const headers: Record<string, string> = {
+      "Content-Type": showcaseContentType(path),
+      "Cache-Control": "private, no-store",
+      "Referrer-Policy": "no-referrer",
+      "X-Content-Type-Options": "nosniff",
+      "X-Frame-Options": "SAMEORIGIN",
+    };
+    if (SHOWCASE_SANDBOXED_EXTENSIONS.has(showcaseExtension(path))) {
+      // The sandbox directive, on the response itself, gives this
+      // document an opaque origin — whether it is navigated to
+      // directly or shown in a frame — so a script in it has no
+      // access to the view's cookie or session, and no request it
+      // makes can carry either (criterion 3; viewAuth.ts's
+      // `signShowcaseToken` doc comment).
+      headers["Content-Security-Policy"] = "sandbox allow-scripts";
+    }
+    return c.body(new Uint8Array(bytes), 200, headers);
+  });
+
   // A signed-in request for any other `/view` path answers this page.
   app.get("/view/*", (c) =>
     simplePage(
@@ -1735,4 +2018,27 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       404,
     ),
   );
+}
+
+/** The showcase link the node panel renders for one task's entry
+ * (P5-N056): signed and scoped to the task and repository, with the
+ * entry's own repo-relative path appended after the token so a
+ * relative reference from inside it still resolves through this same
+ * route (`SHOWCASE_FILE`'s doc comment). */
+export function showcaseLinkPath(
+  viewToken: string,
+  owner: string,
+  repo: string,
+  taskId: string,
+  path: string,
+  nowSecondsValue: number,
+): string {
+  const token = signShowcaseToken(
+    viewToken,
+    owner,
+    repo,
+    taskId,
+    nowSecondsValue,
+  );
+  return `/view/${owner}/${repo}/showcase/${taskId}/${token}/${path}`;
 }
