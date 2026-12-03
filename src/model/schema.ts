@@ -74,6 +74,11 @@ export const OUTCOME_MAX_WORDS = 40;
 /** A task summary is at most this many words. Imported narrative goes
  * in `notes`, which is unbounded and null for tool-written tasks. */
 export const SUMMARY_MAX_WORDS = 60;
+/** A decision's own summary (P5-N051, criterion 1) is at most this
+ * many characters: a plain sentence for the node panel's open-
+ * decisions list, in place of the question's own first sentence cut
+ * at the same bound when none is given. */
+export const DECISION_SUMMARY_MAX_CHARS = 200;
 /** A title has at least this many words (invariant 4). Titles are read
  * in their tree, so two words can be enough: "Sequence mode". */
 export const TITLE_MIN_WORDS = 2;
@@ -240,6 +245,12 @@ export const decisionSchema = z.object({
   /** The node the decision belongs to, or null for a project decision. */
   node: nodeId.nullable(),
   question: z.string().min(1),
+  /** A plain sentence of what is being asked, for the node panel's
+   * open-decisions list (P5-N051, criterion 1): without one, the
+   * panel shows the question's own first sentence, cut at the same
+   * bound. Written only by `decision_open`; absent on a decision
+   * opened before this field existed. */
+  summary: z.string().min(1).max(DECISION_SUMMARY_MAX_CHARS).optional(),
   options: z.array(z.string().min(1)),
   default: z.string().min(1).nullable(),
   chosen: z.string().min(1).nullable(),

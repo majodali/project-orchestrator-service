@@ -121,19 +121,6 @@ export function problemsSection(findings: Finding[]): string {
   ].join("\n");
 }
 
-/** An open decision under its node: the question, the default, and a
- * link to the node page, where the form that closes it is. */
-function decisionLine(d: Decision, commit: PageCommit): string {
-  const dflt = d.default
-    ? ` <span class="note">Default: ${richSpan(d.default)}</span>`
-    : "";
-  const answer =
-    d.node === null
-      ? ""
-      : ` <a href="${escapeHtml(nodeHref(commit.owner, commit.repo, d.node, commit.requestedRef))}#${escapeHtml(d.id)}">answer</a>`;
-  return `<li data-open-decision="${escapeHtml(d.id)}"><span class="id">${escapeHtml(d.id)}</span> ${richSpan(d.question)}${dflt}${answer}</li>`;
-}
-
 /** A project decision, on no node, with the form that closes it. */
 function projectDecision(d: Decision, owner: string, repo: string): string {
   const dflt = d.default
@@ -284,9 +271,12 @@ function treeRow(
   const outcome = n.outcome
     ? `<span class="row-outcome" data-outcome>${escapeHtml(n.outcome)}</span>`
     : "";
+  // The tree no longer prints a decision's full text in a node's row
+  // (P5-N051, criterion 5): the node panel is where "View context"
+  // reads it. A mark the redesign may restyle, not a list.
   const list =
     decisions.length > 0
-      ? `<ul class="decisions" data-decisions-of="${escapeHtml(n.id)}">${decisions.map((d) => decisionLine(d, commit)).join("")}</ul>`
+      ? `<p class="note" data-decisions-of="${escapeHtml(n.id)}" data-decisions-count="${decisions.length}">${decisions.length} open decision${decisions.length === 1 ? "" : "s"}</p>`
       : "";
   const kind =
     n.kind === "check"

@@ -673,6 +673,41 @@ describe("tasks and decisions", () => {
     expect(closedAgain.content[0]!.text).toContain("already closed");
   });
 
+  it("records a decision's own summary, for the node panel's open-decisions list (P5-N051)", async () => {
+    const repo = repoWith(sampleState());
+    const app = appOver(repo);
+    const withSummary = await call(app, "decision_open", {
+      nodeId: null,
+      question: "A long question the panel should not show in full?",
+      summary: "The short version.",
+      default: "yes",
+    });
+    expect(withSummary.isError).toBeUndefined();
+    const idWithSummary = withSummary.structuredContent!.decisionId as string;
+    expect(
+      stateAtHead(repo).decisions.find((d) => d.id === idWithSummary),
+    ).toMatchObject({ summary: "The short version." });
+
+    const withoutSummary = await call(app, "decision_open", {
+      nodeId: null,
+      question: "A question with no summary at all?",
+      default: "yes",
+    });
+    const idWithoutSummary = withoutSummary.structuredContent!
+      .decisionId as string;
+    expect(
+      stateAtHead(repo).decisions.find((d) => d.id === idWithoutSummary),
+    ).not.toHaveProperty("summary");
+
+    const tooLong = await call(app, "decision_open", {
+      nodeId: null,
+      question: "Another question?",
+      summary: "x".repeat(201),
+      default: "yes",
+    });
+    expect(tooLong.isError).toBe(true);
+  });
+
   it("records who answered, and the owner's words only when the close rests on them (P5-N008)", async () => {
     const repo = repoWith(sampleState());
     const app = appOver(repo);

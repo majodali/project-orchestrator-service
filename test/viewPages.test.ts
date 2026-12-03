@@ -285,8 +285,14 @@ describe("the tree page", () => {
       tree.indexOf('data-node="P1-N004"'),
     );
     expect(gatedRow).toContain('class="leaf attention"');
-    expect(gatedRow).toContain('data-decisions-of="P1-N003"');
-    expect(gatedRow).toContain("Which store holds the answers?");
+    // The tree no longer prints a decision's full text in a node's
+    // row (P5-N051, criterion 5): it shows the count instead, and the
+    // full question is read on the node panel's "View context".
+    expect(gatedRow).toContain(
+      'data-decisions-of="P1-N003" data-decisions-count="1"',
+    );
+    expect(gatedRow).toContain("1 open decision");
+    expect(gatedRow).not.toContain("Which store holds the answers?");
     // A row that needs nothing is not highlighted.
     const doneRow = tree.slice(
       tree.indexOf('data-node="P1-N002"'),
@@ -1147,8 +1153,13 @@ describe("check nodes in the view", () => {
       tree.indexOf('data-node="P1-N004"'),
       tree.indexOf("</li>", tree.indexOf('data-node="P1-N004"')),
     );
-    expect(row).toContain('data-decisions-of="P1-N004"');
-    expect(row).toContain('data-open-decision="D900"');
-    expect(row).toContain("Does this meet the bar?");
+    // The row shows only the count, not the decision's own identifier
+    // or question text (P5-N051, criterion 5): both are read on the
+    // node panel's "View context" instead.
+    expect(row).toContain(
+      'data-decisions-of="P1-N004" data-decisions-count="1"',
+    );
+    expect(row).not.toContain('data-open-decision="D900"');
+    expect(row).not.toContain("Does this meet the bar?");
   });
 });
