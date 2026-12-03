@@ -22,7 +22,7 @@
  *   its own scroll container, filling what bands 1 and 2 leave.
  *
  * A tree row is one line: the status mark in the gutter
- * (./parts.ts's `classBadge`), the fold triangle (CSS, `summary::before`),
+ * (./parts.ts's `gutterMark`, node P5-N064, C2), the fold triangle (CSS, `summary::before`),
  * the title and its identifier, and, when the node has open decisions,
  * their count — nothing else. The stage word, the outcome sentence,
  * the "N … below" flags, a hold's reason, a "paused by" note and
@@ -36,13 +36,13 @@
  * child to read.
  *
  * What this child does NOT build, per D439 (each child is independent
- * and takes whatever has merged): the children's bar (C3), the six
- * gutter marks with their own glyphs (C2, D438 — the row still uses
- * the nine-class badge `classBadge` carries today), the search box and
- * "Collapse all" (C5), the progress strip's content (C4), the owner's
- * queue in the empty panel (C6) and the panel's reordering (C7). The
- * four fold-preset links this page used to show above the tree go with
- * no replacement yet (the specification: "replaced by search and
+ * and takes whatever has merged): the children's bar (C3), the search
+ * box and "Collapse all" (C5), the progress strip's content (C4), the
+ * owner's queue in the empty panel (C6) and the panel's reordering
+ * (C7). C2 (the six gutter marks with their own glyphs, D438) is
+ * built below, in `gutterMark`. The four fold-preset links this page
+ * used to show above the tree go with no replacement yet (the
+ * specification: "replaced by search and
  * Collapse all"); the "Next needing you" control stays, since the
  * specification's own proposed layout keeps it and no child retires
  * it. The per-node fold state still survives a reload (D224): without
@@ -90,8 +90,8 @@ import {
 } from "./html.js";
 import {
   changedSinceBasePath,
-  classBadge,
   failedWatchesSection,
+  gutterMark,
   nodeHref,
   nodePanelBasePath,
   projectPath,
@@ -253,7 +253,7 @@ function treeRow(
   decisionCount: number,
   commit: PageCommit,
 ): string {
-  return `${classBadge(cls)}${titleLink(n, commit)}${decisionCountBadge(n, decisionCount)}`;
+  return `${gutterMark(cls)}${titleLink(n, commit)}${decisionCountBadge(n, decisionCount)}`;
 }
 
 /** The ids of `n.after` that have a row of their own in this tree
