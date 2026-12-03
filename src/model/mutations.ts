@@ -323,7 +323,9 @@ export function closeDecision(
     if (node && node.stage === "verifying") {
       const check = state.nodes.find(
         (c) =>
-          c.parent === node.id && c.kind === "check" && c.hold?.kind === "gated",
+          c.parent === node.id &&
+          c.kind === "check" &&
+          c.hold?.kind === "gated",
       );
       if (check) {
         check.hold = null;

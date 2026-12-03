@@ -84,7 +84,10 @@ export interface FireRuntime {
   readonly getCommitReader?: (owner: string, repo: string) => CommitReader;
   /** The run's own wake (P6-N010, criterion 9): the same mailbox
    * comment client `src/watch/run.ts` posts a watch's wake with. */
-  readonly getMailboxComments?: (owner: string, repo: string) => MailboxComments;
+  readonly getMailboxComments?: (
+    owner: string,
+    repo: string,
+  ) => MailboxComments;
 }
 
 /** `orchestration/orchestrator.json`'s raw text, or null when it does

@@ -72,9 +72,7 @@ export function governingBudgetedNode(
 /** The mailbox the latest `mailbox-registered` line of all names, or
  * null when none has (P6-N010, "The wake": not keyed by a session, a
  * run belonging to none in particular). */
-function latestMailbox(
-  lines: readonly MailboxRegisteredLine[],
-): string | null {
+function latestMailbox(lines: readonly MailboxRegisteredLine[]): string | null {
   let latest: MailboxRegisteredLine | undefined;
   for (const line of lines) {
     if (latest === undefined || line.ts > latest.ts) latest = line;
@@ -157,7 +155,8 @@ async function endRun(
   figures: { pullRequests: number; untilPassed: boolean },
   mailbox: string | null,
   watchSettings: WatchSettings,
-  getMailboxComments: ((owner: string, repo: string) => MailboxComments) | undefined,
+  getMailboxComments:
+    ((owner: string, repo: string) => MailboxComments) | undefined,
   postedToday: number,
   now: Date,
   session: string | null,
@@ -236,7 +235,10 @@ async function endRun(
 
 export interface BudgetRunOptions {
   readonly watchSettings: WatchSettings;
-  readonly getMailboxComments?: (owner: string, repo: string) => MailboxComments;
+  readonly getMailboxComments?: (
+    owner: string,
+    repo: string,
+  ) => MailboxComments;
   readonly now: Date;
   readonly session: string | null;
 }
@@ -349,7 +351,10 @@ export async function ensureRunStarted(
 
 export interface RunDoneCheckOptions {
   readonly watchSettings: WatchSettings;
-  readonly getMailboxComments?: (owner: string, repo: string) => MailboxComments;
+  readonly getMailboxComments?: (
+    owner: string,
+    repo: string,
+  ) => MailboxComments;
   readonly now: Date;
   readonly session: string | null;
 }

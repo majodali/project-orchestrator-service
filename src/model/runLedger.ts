@@ -99,7 +99,10 @@ function asBudgetShape(value: unknown): RunBudgetShape | null {
 function asFigures(value: unknown): RunFigures | null {
   if (typeof value !== "object" || value === null) return null;
   const rec = value as Record<string, unknown>;
-  if (!isFiniteNumber(rec.pullRequests) || typeof rec.untilPassed !== "boolean") {
+  if (
+    !isFiniteNumber(rec.pullRequests) ||
+    typeof rec.untilPassed !== "boolean"
+  ) {
     return null;
   }
   return { pullRequests: rec.pullRequests, untilPassed: rec.untilPassed };
@@ -139,7 +142,12 @@ export function parseRunJournal(text: string): ParsedRunJournal {
     ) {
       const budget = asBudgetShape(obj.budget);
       if (budget) {
-        runStarted.push({ ts: obj.ts, node: obj.node, number: obj.number, budget });
+        runStarted.push({
+          ts: obj.ts,
+          node: obj.node,
+          number: obj.number,
+          budget,
+        });
       }
     } else if (
       obj.event === "run-ended" &&

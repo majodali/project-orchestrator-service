@@ -1052,7 +1052,9 @@ function closeOut(
           kind: "gated",
           reason: `parked decision(s) ${parked.map((d) => d.id).join(", ")} open on ${parent.id}`,
         };
-        return [`${node.id} held gated, parked decision(s) ${parked.map((d) => d.id).join(", ")}`];
+        return [
+          `${node.id} held gated, parked decision(s) ${parked.map((d) => d.id).join(", ")}`,
+        ];
       }
       return completeNode(state, parent, today);
     }

@@ -112,9 +112,13 @@ import {
   runMergeWatchCheck,
   type FireRuntime,
 } from "./fire/run.js";
-import { runDoneEndCheck } from "./fire/budgetRun.js";
+import { runDoneEndCheck, RUN_JOURNAL_MONTHS } from "./fire/budgetRun.js";
 import { defaultWatchRuntime } from "./watch/default.js";
-import { registeredMailboxes, parseWatchJournal } from "./watch/ledger.js";
+import {
+  registeredMailboxes,
+  registeredMailboxFor,
+  parseWatchJournal,
+} from "./watch/ledger.js";
 import { parseWatchSettings } from "./watch/settings.js";
 import { diffForWatches } from "./watch/decide.js";
 import {
@@ -122,12 +126,8 @@ import {
   runWatchCheck,
   type WatchRuntime,
 } from "./watch/run.js";
-import {
-  activeRun,
-  parseRunJournal,
-  type RunEndedLine,
-} from "./model/runLedger.js";
-import { budgetStatus } from "./model/run.js";
+import { parseRunJournal } from "./model/runLedger.js";
+import { budgetStatus, nodeAndDescendants } from "./model/run.js";
 import { defaultTriagerRuntime } from "./triager/default.js";
 import { mayCloseAuthorizedAnswer } from "./triager/decide.js";
 import { parseTriagerSettings } from "./triager/settings.js";
@@ -2314,6 +2314,144 @@ export function registerStateTools(
           },
           input.session,
         );
+      }),
+  );
+
+  server.registerTool(
+    "run_read",
+    {
+      title: "Read a run",
+      description:
+        "`node` with an optional `number` answers that run: the node, the " +
+        "number, the start, the end and its reason, the budget, the tasks, " +
+        "nodes and pull requests under it, and its parked decisions. " +
+        "`session` alone answers the runs woken to that session's mailbox " +
+        "in the last six hours, as `watch_list` does. A run whose " +
+        "`run-started` line lies outside the six months read is answered " +
+        "unreadable, its start null.",
+      inputSchema: {
+        node: nodeId.optional(),
+        number: z.number().int().positive().optional(),
+        session: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Whose runs to answer: matched by session body."),
+      },
+    },
+    async (input) =>
+      run(async () => {
+        if (input.node === undefined && input.session === undefined) {
+          return toolError("refused: give `node` or `session`.");
+        }
+        const read = await store().read();
+        if (read.state === null) {
+          return toolError(
+            `orchestration/state.json at ${read.sha} does not validate`,
+          );
+        }
+        const state = read.state;
+
+        if (input.node !== undefined) {
+          const node = state.nodes.find((n) => n.id === input.node);
+          if (!node) return toolError(`no node ${input.node}`);
+          const journalText = await store().readJournalMonths(
+            read.sha,
+            RUN_JOURNAL_MONTHS,
+          );
+          const parsed = parseRunJournal(journalText);
+          const starts = parsed.runStarted
+            .filter((r) => r.node === node.id)
+            .sort((a, b) => a.number - b.number);
+          const ends = parsed.runEnded
+            .filter((e) => e.node === node.id)
+            .sort((a, b) => a.number - b.number);
+          const number =
+            input.number ??
+            starts[starts.length - 1]?.number ??
+            ends[ends.length - 1]?.number;
+          if (number === undefined) {
+            return toolError(`no run on ${node.id}`);
+          }
+          const started = starts.find((r) => r.number === number);
+          const ended = ends.find((e) => e.number === number);
+          const scope = nodeAndDescendants(state, node.id);
+          const tasksUnder = state.tasks.filter(
+            (t) =>
+              scope.has(t.node) &&
+              (started === undefined ||
+                (t.opened !== null && t.opened >= started.ts)),
+          );
+          const pullRequests = [
+            ...new Set(
+              tasksUnder.filter((t) => t.pr !== null).map((t) => t.pr!),
+            ),
+          ];
+          const budget = started?.budget ?? node.budget ?? null;
+          const liveStatus =
+            started !== undefined && node.budget !== undefined
+              ? budgetStatus(state, node, started.ts, now())
+              : undefined;
+          return ok({
+            node: node.id,
+            number,
+            start: started?.ts ?? null,
+            budget,
+            end: ended
+              ? {
+                  endedAt: ended.ts,
+                  reason: ended.reason,
+                  figures: ended.figures,
+                  mailbox: ended.mailbox,
+                }
+              : null,
+            ...(ended === undefined && liveStatus
+              ? { figuresSoFar: liveStatus.figures }
+              : {}),
+            nodes: [...scope],
+            tasks: tasksUnder.map((t) => ({
+              id: t.id,
+              node: t.node,
+              step: t.step,
+              status: t.status,
+              pr: t.pr,
+            })),
+            pullRequests,
+            parkedDecisions: state.decisions
+              .filter((d) => d.node === node.id && d.parked === true)
+              .map((d) => ({
+                id: d.id,
+                question: d.question,
+                chosen: d.chosen,
+              })),
+          });
+        }
+
+        const body = sessionBody(input.session!);
+        if (body === null) return ok({ runs: [] });
+        const journalText = await store().readJournalMonths(
+          read.sha,
+          RUN_JOURNAL_MONTHS,
+        );
+        const parsed = parseRunJournal(journalText);
+        const { mailboxRegistered } = parseWatchJournal(journalText);
+        const mailbox = registeredMailboxFor(mailboxRegistered, body);
+        if (mailbox === null) return ok({ runs: [] });
+        const windowStart = new Date(
+          now().getTime() - 6 * 3600_000,
+        ).toISOString();
+        const runs = parsed.runEnded.filter(
+          (e) => e.mailbox === mailbox && e.ts > windowStart,
+        );
+        return ok({
+          runs: runs.map((e) => ({
+            node: e.node,
+            number: e.number,
+            reason: e.reason,
+            figures: e.figures,
+            endedAt: e.ts,
+          })),
+        });
       }),
   );
 }

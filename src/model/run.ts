@@ -11,10 +11,7 @@ import type { RunFigures } from "./runLedger.js";
 
 /** `nodeId` and every node beneath it, by identifier: the run's own
  * scope (P6-N010, "Reached"). */
-export function nodeAndDescendants(
-  state: State,
-  nodeId: string,
-): Set<string> {
+export function nodeAndDescendants(state: State, nodeId: string): Set<string> {
   const children = childrenOf(state);
   const out = new Set<string>();
   const visit = (id: string): void => {
@@ -64,7 +61,8 @@ export function budgetStatus(
   now: Date,
 ): BudgetStatus {
   const budget = node.budget;
-  if (!budget) return { reached: false, figures: { pullRequests: 0, untilPassed: false } };
+  if (!budget)
+    return { reached: false, figures: { pullRequests: 0, untilPassed: false } };
   const scope = nodeAndDescendants(state, node.id);
   const pullRequests = distinctPullRequestsSince(state, scope, runStartedTs);
   const passedUntil = budget.until !== null && untilPassed(budget.until, now);
