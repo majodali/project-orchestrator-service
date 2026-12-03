@@ -6,8 +6,11 @@
  * new state, appends one journal event, and writes only the paths on the
  * allowlist. The branch head the state was read at is the commit's
  * parent; if the branch moved meanwhile the store reads again and
- * retries once. There is no lease and no other store: git is the only
- * state.
+ * retries, up to `WRITE_RETRY_MAX_ATTEMPTS` tries in all and
+ * `WRITE_RETRY_BUDGET_MS` of cumulative, jittered wait between them
+ * (P2-N176, criterion 1), each wait random so two sessions retrying at
+ * once are unlikely to meet the same head again at the same moment.
+ * There is no lease and no other store: git is the only state.
  */
 
 import { checkState, childrenOf, type Finding } from "./check.js";
@@ -30,6 +33,26 @@ export const JOURNAL_DIR = "orchestration/journal";
 export const REGISTER_PATH = "docs/plan-register.md";
 export const PLAN_PATH = "docs/plan.md";
 export const BACKLOG_PATH = "docs/backlog.md";
+
+/** How many times a write tries the compare-and-set before it gives up:
+ * the first try plus this many retries (P2-N176, criterion 1). */
+export const WRITE_RETRY_MAX_ATTEMPTS = 5;
+/** The total time, in milliseconds, a write's own backoff may spend
+ * waiting between retries; a retry whose wait would push the running
+ * total past this refuses instead of waiting. Chosen, with the attempt
+ * bound above, so the whole retry — the waits and each attempt's own
+ * GitHub round trips — stays well inside the gateway's own time limit
+ * (template.yaml's 29s Lambda timeout and the enlistment file's 30s
+ * per-server timeout, the same bound `ensureMerged` keeps its own
+ * retries under; P2-N171's answer-first behaviour leaves this the
+ * governing limit) (P2-N176, criterion 1). */
+export const WRITE_RETRY_BUDGET_MS = 9_000;
+/** The jittered wait between one retry and the next, in milliseconds:
+ * never shorter than this. */
+export const WRITE_RETRY_MIN_WAIT_MS = 150;
+/** The jittered wait between one retry and the next, in milliseconds:
+ * never longer than this. */
+export const WRITE_RETRY_MAX_WAIT_MS = 700;
 
 const JOURNAL_FILE_PATTERN = /^orchestration\/journal\/\d{4}-\d{2}\.jsonl$/;
 
@@ -155,6 +178,25 @@ export class WriteRefusedError extends Error {
   }
 }
 
+/** The compare-and-set lost on every attempt a write's own retry
+ * allowed: `attempts` names how many tries it made in all, `waitedMs`
+ * how much of the retry budget its backoff spent waiting between them
+ * (P2-N176, criterion 2). It is a `GitConflictError` — naming the same
+ * branch and the last attempt's expected and actual head — so nothing
+ * that already catches that error catches less than before; this adds
+ * only the message saying the attempts are spent. */
+export class WriteConflictExhaustedError extends GitConflictError {
+  readonly attempts: number;
+  readonly waitedMs: number;
+  constructor(last: GitConflictError, attempts: number, waitedMs: number) {
+    super(last.branch, last.expectedHeadSha, last.actualHeadSha);
+    this.name = "WriteConflictExhaustedError";
+    this.attempts = attempts;
+    this.waitedMs = waitedMs;
+    this.message = `${last.message}; the write tried ${attempts} time${attempts === 1 ? "" : "s"} in all, waiting ${waitedMs}ms between tries, and ${last.branch} kept moving every time. The attempts are spent.`;
+  }
+}
+
 /** A mutation names what it needs: the file's own record. */
 export class NotFoundError extends Error {
   constructor(what: string) {
@@ -167,17 +209,51 @@ export interface StateStoreOptions {
   reader: CommitReader;
   writer: GitWriter;
   now?: () => Date;
+  /** Test-only: replaces the real wait between conflict retries
+   * (P2-N176, criterion 1) with one that resolves at once but still
+   * records how long it was asked to wait. Production waits for real. */
+  wait?: (ms: number) => Promise<void>;
+  /** Test-only: replaces `Math.random` as the source of the jittered
+   * wait between conflict retries (P2-N176, criterion 1), so a test can
+   * make the jitter land on a chosen point in its range. */
+  random?: () => number;
 }
 
 export class StateStore {
   private readonly reader: CommitReader;
   private readonly writer: GitWriter;
   private readonly now: () => Date;
+  private readonly wait: (ms: number) => Promise<void>;
+  private readonly random: () => number;
 
   constructor(options: StateStoreOptions) {
     this.reader = options.reader;
     this.writer = options.writer;
     this.now = options.now ?? (() => new Date());
+    this.wait =
+      options.wait ??
+      ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this.random = options.random ?? Math.random;
+  }
+
+  /** The wait before the next retry, jittered between
+   * `WRITE_RETRY_MIN_WAIT_MS` and `WRITE_RETRY_MAX_WAIT_MS`, or `null`
+   * when there is to be no next retry: `attemptsTried` has already
+   * reached `WRITE_RETRY_MAX_ATTEMPTS`, or the jittered wait would push
+   * `waitedMsSoFar` past `WRITE_RETRY_BUDGET_MS` (P2-N176, criterion 1).
+   * Shared by `write` and `appendJournalLine`, so both attempts and
+   * budget bound the same way. */
+  private nextRetryWaitMs(
+    attemptsTried: number,
+    waitedMsSoFar: number,
+  ): number | null {
+    if (attemptsTried >= WRITE_RETRY_MAX_ATTEMPTS) return null;
+    const ms = Math.round(
+      WRITE_RETRY_MIN_WAIT_MS +
+        this.random() * (WRITE_RETRY_MAX_WAIT_MS - WRITE_RETRY_MIN_WAIT_MS),
+    );
+    if (waitedMsSoFar + ms > WRITE_RETRY_BUDGET_MS) return null;
+    return ms;
   }
 
   async read(ref?: string): Promise<ReadResult> {
@@ -236,16 +312,25 @@ export class StateStore {
    * irreversible happens for a close the invariants would refuse. A
    * `GitConflictError` retries both the read and the trial against the
    * branch's new head, but reuses `step`'s result rather than running
-   * it again.
+   * it again. Since each retry re-trials `mutate` fresh, a change that
+   * landed first against a different node or decision never by itself
+   * causes a refusal — only a change that no longer validates, or that
+   * `mutate` itself refuses against the new state, does (P2-N176,
+   * criterion 2). Retries up to `WRITE_RETRY_MAX_ATTEMPTS` times in
+   * all, waiting a random, bounded `nextRetryWaitMs` between them; once
+   * that is spent, throws `WriteConflictExhaustedError` naming how many
+   * tries it made and how long it waited.
    */
   async write(
     message: string,
     mutate: (state: State, context: { baseSha: string }) => WriteEvent,
     step?: (state: State, context: { baseSha: string }) => Promise<void> | void,
   ): Promise<WriteResult> {
-    let lastConflict: GitConflictError | null = null;
     let stepRan = false;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    let attempts = 0;
+    let waitedMs = 0;
+    for (;;) {
+      attempts += 1;
       const resolved = await this.reader.resolveRef();
       const branch = resolved.ref;
       const baseSha = resolved.sha;
@@ -333,13 +418,17 @@ export class StateStore {
         };
       } catch (err) {
         if (err instanceof GitConflictError) {
-          lastConflict = err;
+          const nextWait = this.nextRetryWaitMs(attempts, waitedMs);
+          if (nextWait === null) {
+            throw new WriteConflictExhaustedError(err, attempts, waitedMs);
+          }
+          waitedMs += nextWait;
+          await this.wait(nextWait);
           continue;
         }
         throw err;
       }
     }
-    throw lastConflict!;
   }
 
   private async readOptional(sha: string, path: string): Promise<string> {
@@ -389,15 +478,20 @@ export class StateStore {
    * `orchestration/state.json` changes. For an event `write`'s own
    * fixed `state-written` line does not shape — the fire ledger's
    * `fired` and `fire-429` lines (src/fire/run.ts) — each its own
-   * commit, written before the action it records. Retries once
-   * against a moved branch head, like `write`.
+   * commit, written before the action it records. Retries against a
+   * moved branch head the same way `write` does, up to
+   * `WRITE_RETRY_MAX_ATTEMPTS` tries and `WRITE_RETRY_BUDGET_MS` of
+   * waiting (P2-N176, criterion 1), throwing
+   * `WriteConflictExhaustedError` once that is spent.
    */
   async appendJournalLine(
     message: string,
     buildLine: () => string,
   ): Promise<WriteResult> {
-    let lastConflict: GitConflictError | null = null;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    let attempts = 0;
+    let waitedMs = 0;
+    for (;;) {
+      attempts += 1;
       const resolved = await this.reader.resolveRef();
       const branch = resolved.ref;
       const baseSha = resolved.sha;
@@ -422,13 +516,17 @@ export class StateStore {
         };
       } catch (err) {
         if (err instanceof GitConflictError) {
-          lastConflict = err;
+          const nextWait = this.nextRetryWaitMs(attempts, waitedMs);
+          if (nextWait === null) {
+            throw new WriteConflictExhaustedError(err, attempts, waitedMs);
+          }
+          waitedMs += nextWait;
+          await this.wait(nextWait);
           continue;
         }
         throw err;
       }
     }
-    throw lastConflict!;
   }
 }
 

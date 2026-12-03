@@ -4,8 +4,11 @@ import { createApp } from "../src/httpApp.js";
 import {
   journalPathFor,
   StateStore,
+  WriteConflictExhaustedError,
   WriteRefusedError,
+  WRITE_RETRY_MAX_ATTEMPTS,
 } from "../src/model/store.js";
+import { closeDecision } from "../src/model/mutations.js";
 import type { State } from "../src/model/schema.js";
 import { GitConflictError } from "../src/planRegister/gitWriter.js";
 import { decision, node, sampleState, stateJson } from "./support/states.js";
@@ -848,13 +851,21 @@ describe("tasks and decisions", () => {
 });
 
 describe("the store", () => {
-  it("retries once when the branch moved, then reports the conflict", async () => {
-    const repo = repoWith(sampleState());
-    const store = new StateStore({
+  /** A store whose own backoff between retries resolves at once, so a
+   * test over several retries runs in no real time (P2-N176,
+   * criterion 1: production waits for real, a test does not need to). */
+  function fastStore(repo: FakeRepository): StateStore {
+    return new StateStore({
       reader: repo,
       writer: repo,
       now: () => NOW,
+      wait: async () => {},
     });
+  }
+
+  it("retries when the branch moved, then reports the conflict", async () => {
+    const repo = repoWith(sampleState());
+    const store = fastStore(repo);
     // Someone else commits between the read and the write, once.
     let moved = false;
     const original = repo.commitFiles.bind(repo);
@@ -877,23 +888,125 @@ describe("the store", () => {
     expect(result.parentSha).not.toBe(SHA_A);
     expect(repo.commits).toHaveLength(2);
     expect(repo.commits[1]!.message).toBe("a write");
+  });
 
-    // Moving every time exhausts the one retry.
+  it("retries past a commit to a different node, and both land (criterion 2: a change elsewhere never refuses this write by itself)", async () => {
+    const repo = repoWith(sampleState());
+    const storeA = fastStore(repo);
+    const storeB = fastStore(repo);
+    let intercepted = false;
+    const original = repo.commitFiles.bind(repo);
     repo.commitFiles = async (request) => {
+      // B's own write to a different node slips in between A's read
+      // and A's first attempt to commit, so A's first attempt loses
+      // the compare-and-set purely because the branch moved — not
+      // because the two writes touch the same thing.
+      if (!intercepted && request.message === "write A") {
+        intercepted = true;
+        await storeB.write("write B", (state) => {
+          state.nodes.find((n) => n.id === "P1-N003")!.note = "touched by B";
+          return { task: null, node: "P1-N003", session: null, note: "B" };
+        });
+      }
+      return original(request);
+    };
+    await storeA.write("write A", (state) => {
+      state.nodes.find((n) => n.id === "P1-N002")!.note = "touched by A";
+      return { task: null, node: "P1-N002", session: null, note: "A" };
+    });
+    const head = await storeA.read();
+    const final = head.state!;
+    expect(final.nodes.find((n) => n.id === "P1-N002")!.note).toBe(
+      "touched by A",
+    );
+    expect(final.nodes.find((n) => n.id === "P1-N003")!.note).toBe(
+      "touched by B",
+    );
+    expect(repo.commits.map((c) => c.message)).toEqual(["write B", "write A"]);
+  });
+
+  it("refuses on content, not by retrying forever, when the other commit lands on the same decision first (criterion 2)", async () => {
+    const repo = repoWith(sampleState());
+    const storeA = fastStore(repo);
+    const storeB = fastStore(repo);
+    let intercepted = false;
+    const original = repo.commitFiles.bind(repo);
+    repo.commitFiles = async (request) => {
+      if (!intercepted && request.message === "close D001 as A") {
+        intercepted = true;
+        await storeB.write(
+          "close D001 as B",
+          (state) =>
+            closeDecision(
+              state,
+              {
+                decisionId: "D001",
+                chosen: "B's answer",
+                answeredBy: "session B",
+              },
+              "2026-10-30",
+            ).event,
+        );
+      }
+      return original(request);
+    };
+    await expect(
+      storeA.write(
+        "close D001 as A",
+        (state) =>
+          closeDecision(
+            state,
+            {
+              decisionId: "D001",
+              chosen: "A's answer",
+              answeredBy: "session A",
+            },
+            "2026-10-30",
+          ).event,
+      ),
+    ).rejects.toThrow(/D001 is already closed/);
+    // Refused on the first retry's content, not by exhausting every
+    // attempt: B's commit, and nothing more.
+    expect(repo.commits).toHaveLength(1);
+    const head = await storeA.read();
+    expect(head.state!.decisions.find((d) => d.id === "D001")!.chosen).toBe(
+      "B's answer",
+    );
+  });
+
+  it("refuses once the attempts are spent, when the branch keeps moving (criterion 1, criterion 2)", async () => {
+    const repo = repoWith(sampleState());
+    const store = fastStore(repo);
+    const original = repo.commitFiles.bind(repo);
+    let conflicts = 0;
+    repo.commitFiles = async (request) => {
+      conflicts += 1;
       await original({
         branch: "main",
         expectedHeadSha: request.expectedHeadSha,
-        message: "someone else again",
+        message: `someone else again ${conflicts}`,
         files: new Map([["orchestration/journal.jsonl", "{}\n"]]),
       });
       return original(request);
     };
-    await expect(
-      store.write("another", (state) => {
+    const failure = await store
+      .write("another", (state) => {
         state.nodes[1]!.note = "again";
         return { task: null, node: null, session: null, note: "again" };
-      }),
-    ).rejects.toBeInstanceOf(GitConflictError);
+      })
+      .catch((err: unknown) => err);
+    expect(failure).toBeInstanceOf(WriteConflictExhaustedError);
+    expect(failure).toBeInstanceOf(GitConflictError);
+    const exhausted = failure as WriteConflictExhaustedError;
+    expect(exhausted.attempts).toBe(WRITE_RETRY_MAX_ATTEMPTS);
+    expect(exhausted.message).toMatch(/attempts are spent/);
+    // Every attempt lost to the interloper's own commit; nothing of
+    // "another" ever landed.
+    expect(conflicts).toBe(WRITE_RETRY_MAX_ATTEMPTS);
+    expect(repo.commits).toHaveLength(WRITE_RETRY_MAX_ATTEMPTS);
+    expect(
+      repo.commits.every((c) => c.message.startsWith("someone else")),
+    ).toBe(true);
   });
 
   it("refuses to write when the file at the head does not validate, and surfaces a mutation's own refusal", async () => {
