@@ -144,12 +144,12 @@ this order:
 3. **The repository added to `MCP_PROJECTS`.** A comma-separated list
    of `owner/repo`, one per repository, passed as this step's
    environment variable and set as the `McpProjects` parameter in CI
-   (`vars.MCP_PROJECTS`, see "O8" below). Order matters: the first
-   entry is what the bare `/mcp` path serves. `MCP_PROJECT` is still
+   (`vars.MCP_PROJECTS`, see "O8" below). `MCP_PROJECT` is still
    accepted as the spelling of a list of one, for a single-project
    deployment; setting both and disagreeing refuses every call,
    naming both. A deployment with no list refuses every call, naming
-   what was required.
+   what was required. There is no bare `/mcp` path (P2-N059): every
+   call names its own project.
 
 Each project's own `.mcp.json` names its own path,
 `/mcp/<owner>/<repo>` (see "Enlisting a repository" in
@@ -357,19 +357,19 @@ export MCP_AUTH_TOKEN="$TOKEN"     # the value from Step 1
 
 ```sh
 # Without a token — expect 401
-curl -sS -i -X POST "$ENDPOINT/mcp" \
+curl -sS -i -X POST "$ENDPOINT/mcp/majodali/project-orchestrator" \
   -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
 
 # With the token — expect 200 and a tools list containing "service_identity" and "plan_read"
-curl -sS -i -X POST "$ENDPOINT/mcp" \
+curl -sS -i -X POST "$ENDPOINT/mcp/majodali/project-orchestrator" \
   -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
   -H "Authorization: Bearer $MCP_AUTH_TOKEN" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"service_identity","arguments":{}}}'
 
 # plan_read against the coordinating repository's real register at its default branch —
 # expect 200, a node list, and a sha/ref/fetchedAt in structuredContent
-curl -sS -i -X POST "$ENDPOINT/mcp" \
+curl -sS -i -X POST "$ENDPOINT/mcp/majodali/project-orchestrator" \
   -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
   -H "Authorization: Bearer $MCP_AUTH_TOKEN" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"plan_read","arguments":{}}}'
@@ -413,7 +413,7 @@ proposed rather than committed here.
   "mcpServers": {
     "project-orchestrator": {
       "type": "http",
-      "url": "<ENDPOINT>/mcp",
+      "url": "<ENDPOINT>/mcp/majodali/project-orchestrator",
       "headers": { "Authorization": "Bearer ${MCP_AUTH_TOKEN}" },
       "timeout": 30000
     }
@@ -456,23 +456,23 @@ the same for `plan_read` (its GitHub round trips make it the more
 latency-sensitive of the two — see `template.yaml`'s `Timeout` note):
 
 ```sh
-time curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$ENDPOINT/mcp" \
+time curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$ENDPOINT/mcp/majodali/project-orchestrator" \
   -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
   -H "Authorization: Bearer $MCP_AUTH_TOKEN" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"service_identity","arguments":{}}}'
 # repeat immediately — this second call is warm
-time curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$ENDPOINT/mcp" \
+time curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$ENDPOINT/mcp/majodali/project-orchestrator" \
   -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
   -H "Authorization: Bearer $MCP_AUTH_TOKEN" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"service_identity","arguments":{}}}'
 
 # Let the function scale back to zero again before timing plan_read cold.
-time curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$ENDPOINT/mcp" \
+time curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$ENDPOINT/mcp/majodali/project-orchestrator" \
   -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
   -H "Authorization: Bearer $MCP_AUTH_TOKEN" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"plan_read","arguments":{}}}'
 # repeat immediately — warm, and the installation token is now cached in memory too
-time curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$ENDPOINT/mcp" \
+time curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$ENDPOINT/mcp/majodali/project-orchestrator" \
   -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
   -H "Authorization: Bearer $MCP_AUTH_TOKEN" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"plan_read","arguments":{}}}'
@@ -531,7 +531,7 @@ writes as any other task.
 
 Sign in and work from `$ENDPOINT` — the production endpoint (the
 `live` alias, routed through the HTTP API), the same address
-`.mcp.json` enlists against and `/mcp` answers from. Not
+`.mcp.json` enlists against and `/mcp/<owner>/<repo>` answers from. Not
 `$PREPROD_ENDPOINT`, the `preprod` Function URL: child D's
 deploy-and-smoke-test sequence (node P2-N016) repoints it to a new,
 unpromoted version on every deploy, so a page left open there can go
@@ -571,12 +571,12 @@ bookmark keeps working; the old `GET /view/version` they once polled
 keeps answering the first project's SHA.
 
 The view has its own credential, the **view token**. It is held in
-Secrets Manager apart from the MCP bearer token, and `/mcp` refuses
-it. Sign-in exchanges it for the **view cookie**: `HttpOnly`,
-`Secure`, `SameSite=Strict`, `Path=/view`, valid 30 days, signed with
-a key derived from the view token. Every `/view` route answers `500`
-while `VIEW_TOKEN` is unset or equal to `MCP_AUTH_TOKEN`; `/mcp` keeps
-answering.
+Secrets Manager apart from the MCP bearer token, and
+`/mcp/<owner>/<repo>` refuses it. Sign-in exchanges it for the **view
+cookie**: `HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/view`, valid
+30 days, signed with a key derived from the view token. Every `/view`
+route answers `500` while `VIEW_TOKEN` is unset or equal to
+`MCP_AUTH_TOKEN`; `/mcp/<owner>/<repo>` keeps answering.
 
 Four owner actions put it in production, O-view-1 to O-view-4, and one
 more, O-view-5, closes it. Do O-view-1 to O-view-3 before merging the
@@ -825,6 +825,37 @@ smoke test's bearer token) and
 `sam deploy` itself to resolve `template.yaml`'s dynamic reference,
 not only for the smoke test) — do not grant only the first and assume
 the second is covered by something else.
+
+### O7, amended — add the plan-state bucket statement (node P2-N188)
+
+Node P2-N135 added `PlanStateBucket` to `template.yaml` without this
+page's O7 policy granting any action on it, so every deploy that
+creates or updates the stack from that commit on fails `CREATE_FAILED`
+on `PlanStateBucket`, 403, `s3:CreateBucket` denied (the full event is
+quoted in `docs/deploy-role-permissions.md`'s `PlanStateBucketManagement`
+entry). Apply the fix to the deploy role already in production, and to
+its preview counterpart, which fails the identical way:
+
+1. AWS console → **IAM** → **Roles** →
+   `project-orchestrator-service-deploy` → **Permissions**.
+2. Open the policy that holds
+   [`docs/deploy-role-permissions.md`](deploy-role-permissions.md)'s
+   statements → **Edit** → **JSON**.
+3. Add that document's `PlanStateBucketManagement` statement, verbatim,
+   with your region and account ID (this statement needs no `<REGION>`
+   substitution — S3 bucket ARNs carry none).
+4. **Next** → **Save changes**.
+5. Repeat steps 1–4 for `project-orchestrator-service-preview-deploy`,
+   using
+   [`docs/deploy-role-permissions-preview.md`](deploy-role-permissions-preview.md)'s
+   own `PlanStateBucketManagement` entry (the same actions, a
+   different `Resource`).
+
+**Verify:** re-run the failed workflow run (or push a new commit, or
+dispatch `.github/workflows/preview.yml` again) and confirm
+`PlanStateBucket` reaches `CREATE_COMPLETE` (or, on a later change,
+`UPDATE_COMPLETE`) rather than `CREATE_FAILED`, on both the production
+and the preview stack.
 
 ### O8 — the deploy workflow's repository variables
 
@@ -1103,6 +1134,7 @@ export SERVICE_URL="$PREPROD_ENDPOINT"   # or $ENDPOINT, for production
 export AWS_REGION=us-east-1              # the region from O1
 export AUTH_TOKEN_SECRET_NAME=project-orchestrator-service/mcp-auth-token
 export VIEW_TOKEN_SECRET_NAME=project-orchestrator-service/view-token
+export MCP_PROJECT=majodali/project-orchestrator
 ./scripts/smoke-test.sh
 ```
 
@@ -1635,6 +1667,16 @@ real test is never a dispatch against the pull request that makes it:
 it is the first dispatch against a later, unrelated open pull request,
 or the next scheduled run, once the change is on `main`.
 
+**A new smoke-test setting.** A pull request that makes
+`scripts/smoke-test.sh` require a new environment variable needs no
+change to `preview.yml` itself: `scripts/preview-smoke-env.sh` reads
+the required-variable list out of the _deployed ref's own_ copy of
+`smoke-test.sh`, before the smoke test runs. Each name other than
+`SERVICE_URL` and `AWS_REGION`, which the workflow already computes,
+is set from the repository variable of the same name prefixed
+`PREVIEW_` (node P2-N207) — so the owner adds only that repository
+variable, and the pull request's own preview run passes unchanged.
+
 **A first creation that fails.** If the stack's first `CreateStack`
 fails partway — a policy that does not yet match the role's actual
 resource names is one way this happens — CloudFormation's rollback can
@@ -1934,3 +1976,60 @@ confirmed against a live Checks tab. Confirm by opening the first pull
 request that carries this workflow, waiting for the four checks to
 appear, and cross-checking their names against this list before
 ticking them in branch protection.
+
+## Checks on every push to main (node P2-N205)
+
+Each pull request's checks (Build, Lint, Test, Format, Browser checks)
+pass alone, but did not run again once two pull requests merged
+together: on 2026-12-03,
+majodali/project-orchestrator-service#123 and #139 each merged clean,
+and `main` did not compile from commit `4ef313f` at 23:20Z until
+`eed3469` at 23:55Z, unseen, because `.github/workflows/checks.yml`
+runs on a pull request only.
+
+`.github/workflows/main-checks.yml` runs the same five jobs again, on
+every `push` to `main`, under the same `permissions: contents: read`
+and no OIDC token, so it cannot deploy. It is a separate file from
+`.github/workflows/deploy.yml`, which alone holds the OIDC permission
+and the deploy credentials; both trigger on the same `push` event but
+share no `concurrency` group, so GitHub Actions runs them as two
+independent workflow runs and this file never delays `deploy.yml`'s
+own run. `SAM validate --lint` is not repeated here: it checks
+`template.yaml` against the pull request's own content, which a push
+to `main` does not change again.
+
+**How a failure is reported.** This workflow raises nothing itself.
+Each of its jobs becomes an ordinary check run on the commit `push`
+fired for — the same commit the service's own merge produced, when the
+push is that merge. The merge watch
+(`src/fire/mergeWatch.ts`, node P2-N080 of the coordinating
+repository) already reads every check run on a commit the service
+merged, through `GET /repos/{owner}/{repo}/commits/{sha}/check-runs`,
+and already opens one decision on the node that merge completed when
+any of them fails, naming the repository, the commit and each failing
+check by name. That decision is the "post-merge check" the owner
+already sees on the view's landing page and the node's own page
+(`src/view/mergeWatchFailures.ts`); this node adds no second channel.
+
+**Why a second failure of the same cause is not raised again.** A
+merge watch opens once per merge commit and closes once, however many
+times it is read (P2-N080's criterion 10: "at most one decision per
+watch"). The jobs this file adds do not change that: they widen what
+the single read of a commit's check runs can find failing, they do
+not add a second read or a second watch. A `main` that stays broken
+across several merges opens one decision per merge commit, which is
+one per new cause (a new commit, built from whatever was merged into
+it), not a repeat of the same one.
+
+**Branch protection is unaffected.** These jobs run on `push`, not on
+`pull_request`, so GitHub never offers them in the branch-protection
+check-name picker and the six required checks above are unchanged.
+Job names are reused verbatim (`Build`, `Lint`, `Format`, `Test`,
+`Browser checks`) because they coexist on different commits: this
+workflow never runs on a pull request's head commit, and
+`checks.yml` never runs on a push.
+
+**Whether the service should merge only against a current `main`**
+(GitHub's "require branches to be up to date", or a merge queue) is
+not decided or built here; it is an open question for the owner,
+asked at this node's close.

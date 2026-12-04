@@ -141,6 +141,33 @@ function markOf(html: string, nodeId: string): string | null {
   return m ? m[1]! : null;
 }
 
+/** A node row's own children's bar (node P5-N065, C3): its accessible
+ * name and each segment's width, as a percentage of the bar's own
+ * `viewBox` (an SVG, not a `<div>` sized by inline style — the
+ * policy blocks that; ./src/view/parts.ts's `childrenBar`), in the
+ * row's markup order (`GUTTER_MARK_ORDER`'s fixed order); null when
+ * the row carries no bar at all — "No descendants, no bar." Reuses
+ * `markOf`'s windowing: the row's own content, nested children
+ * included, sits before the next row's `<li data-node=`. */
+function barOf(
+  html: string,
+  nodeId: string,
+): { label: string; widths: number[] } | null {
+  const at = html.indexOf(`data-node="${nodeId}"`);
+  if (at < 0) return null;
+  const nextLi = html.indexOf("<li data-node=", at + 1);
+  const window = nextLi >= 0 ? html.slice(at, nextLi) : html.slice(at);
+  const barAt = window.indexOf("data-bar");
+  if (barAt < 0) return null;
+  const label = /aria-label="([^"]*)"/.exec(window.slice(barAt))?.[1] ?? "";
+  const viewBox = /viewBox="0 0 (\d+) /.exec(window.slice(barAt))?.[1];
+  const units = viewBox ? Number(viewBox) : 1000;
+  const widths = [...window.matchAll(/<rect[^>]*\bwidth="([\d.]+)"/g)].map(
+    (m) => (Number(m[1]) / units) * 100,
+  );
+  return { label, widths };
+}
+
 /** Every `data-<name>` element's text, in page order. */
 function all(html: string, attribute: string): string[] {
   const out: string[] = [];
@@ -248,7 +275,14 @@ describe("the tree page", () => {
 
   it("shows every node in its tree with its mark and identifier, one line each (node P5-N063, C1, criterion 4; node P5-N064, C2, criterion 3)", async () => {
     const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
-    const tree = html.slice(html.indexOf("data-tree"));
+    // Bounded at the panel (node P5-N068, C6): with nothing selected
+    // it now carries the owner's queue, which badges its own nodes
+    // the same way a tree row does, and would otherwise be counted
+    // twice by the open-ended match below.
+    const tree = html.slice(
+      html.indexOf("data-tree"),
+      html.indexOf("<aside data-node-panel"),
+    );
     const ids = [
       "P1-N001",
       "P1-N002",
@@ -279,14 +313,102 @@ describe("the tree page", () => {
       null, // parked
     ]);
     // The outcome sentence, the hold's reason, the stage word and the
-    // "N … below" flags are gone from the row (the specification's
-    // "What is removed from the page"): the node panel carries the
-    // outcome and the hold's reason instead (test/viewNodePanel.test.ts).
-    expect(tree).not.toContain("data-outcome");
+    // "N … below" flags are gone from the row's visible text (the
+    // specification's "What is removed from the page"): the node
+    // panel carries the outcome and the hold's reason instead
+    // (test/viewNodePanel.test.ts). The outcome itself now sits on
+    // each row as `data-outcome`, read only by the search box (node
+    // P5-N067, C5, ../src/view/appScript.ts), so this narrows from "no
+    // data-outcome anywhere" to "present only as an attribute, never
+    // as visible text" (D451, RU-014 by analogy).
+    expect(tree).toContain("data-outcome=");
+    const treeWithoutOutcomeAttrs = tree.replace(/ data-outcome="[^"]*"/g, "");
+    expect(treeWithoutOutcomeAttrs).not.toContain("exists and works");
     expect(tree).not.toContain("data-hold");
     expect(tree).not.toContain('class="stage"');
     expect(tree).not.toContain('class="flag');
     expect(expectLinksPinned(html, undefined).pageLinks).toBeGreaterThan(5);
+  });
+
+  it("carries a children's bar on a parent row, counting its descendants by status, in the six statuses' fixed order (node P5-N065, C3, criteria 1 and 3)", async () => {
+    const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
+    const tree = html.slice(html.indexOf("data-tree"));
+    // P1-N001's seven children cover the six marks (needs you twice:
+    // P1-N003 is gated, P1-N008 needs a go-ahead): the bar's segments
+    // sit in GUTTER_MARK_ORDER regardless, each width proportional to
+    // its count over the seven.
+    const bar = barOf(tree, "P1-N001");
+    expect(bar).not.toBeNull();
+    expect(bar!.label).toBe(
+      "2 needs you, 1 blocked, 1 running, 1 ready, 1 waiting, 1 done",
+    );
+    expect(bar!.widths).toHaveLength(6);
+    expect(bar!.widths[0]).toBeCloseTo((2 / 7) * 100, 5);
+    for (const w of bar!.widths.slice(1))
+      expect(w).toBeCloseTo((1 / 7) * 100, 5);
+  });
+
+  it("carries no bar on a leaf row — no descendants, no bar (node P5-N065, C3)", async () => {
+    const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
+    const tree = html.slice(html.indexOf("data-tree"));
+    expect(barOf(tree, "P1-N006")).toBeNull();
+    expect(barOf(tree, "P2-N001")).toBeNull();
+  });
+
+  it("counts a bar over the whole subtree below a node, not just its immediate children (node P5-N065, C3, the specification's 'The children's bar')", async () => {
+    // A deep, lopsided shape: a parent whose one child is itself the
+    // parent of three, the case the specification names by name — a
+    // bar counting children, not descendants, would show the
+    // in-progress child alone and say nothing.
+    const state: State = {
+      schema: 0,
+      project: "majodali/project-orchestrator",
+      nodes: [
+        node({ id: "P1-N001", title: "A deep parent", stage: "broken-down" }),
+        node({
+          id: "P1-N002",
+          title: "A broken-down middle child",
+          stage: "broken-down",
+          parent: "P1-N001",
+        }),
+        node({
+          id: "P1-N003",
+          title: "A finished grandchild",
+          stage: "done",
+          parent: "P1-N002",
+          done: "2026-10-01",
+        }),
+        node({
+          id: "P1-N004",
+          title: "Another finished grandchild",
+          stage: "done",
+          parent: "P1-N002",
+          done: "2026-10-01",
+        }),
+        node({
+          id: "P1-N005",
+          title: "A third finished grandchild",
+          stage: "done",
+          parent: "P1-N002",
+          done: "2026-10-01",
+        }),
+      ],
+      tasks: [],
+      decisions: [],
+    };
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(
+      appOver(repo),
+      `/view/${OWNER}/${REPO}?open=all`,
+    );
+    const tree = html.slice(html.indexOf("data-tree"));
+    const bar = barOf(tree, "P1-N001");
+    expect(bar!.label).toBe(
+      "0 needs you, 0 blocked, 0 running, 0 ready, 0 waiting, 3 done",
+    );
+    expect(bar!.widths).toEqual([0, 0, 0, 0, 0, 100]);
   });
 
   it("marks what waits on the owner in context: the row, and a decision count under its node (node P5-N063, C1, criteria 4 and 6)", async () => {

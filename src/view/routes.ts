@@ -28,6 +28,12 @@
  *   POST /view/<owner>/<repo>/decision/<decision ID>/close  the
  *        owner's answer to an open decision, committed through that
  *        project's store alone (milestone 4; P2-N057, criterion 5)
+ *   POST /view/<owner>/<repo>/decision/<decision ID>/discuss  "Discuss
+ *        with the assistant" (node P5-N051): posts one wake comment
+ *        naming the decision to the mailbox a session has registered,
+ *        and records the call in the journal alone — never a write of
+ *        orchestration/state.json, and never closes, changes or gates
+ *        the decision
  *   POST /view/<owner>/<repo>/node/<node ID>/action  one lifecycle
  *        action on a node (approve its start, lift its hold, accept
  *        its review), committed through that project's store alone
@@ -204,10 +210,14 @@ import {
   type FailedWatch,
 } from "./mergeWatchFailures.js";
 import {
+  latestRegisteredMailbox,
   liveWatchesForNode,
   parseWatchJournal,
   type LiveWatch,
 } from "../watch/ledger.js";
+import { discussDecision } from "../wake/decisionDiscuss.js";
+import { getDefaultMailboxComments } from "../wake/default.js";
+import type { MailboxComments } from "../wake/mailboxComment.js";
 import {
   PROJECT_GO_PATH,
   VIEW_APP_SCRIPT_PATH,
@@ -259,6 +269,9 @@ export interface ProjectOverride {
   pullRequestDetails?: PullRequestDetails;
   checks?: CommitChecks;
   fire?: FireRuntime;
+  /** Test-only: the mailbox comment client (P5-N051, "Discuss with
+   * the assistant"). Production uses the App. */
+  mailboxComments?: MailboxComments;
   /** Test-only: the version marker (node P2-N025, C3). Production
    * builds one over the configured bucket, or serves no marker URL
    * and writes none when `STATE_BUCKET_NAME` is unset
@@ -292,6 +305,11 @@ export interface ViewOptions {
    * from the written-to project. A test that gives neither this nor a
    * working project skips it, firing nothing. */
   fire?: FireRuntime;
+  /** Test-only: the mailbox comment client (P5-N051), for a project
+   * no `projects` entry overrides. Production uses the App, keyed by
+   * the mailbox's own repository (never necessarily this view's own
+   * project). */
+  mailboxComments?: (owner: string, repo: string) => MailboxComments;
   /** Test-only: per-project overrides, for a test over more than one
    * project (P2-N057). */
   projects?: ProjectOverride[];
@@ -306,6 +324,7 @@ export interface ViewOptions {
 
 const SIGN_IN_PATH = "/view/sign-in";
 const DECISION_CLOSE = /^\/view\/[^/]+\/[^/]+\/decision\/[^/]+\/close$/;
+const DECISION_DISCUSS = /^\/view\/[^/]+\/[^/]+\/decision\/[^/]+\/discuss$/;
 const NODE_ACTION = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/action$/;
 const SHA = /^[0-9a-f]{40}$/;
 /** A showcase content path (P5-N056, criterion 3): authenticated by
@@ -319,7 +338,10 @@ const SHOWCASE_FILE = /^\/view\/[^/]+\/[^/]+\/showcase\//;
 /** The paths that accept `POST`. */
 function acceptsPost(path: string): boolean {
   return (
-    path === SIGN_IN_PATH || DECISION_CLOSE.test(path) || NODE_ACTION.test(path)
+    path === SIGN_IN_PATH ||
+    DECISION_CLOSE.test(path) ||
+    DECISION_DISCUSS.test(path) ||
+    NODE_ACTION.test(path)
   );
 }
 
@@ -796,6 +818,20 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   // a test with neither `fire` nor a working project, must still serve
   // every other route rather than throw out of a write that already
   // committed.
+  /** The mailbox comment client for one repository (P5-N051): a
+   * project's own override first, then the deployment-wide test
+   * override, then the App — the same fallback order `fireRuntimeFn`
+   * gives its own runtime. The mailbox named by a "Discuss with the
+   * assistant" click can be in any repository, not necessarily this
+   * view's own project, so this is keyed by the mailbox's own
+   * `owner`/`repo`, read off the registered ref, not the page's. */
+  function mailboxCommentsFn(owner: string, repo: string): MailboxComments {
+    const override = overrideFor(owner, repo)?.mailboxComments;
+    if (override) return override;
+    if (options.mailboxComments) return options.mailboxComments(owner, repo);
+    return getDefaultMailboxComments(owner, repo);
+  }
+
   function fireRuntimeFn(owner: string, repo: string): FireRuntime | undefined {
     const override = overrideFor(owner, repo)?.fire;
     if (override) return override;
@@ -1480,6 +1516,15 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       state,
       node.id,
     );
+    // The journal is read only for "the task that asked" (item 2):
+    // skipped, with no extra round trip, when the node carries no
+    // open decision to show context for.
+    const hasOpenDecisions = state.decisions.some(
+      (d) => d.node === node.id && d.chosen === null,
+    );
+    const journalText = hasOpenDecisions
+      ? await readJournalTextOf(source, page)
+      : null;
     return htmlResponse(
       c,
       renderNodePanel(
@@ -1487,6 +1532,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         node,
         commit,
         pullRequests,
+        journalText,
         showcaseLinkFor(owner, repo),
       ),
       200,
@@ -1728,6 +1774,24 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     const pullRequests = node
       ? await pullRequestPanelInfo(source.owner, source.repo, state, node.id)
       : undefined;
+    // Same skip as the panel's own GET route above: the journal is
+    // read only when the changed node still carries an open decision
+    // to show "the task that asked" for.
+    const hasOpenDecisions =
+      node !== undefined &&
+      state.decisions.some((d) => d.node === node.id && d.chosen === null);
+    const journalText = hasOpenDecisions
+      ? await (async () => {
+          try {
+            return await projectStoreFn(
+              source.owner,
+              source.repo,
+            ).readJournalAt(result.sha);
+          } catch {
+            return null;
+          }
+        })()
+      : null;
     return c.json({
       sha: result.sha,
       node: node ? node.id : null,
@@ -1738,6 +1802,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
             node,
             commit,
             pullRequests,
+            journalText,
             showcaseLinkFor(source.owner, source.repo),
           )
         : null,
@@ -1802,6 +1867,66 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       return writeAnswer(c, source, result, written!, node, id);
     } catch (err) {
       return writeFailed(c, err, back);
+    }
+  });
+
+  // "Discuss with the assistant" (node P5-N051): never a write of
+  // orchestration/state.json — the call is recorded in the journal
+  // alone, through `discussDecision`, which never closes, changes or
+  // gates the decision. Answers `discuss` always, whether or not it
+  // actually posted, so the script can show the owner why not; every
+  // other field `writeAnswer` would carry is simply absent, and
+  // `applyWriteAnswer` (../view/appScript.ts) no-ops on each of them.
+  app.post("/view/:owner/:repo/decision/:id/discuss", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) {
+      return c.json({ error: resolved.message }, resolved.status);
+    }
+    const id = c.req.param("id");
+    const store = projectStoreFn(owner, repo);
+    try {
+      const read = await store.read();
+      if (read.state === null) {
+        return c.json({
+          discuss: {
+            posted: false,
+            message: `${STATE_PATH} at ${read.sha} does not validate.`,
+          },
+        });
+      }
+      const decision = read.state.decisions.find((d) => d.id === id);
+      if (!decision) {
+        return c.json({
+          discuss: { posted: false, message: `No decision ${id}.` },
+        });
+      }
+      if (decision.chosen !== null) {
+        return c.json({
+          discuss: { posted: false, message: `${id} is already closed.` },
+        });
+      }
+      const journalText = await store.readJournalAt(read.sha);
+      const mailbox = latestRegisteredMailbox(
+        parseWatchJournal(journalText).mailboxRegistered,
+      );
+      const result = await discussDecision(
+        store,
+        mailboxCommentsFn,
+        id,
+        mailbox,
+        journalText,
+        now(),
+      );
+      return c.json({ discuss: result });
+    } catch (err) {
+      return c.json({
+        discuss: {
+          posted: false,
+          message: err instanceof Error ? err.message : String(err),
+        },
+      });
     }
   });
 

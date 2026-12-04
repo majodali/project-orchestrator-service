@@ -21,6 +21,8 @@ import type {
 import { GithubFetchError } from "../../src/planRegister/registerFetcher.js";
 import {
   MergeCallRefused,
+  PullRequestError,
+  type ChangedFile,
   type PullRequestState,
   type PullRequests,
   type RulesEvaluation,
@@ -257,6 +259,49 @@ export class FakePullRequests implements PullRequests {
       title: request.title,
     });
     return `${request.repo}#${900 + this.created.length}`;
+  }
+
+  /** `defaultBranch`'s answer for a repository not named here is
+   * `"main"`, matching `get`'s own default `baseRef` (P6-N005, child
+   * A2). */
+  readonly defaultBranches = new Map<string, string>();
+
+  setDefaultBranch(repo: string, branch: string): void {
+    this.defaultBranches.set(repo, branch);
+  }
+
+  /** `changedFiles`'s answer for a `ref` not named here is `[]`. */
+  readonly changedFilesByRef = new Map<string, ChangedFile[]>();
+
+  setChangedFiles(ref: string, files: ChangedFile[]): void {
+    this.changedFilesByRef.set(ref, files);
+  }
+
+  /** A `ref` or `repo` named here fails its next `changedFiles` or
+   * `defaultBranch` call, as GitHub unreadable (P6-N005, child A2,
+   * criterion 14). */
+  readonly unreadable = new Set<string>();
+
+  failRead(refOrRepo: string): void {
+    this.unreadable.add(refOrRepo);
+  }
+
+  async changedFiles(ref: string): Promise<ChangedFile[]> {
+    if (this.unreadable.has(ref)) {
+      throw new PullRequestError(
+        `could not read ${ref}'s changed files`,
+        500,
+        "",
+      );
+    }
+    return this.changedFilesByRef.get(ref) ?? [];
+  }
+
+  async defaultBranch(repo: string): Promise<string> {
+    if (this.unreadable.has(repo)) {
+      throw new PullRequestError(`could not read ${repo}`, 500, "");
+    }
+    return this.defaultBranches.get(repo) ?? "main";
   }
 }
 

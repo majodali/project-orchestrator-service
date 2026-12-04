@@ -10,6 +10,7 @@
  */
 
 import { childrenOf, nodesById, openTaskByNode, pausedBy } from "./check.js";
+import { assertFenceAssignable } from "./fences.js";
 import {
   lastCloseTimestamp,
   type FiredLine,
@@ -624,6 +625,7 @@ export function scopeOf(node: Node): string {
     outcome: node.outcome,
     parent: node.parent,
     repository: node.repository,
+    fence: node.fence ?? null,
     after: node.after,
     docs: node.docs,
   });
@@ -806,6 +808,11 @@ export interface CloseInput {
    * offers next: `execute` or `break down`. A `specify` step closing
    * `closed` must give it (design 1). */
   next?: Node["nextStep"];
+  /** The node's fence, delivered at a `specify` step's close with
+   * status `closed`, as `docs` and `next` are (P6-N005, child A2).
+   * Refused when the name is not in the registry, or its resolved
+   * `roles` omit `implementer`. */
+  fence?: string | null;
   session?: string;
   /** The files or the report this task showcases (P5-N056): titles
    * and paths only, checked against the pull request's tree by the
@@ -866,7 +873,7 @@ export function closeTask(
     // The prefix must not push a summary that fitted past the limit,
     // or the write itself is refused (invariant on a task's summary).
     summary = fitWords(
-      `Scope changed during ${task.id}: the node's title, outcome, parent, repository, dependencies or documents differ from its base commit. Given status ${input.status}: ${input.summary}`,
+      `Scope changed during ${task.id}: the node's title, outcome, parent, repository, fence, dependencies or documents differ from its base commit. Given status ${input.status}: ${input.summary}`,
       SUMMARY_MAX_WORDS,
     );
     stop = `scope changed during ${task.id}; the owner confirms the result and lifts the hold`;
@@ -937,6 +944,10 @@ export function closeTask(
       input.next !== undefined
     ) {
       node.nextStep = input.next;
+    }
+    if (task.step === "specify" && input.fence !== undefined) {
+      assertFenceAssignable(state, input.fence);
+      node.fence = input.fence;
     }
     // A verification's questions go on the node it verified: its own
     // check node is done now, and hidden. Opened before `closeOut`, so
@@ -1082,6 +1093,12 @@ export interface AddInput {
   stage?: "identified" | "planned" | "specified";
   start?: Node["start"];
   note?: string;
+  /** The fence this node's work is checked against, by name, or null
+   * (the default): a `break down` step may enter a child `specified`
+   * with its fence already set (P6-N005, child A2). Refused when the
+   * name is not in the registry, or its resolved `roles` omit
+   * `implementer`. */
+  fence?: string | null;
   /** The run's stop condition (docs/process/runs.md): refused with a
    * budgeted ancestor, naming it (P6-N010, criterion 6) — a brand new
    * node has no descendants yet to carry one of its own. */
@@ -1094,6 +1111,7 @@ export function addNode(
   state: State,
   input: AddInput,
 ): { node: Node; event: WriteEvent } {
+  assertFenceAssignable(state, input.fence);
   let line: string;
   let parentMoved = "";
   let parentRepository: string | null = null;
@@ -1138,6 +1156,7 @@ export function addNode(
     docs: input.docs ?? { plan: null, spec: null },
     done: null,
     note: input.note ?? null,
+    ...(input.fence !== undefined ? { fence: input.fence } : {}),
     ...(input.budget !== undefined ? { budget: input.budget } : {}),
   };
   if (node.budget !== undefined) {

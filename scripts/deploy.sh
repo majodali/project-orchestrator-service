@@ -23,8 +23,8 @@
 #   MCP_PROJECTS                    Comma-separated list of
 #                                   "<owner>/<repo>" this deployment
 #                                   serves, one endpoint path each
-#                                   (node P2-N054). The first is what
-#                                   the bare /mcp path serves. No
+#                                   (node P2-N054). There is no bare
+#                                   /mcp path (node P2-N059). No
 #                                   default: a deployment with no list
 #                                   refuses every call (RU-013), so this
 #                                   script requires it rather than
@@ -66,6 +66,13 @@
 #                    Unset leaves template.yaml's own default, "off",
 #                    untouched — an ordinary deploy that does not name
 #                    this does not change the cutover.
+#   RESETTABLE_PROJECTS  Comma-separated list of "<owner>/<repo>", one
+#                    per project `project_reset` may overwrite (node
+#                    P2-N196). Optional, like PREVIEW_DEPLOYS: unset
+#                    means no project is resettable, and
+#                    template.yaml's ResettableProjects parameter
+#                    defaults to the same empty value this script
+#                    passes when it is unset.
 
 set -euo pipefail
 
@@ -103,6 +110,16 @@ fi
 HELD_STATE_OVERRIDE=()
 if [ -n "${HELD_STATE:-}" ]; then
   HELD_STATE_OVERRIDE=("HeldState=${HELD_STATE}")
+fi
+
+# node P2-N196 (F6) — the same "sam deploy --parameter-overrides"
+# shorthand refuses "ResettableProjects=" too, so an unset or empty
+# RESETTABLE_PROJECTS must omit the override entirely; template.yaml's
+# own default ("") then applies, the same value this would otherwise
+# have passed.
+RESETTABLE_PROJECTS_OVERRIDE=()
+if [ -n "${RESETTABLE_PROJECTS:-}" ]; then
+  RESETTABLE_PROJECTS_OVERRIDE=("ResettableProjects=${RESETTABLE_PROJECTS}")
 fi
 
 STACK_NAME="${STACK_NAME:-project-orchestrator-service}"
@@ -204,7 +221,8 @@ sam deploy \
     "LiveVersion=${LIVE_VERSION}" \
     ${VIEW_TOKEN_OVERRIDE[@]+"${VIEW_TOKEN_OVERRIDE[@]}"} \
     ${PREVIEW_DEPLOYS_OVERRIDE[@]+"${PREVIEW_DEPLOYS_OVERRIDE[@]}"} \
-    ${HELD_STATE_OVERRIDE[@]+"${HELD_STATE_OVERRIDE[@]}"}
+    ${HELD_STATE_OVERRIDE[@]+"${HELD_STATE_OVERRIDE[@]}"} \
+    ${RESETTABLE_PROJECTS_OVERRIDE[@]+"${RESETTABLE_PROJECTS_OVERRIDE[@]}"}
 
 echo
 echo "== Endpoint =="

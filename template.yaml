@@ -53,11 +53,11 @@ Parameters:
     Description: >
       Comma-separated list of "<owner>/<repo>", one per repository this
       deployment serves — each its own endpoint path,
-      /mcp/<owner>/<repo> (node P2-N054, design 1). The first is what
-      the bare /mcp path serves, until P2-N059 retires it. No default:
-      a deployment with no list refuses every call (RU-013), so a
-      stack with this parameter omitted fails to deploy rather than
-      serving a misconfigured instance silently.
+      /mcp/<owner>/<repo> (node P2-N054, design 1). There is no bare
+      /mcp path (node P2-N059 retired it): every call names its own
+      project. No default: a deployment with no list refuses every
+      call (RU-013), so a stack with this parameter omitted fails to
+      deploy rather than serving a misconfigured instance silently.
 
   PreviewDeploys:
     Type: String
@@ -78,6 +78,22 @@ Parameters:
       deployments" section for the one item this deployment actually
       carries, and for the App permission the dispatch itself needs
       (D152).
+
+  ResettableProjects:
+    Type: String
+    Default: ""
+    Description: >
+      Comma-separated list of "<owner>/<repo>", one per project
+      `project_reset` may overwrite (node P2-N196). Empty by default,
+      so a production deployment refuses every `project_reset` call,
+      naming it (D474: the tool ships in the production function on
+      this configuration bound, never on a repository check in code —
+      D067). src/resettableProjects.ts reads it. preview.yml sets it
+      to the same repository variable, vars.PREVIEW_MCP_PROJECTS, that
+      its own McpProjects override already reads — the preview's own
+      fixture project (D150) — so the scheduled deploy can restore
+      that fixture to its reset state after every run; deploy.yml sets
+      it nowhere.
 
   ServiceCommit:
     Type: String
@@ -376,6 +392,10 @@ Resources:
           # claim starts a preview run for. Empty by default: see the
           # PreviewDeploys parameter above.
           PREVIEW_DEPLOYS: !Ref PreviewDeploys
+          # node P2-N196 — which projects `project_reset` may
+          # overwrite. Empty by default: see the ResettableProjects
+          # parameter above.
+          RESETTABLE_PROJECTS: !Ref ResettableProjects
           SERVICE_COMMIT: !Ref ServiceCommit
           # Resolved by CloudFormation at deploy time from Secrets
           # Manager — never a literal in this template or in any
@@ -907,6 +927,16 @@ Resources:
       RouteKey: "POST /view/{owner}/{repo}/node/{id}/action"
       Target: !Sub "integrations/${McpIntegration}"
 
+  # node P5-N051 — "Discuss with the assistant": never a write of
+  # orchestration/state.json, but still a POST under /view, so it
+  # needs its own route the same way the two above do.
+  ViewDecisionDiscussRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "POST /view/{owner}/{repo}/decision/{id}/discuss"
+      Target: !Sub "integrations/${McpIntegration}"
+
   # node P5-N056 — a showcase entry's own bytes, authenticated by its
   # own signed `{token}` segment rather than the view cookie
   # (src/view/viewAuth.ts's `signShowcaseToken` doc comment, criterion
@@ -958,8 +988,9 @@ Outputs:
   Endpoint:
     Description: >
       The base URL to enlist against — production, served by `live`
-      (node P2-N015). The MCP endpoint is `<Endpoint>/mcp`; the
-      unauthenticated liveness check is `<Endpoint>/health`. No stage
+      (node P2-N015). The MCP endpoint is `<Endpoint>/mcp/<owner>/<repo>`
+      (no bare `/mcp` path, node P2-N059); the unauthenticated liveness
+      check is `<Endpoint>/health`. No stage
       segment (the HTTP API's stage is fixed to `$default`; see the
       HttpApi resource above). Recorded in docs/runbook.md after the
       first deploy (O2).

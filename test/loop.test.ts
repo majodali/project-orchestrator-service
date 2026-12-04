@@ -90,7 +90,7 @@ async function call(
   name: string,
   args: Record<string, unknown> = {},
 ) {
-  const res = await app.request("/mcp", {
+  const res = await app.request("/mcp/majodali/project-orchestrator", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -1077,6 +1077,12 @@ describe("the claim and the close-out", () => {
     expect(scopeOf(a)).toBe(scopeOf(b));
     expect(scopeOf({ ...a, outcome: "other" })).not.toBe(scopeOf(a));
   });
+
+  it("counts a node's fence as its scope too (P6-N005, child A2, criterion 4)", () => {
+    const a = node({ id: "P1-N001", title: "A node", stage: "specified" });
+    expect(scopeOf({ ...a, fence: "f1" })).not.toBe(scopeOf(a));
+    expect(scopeOf({ ...a, fence: null })).toBe(scopeOf(a));
+  });
 });
 
 describe("the way a task was taken (P5-N010)", () => {
@@ -1086,7 +1092,7 @@ describe("the way a task was taken (P5-N010)", () => {
     app: ReturnType<typeof createApp>,
     args: Record<string, unknown>,
   ) {
-    const res = await app.request("/mcp", {
+    const res = await app.request("/mcp/majodali/project-orchestrator", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

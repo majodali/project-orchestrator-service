@@ -165,6 +165,19 @@ export class NotFoundError extends Error {
   }
 }
 
+/** `resetState`'s own document does not parse or validate (P2-N196,
+ * specification criterion 10): nothing is committed. Distinct from
+ * `StateUnreadableError`, which is about the base state already at
+ * the branch head — `resetState` never reads that one at all (F5). */
+export class ResetStateInvalidError extends Error {
+  readonly findings: Finding[];
+  constructor(findings: Finding[]) {
+    super(`the state document given does not validate`);
+    this.name = "ResetStateInvalidError";
+    this.findings = findings;
+  }
+}
+
 export interface StateStoreOptions {
   reader: CommitReader;
   writer: GitWriter;
@@ -270,6 +283,17 @@ export class StateStore {
   /** The head of the default branch. */
   async headSha(): Promise<string> {
     return (await this.reader.resolveRef()).sha;
+  }
+
+  /** `orchestration/orchestrator.json`'s raw text at one commit, or
+   * null when the file does not exist there — `fenceRequired`'s
+   * default (P6-N005, child A2) and every other setting's. */
+  async readOrchestratorSettingsAt(sha: string): Promise<string | null> {
+    const text = await this.readOptional(
+      sha,
+      "orchestration/orchestrator.json",
+    );
+    return text === "" ? null : text;
   }
 
   /** Whether the repository has a file at `path` at one commit. */
@@ -406,6 +430,107 @@ export class StateStore {
           warningsElsewhere: warningFindings.filter(
             (f) => !subjectInScope(next, scope, f.subject),
           ),
+        };
+      } catch (err) {
+        if (err instanceof GitConflictError) {
+          lastConflict = err;
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw lastConflict!;
+  }
+
+  /**
+   * `project_reset`'s own entry point (P2-N196, specification §4):
+   * overwrites this project's state file, its three renderings and
+   * the journal in one commit, from a complete document given here —
+   * never a mutation of what is already there. Unlike `write`, this
+   * never reads or parses the base state at the branch head (F5), so
+   * it succeeds even when that document does not validate (D293's
+   * case): `baseSha` is read only to resolve the branch and to decide
+   * whether the previous month's journal file exists there.
+   *
+   * `stateText` is parsed and checked by `parseState` (which calls
+   * `checkState`); a document that fails either, or that checks out
+   * with a violation, is refused as `ResetStateInvalidError`, nothing
+   * committed. What commits: the state file formatted as a write
+   * formats it, the three renderings rendered from it, the current
+   * month's journal file replaced outright with the reset's own
+   * single `state-written` line (never appended to), and the
+   * previous month's file emptied when it exists at `baseSha` —
+   * `write` can do neither (F5). One conditional commit on the branch
+   * head, one retry on a moved head, as `write` does.
+   */
+  async resetState(
+    message: string,
+    stateText: string,
+    event: { session: string | null; note: string },
+  ): Promise<WriteResult> {
+    const parsed = parseState(stateText);
+    const violations = parsed.findings.filter(
+      (f) => f.severity === "violation",
+    );
+    if (parsed.state === null || violations.length > 0) {
+      throw new ResetStateInvalidError(parsed.findings);
+    }
+    const state = parsed.state;
+
+    let lastConflict: GitConflictError | null = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const resolved = await this.reader.resolveRef();
+      const branch = resolved.ref;
+      const baseSha = resolved.sha;
+      const currentMonthPath = journalPathFor(this.now());
+      const previousMonthPath = journalPathFor(previousMonth(this.now()));
+      const previousMonthExists = await this.fileExistsAt(
+        baseSha,
+        previousMonthPath,
+      );
+
+      const line = JSON.stringify({
+        ts: this.now()
+          .toISOString()
+          .replace(/\.\d{3}Z$/, "Z"),
+        event: "state-written",
+        task: null,
+        node: null,
+        stage: null,
+        role: null,
+        model: null,
+        session: event.session,
+        ref: baseSha,
+        note: event.note,
+      });
+
+      const files = new Map<string, string>([
+        [STATE_PATH, formatState(state)],
+        [REGISTER_PATH, renderRegister(state)],
+        [PLAN_PATH, renderPlan(state)],
+        [BACKLOG_PATH, renderBacklog(state)],
+        [currentMonthPath, line + "\n"],
+        ...(previousMonthExists ? ([[previousMonthPath, ""]] as const) : []),
+      ]);
+      for (const path of files.keys()) {
+        if (!isWritablePath(path)) {
+          throw new Error(`refusing to write ${path}: not on the allowlist`);
+        }
+      }
+      try {
+        const result = await this.writer.commitFiles({
+          branch,
+          expectedHeadSha: baseSha,
+          message,
+          files,
+        });
+        await this.writeMarker(result.sha);
+        return {
+          sha: result.sha,
+          parentSha: baseSha,
+          branch,
+          warnings: [],
+          warningsElsewhere: [],
         };
       } catch (err) {
         if (err instanceof GitConflictError) {

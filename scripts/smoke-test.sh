@@ -42,6 +42,11 @@
 #                             (node P2-N021, owner action O-view-1).
 #                             Read here at run time the same way, for
 #                             check 4 only.
+#   MCP_PROJECT                The "<owner>/<repo>" this script calls
+#                             at /mcp/<owner>/<repo> (P2-N059: the bare
+#                             /mcp path is retired). This deployment's
+#                             coordinating project,
+#                             majodali/project-orchestrator.
 #
 # AWS credentials come from whatever the caller already has configured
 # (the deploy role's OIDC session in CI, or the operator's own AWS
@@ -53,6 +58,7 @@ set -euo pipefail
 : "${AWS_REGION:?Set AWS_REGION (the region the bearer-token secret lives in).}"
 : "${AUTH_TOKEN_SECRET_NAME:?Set AUTH_TOKEN_SECRET_NAME to the Secrets Manager secret holding the bearer token.}"
 : "${VIEW_TOKEN_SECRET_NAME:?Set VIEW_TOKEN_SECRET_NAME to the Secrets Manager secret holding the web view token (O-view-1).}"
+: "${MCP_PROJECT:?Set MCP_PROJECT to the \"<owner>/<repo>\" to call at /mcp/<owner>/<repo>.}"
 
 # Strip exactly one trailing slash, so both $ENDPOINT (none) and
 # $PREPROD_ENDPOINT (a Function URL, which always carries one) work
@@ -77,7 +83,7 @@ fi
 mcp_call() {
   # $1 = JSON request body. Prints only the response body; never
   # echoes $TOKEN itself.
-  curl -sS -X POST "${BASE_URL}/mcp" \
+  curl -sS -X POST "${BASE_URL}/mcp/${MCP_PROJECT}" \
     -H "Content-Type: application/json" \
     -H "Accept: application/json, text/event-stream" \
     -H "Authorization: Bearer ${TOKEN}" \

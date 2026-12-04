@@ -107,6 +107,23 @@ the filled-in version (S-001).
       ]
     },
     {
+      "Sid": "PlanStateBucketManagement",
+      "Effect": "Allow",
+      "Action": [
+        "s3:CreateBucket",
+        "s3:DeleteBucket",
+        "s3:PutBucketTagging",
+        "s3:GetBucketTagging",
+        "s3:PutEncryptionConfiguration",
+        "s3:GetEncryptionConfiguration",
+        "s3:PutBucketPublicAccessBlock",
+        "s3:GetBucketPublicAccessBlock",
+        "s3:PutLifecycleConfiguration",
+        "s3:GetLifecycleConfiguration"
+      ],
+      "Resource": "arn:aws:s3:::project-orchestrator-service-previ-planstatebucket-*"
+    },
+    {
       "Sid": "LambdaFunctionAliasesAndFunctionUrls",
       "Effect": "Allow",
       "Action": [
@@ -235,6 +252,28 @@ and this gap was never found there. Whether
 for the same reason, is a question for the owner (this document does
 not decide another document's policy).
 
+`PlanStateBucketManagement` is needed here too, confirmed rather than
+inferred: every `workflow_dispatch` run of `preview.yml` against a
+commit descended from merge commit `5448428` (node P2-N135, which
+added `PlanStateBucket` to `template.yaml`) has failed the same way
+production did — `CREATE_FAILED` on `AWS::S3::Bucket PlanStateBucket`,
+`s3:CreateBucket` denied. Run `47220556610` (2026-12-03T22:46:19Z) is
+one of several:
+
+```
+CREATE_FAILED AWS::S3::Bucket PlanStateBucket Resource handler returned message:
+"User: arn:aws:sts::<ACCOUNT_ID>:assumed-role/project-orchestrator-service-preview-deploy/GitHubActions
+is not authorized to perform: s3:CreateBucket on resource:
+"arn:aws:s3:::project-orchestrator-service-previ-planstatebucket-f8eh6tzixhb5" because
+no identity-based policy allows the s3:CreateBucket action
+(Service: S3, Status Code: 403, Request ID: Q0KDTGEMHCTFS5HP, ...)
+```
+
+The action list and its sourcing are exactly the production
+document's `PlanStateBucketManagement` entry (read that document's own
+entry for the full derivation); only the `Resource` differs, for the
+naming-caveat reason below.
+
 ## The naming caveat (carried from the production document, and the 64-character cut it does not hit)
 
 As the production document's own "naming caveat" section says: nothing
@@ -265,6 +304,19 @@ stays under the limit, so it is not cut: `LambdaFunctionAliasesAndFunctionUrls`'
 resource above keeps the full `project-orchestrator-service-preview-*`.
 If `STACK_NAME` or `McpFunctionRole`'s logical ID ever changes, redo
 this arithmetic before trusting either pattern.
+
+`PlanStateBucket` hits the same kind of cut, confirmed directly by the
+failed run quoted above rather than worked out from the 63-character
+S3 bucket-name limit by hand: `project-orchestrator-service-preview`
+(36 characters) plus `-planstatebucket-` (17) plus a 12-character
+random suffix is 65, two over the limit, and CloudFormation drops
+exactly two characters from the stack-name segment —
+`project-orchestrator-service-previ` (34 characters, dropping the
+trailing "ew") — giving
+`project-orchestrator-service-previ-planstatebucket-f8eh6tzixhb5`, 63
+characters exactly. `PlanStateBucketManagement`'s `Resource` above
+ends `project-orchestrator-service-previ-planstatebucket-*`, not
+`-preview-`, for this reason.
 
 ## The trust policy (D157)
 

@@ -22,7 +22,7 @@ const MCP_HEADERS = {
 function mcpRequest(
   body: unknown,
   headers: Record<string, string> = {},
-  path = "/mcp",
+  path = "/mcp/majodali/project-orchestrator",
 ): Request {
   return new Request(`http://localhost${path}`, {
     method: "POST",
@@ -224,18 +224,27 @@ describe("POST /mcp/:owner/:repo — several projects (P2-N054)", () => {
     );
   });
 
-  it("serves the list's first project at the bare /mcp path (criterion 5)", async () => {
+  it("refuses the bare /mcp path with no project segment, naming that a project path is required (P2-N059)", async () => {
     const app = createApp();
     const res = await app.request(
-      mcpRequest(TOOLS_CALL_BODY, { Authorization: "Bearer test-token-123" }),
+      mcpRequest(
+        TOOLS_CALL_BODY,
+        { Authorization: "Bearer test-token-123" },
+        "/mcp",
+      ),
     );
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as {
-      result: { structuredContent: { project: string } };
-    };
-    expect(body.result.structuredContent.project).toBe(
-      "majodali/project-orchestrator",
-    );
+    expect(res.status).toBe(404);
+    const body = (await res.json()) as { reason: string };
+    expect(body.reason).toContain("a project path is required");
+    expect(body.reason).not.toContain("test-token-123");
+    expect(body.reason).not.toContain("methodology-tools");
+    expect(body.reason).not.toContain("project-orchestrator");
+  });
+
+  it("still requires the bearer token on the bare /mcp path", async () => {
+    const app = createApp();
+    const res = await app.request(mcpRequest(TOOLS_CALL_BODY, {}, "/mcp"));
+    expect(res.status).toBe(401);
   });
 
   it("refuses a path naming a repository outside the project list, naming neither a token nor the other projects (criterion 3)", async () => {
