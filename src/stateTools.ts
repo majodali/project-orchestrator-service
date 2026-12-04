@@ -32,6 +32,7 @@ import {
   holdSchema,
   nodeSchema,
   showcaseSchema,
+  findingsSchema,
   type Decision,
   type Node,
   type State,
@@ -78,6 +79,7 @@ import {
   ResetStateInvalidError,
   StateStore,
   StateUnreadableError,
+  WriteAttemptsExhaustedError,
   WriteRefusedError,
   type WriteEvent,
   type WriteResult,
@@ -136,9 +138,11 @@ import {
 } from "./previewReading.js";
 import { ANSWER_BUDGETS } from "./model/answerBudgets.js";
 import { GithubFetchError } from "./planRegister/registerFetcher.js";
+import { readSettingsText } from "./settingsFile.js";
 import { requirePendingDocs } from "./pendingDocs.js";
 import { appendMergeRuleFinishedLine } from "./mergeRuleJournal.js";
 import { defaultFireRuntime } from "./fire/default.js";
+import { parseMeasureSettings } from "./measure/settings.js";
 import { getFireToken } from "./fire/secrets.js";
 import {
   matchFiredFor,
@@ -147,6 +151,9 @@ import {
   sessionBody,
   type FiredSessionLine,
 } from "./fire/ledger.js";
+import { buildRunMeasures } from "./model/runMeasures.js";
+import { reduceRunMeasures } from "./model/runFiguresBudget.js";
+import { VIEW_SESSION } from "./view/parts.js";
 import {
   appendMergeWatchLines,
   runFireCheck,
@@ -309,8 +316,11 @@ export function describeError(err: unknown): string {
     return `refused: ${err.message}; nothing was committed.\n${findingsText(err.findings)}`;
   }
   if (err instanceof NotFoundError) return err.message;
+  if (err instanceof WriteAttemptsExhaustedError) {
+    return `refused: ${err.message}`;
+  }
   if (err instanceof GitConflictError) {
-    return `${err.message}; the write was retried once and the branch moved again. Read and try again.`;
+    return `${err.message}; the write was retried and the branch kept moving. Read and try again.`;
   }
   if (err instanceof GithubAppNotConfiguredError) return err.message;
   if (err instanceof GithubRateLimitExceededError) return err.message;
@@ -540,6 +550,7 @@ export function registerStateTools(
         writer: getDefaultGitWriter(owner, repo),
         now,
         marker: getDefaultVersionMarker(),
+        getRemainingTimeMs: options.getRemainingTimeMs,
       });
     })();
 
@@ -577,6 +588,22 @@ export function registerStateTools(
       );
     } catch {
       return false;
+    }
+  };
+
+  /** The `measure` section of `orchestration/orchestrator.json` at the
+   * project's current head (P6-N011, child A): the defaults when the
+   * file is absent, unreadable or malformed. Read before a `verify`
+   * close carrying findings, to check each kind against the set the
+   * project fixes. */
+  const measureSettings = async () => {
+    try {
+      const text = await store().readOrchestratorSettingsAt(
+        await store().headSha(),
+      );
+      return parseMeasureSettings(text);
+    } catch {
+      return parseMeasureSettings(null);
     }
   };
 
@@ -676,19 +703,10 @@ export function registerStateTools(
       const after = await store().readStateAt(sha.sha);
       if (before.state === null || after.state === null) return true;
       if (!after.state.nodes.some((n) => n.budget !== undefined)) return true;
-      const settingsText = await (async () => {
-        try {
-          return await runtime!.settingsReader.readFileAtSha(
-            sha.sha,
-            "orchestration/orchestrator.json",
-          );
-        } catch (err) {
-          if (err instanceof GithubFetchError && err.status === 404) {
-            return null;
-          }
-          throw err;
-        }
-      })();
+      const settingsText = await readSettingsText(
+        runtime!.settingsReader,
+        sha.sha,
+      );
       await runDoneEndCheck(store(), sha.sha, before.state, after.state, {
         watchSettings: parseWatchSettings(settingsText),
         getMailboxComments: runtime.getMailboxComments,
@@ -843,15 +861,10 @@ export function registerStateTools(
     }
     if (!runtime) return null;
     try {
-      const text = await runtime.settingsReader.readFileAtSha(
-        sha,
-        "orchestration/orchestrator.json",
+      return parseTriagerSettings(
+        await readSettingsText(runtime.settingsReader, sha),
       );
-      return parseTriagerSettings(text);
-    } catch (err) {
-      if (err instanceof GithubFetchError && err.status === 404) {
-        return parseTriagerSettings(null);
-      }
+    } catch {
       return null;
     }
   };
@@ -2564,6 +2577,15 @@ export function registerStateTools(
               "is refused if it is absolute, leaves the repository, or is " +
               "not in the pull request's tree at its head.",
           ),
+        findings: findingsSchema
+          .optional()
+          .describe(
+            "What a verify close found: at most 20 entries, each a kind " +
+              "from the project's finding-kind set and one line of text " +
+              "of at most 200 characters. Refused on any step but verify, " +
+              "and when a kind is outside the set, naming the kind and " +
+              "the set. A close with none is accepted and counted as none.",
+          ),
         session: sessionField,
         idempotencyKey: idempotencyField,
       },
@@ -2647,6 +2669,19 @@ export function registerStateTools(
             const step = async (state: State): Promise<void> => {
               const task = state.tasks.find((t) => t.id === input.taskId);
               const headNode = state.nodes.find((n) => n.id === task?.node);
+              // A finding's kind is read against the project's own set
+              // (P6-N011, criterion 7), on every status, before
+              // anything commits, naming the kind and the set.
+              if (input.findings !== undefined && input.findings.length > 0) {
+                const { findingKinds } = await measureSettings();
+                for (const finding of input.findings) {
+                  if (!findingKinds.includes(finding.kind)) {
+                    throw new NotFoundError(
+                      `refused: finding kind ${JSON.stringify(finding.kind)} is outside the project's set (${findingKinds.join(", ")}). Nothing was committed.`,
+                    );
+                  }
+                }
+              }
               const accepted =
                 input.status === "closed" &&
                 task !== undefined &&
@@ -3810,6 +3845,32 @@ export function registerStateTools(
             started !== undefined && node.budget !== undefined
               ? budgetStatus(state, node, started.ts, now())
               : undefined;
+          let measuresField: Record<string, unknown> = {};
+          if (started !== undefined) {
+            const until = ended?.ts ?? now().toISOString();
+            const fireParsed = parseJournal(journalText);
+            const settings = await measureSettings();
+            const { owner, repo } = requireProject();
+            const measures = buildRunMeasures({
+              state,
+              node,
+              number,
+              scope,
+              tasksUnder,
+              pullRequests,
+              journalText,
+              parsed,
+              mergeWatchOpens: fireParsed.mergeWatchOpens,
+              firedSession: fireParsed.firedSession,
+              fired: fireParsed.fired,
+              started: started.ts,
+              until,
+              project: `${owner}/${repo}`,
+              viewSessionLabel: VIEW_SESSION,
+              settings,
+            });
+            measuresField = { measures: reduceRunMeasures(measures) };
+          }
           return ok({
             node: node.id,
             number,
@@ -3826,6 +3887,7 @@ export function registerStateTools(
             ...(ended === undefined && liveStatus
               ? { figuresSoFar: liveStatus.figures }
               : {}),
+            ...measuresField,
             nodes: [...scope],
             tasks: tasksUnder.map((t) => ({
               id: t.id,

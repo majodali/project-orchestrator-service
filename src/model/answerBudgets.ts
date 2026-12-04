@@ -58,6 +58,13 @@ export const ANSWER_BUDGETS = {
     label: "a reading nested in a verify claim's preview entry",
     bytes: 1024,
   },
+  /** `run_read`'s `measures` block alone (P6-N011, child A, criterion
+   * 10, F7): reduced in a fixed order over the budget, `shortened`
+   * saying what was cut, as `claimEnvelope` does. */
+  runFigures: {
+    label: "the figures block of a run_read answer",
+    bytes: 16 * 1024,
+  },
 } as const satisfies Record<string, AnswerBudget>;
 
 export type AnswerShape = keyof typeof ANSWER_BUDGETS;

@@ -238,6 +238,25 @@ export const VIEW_APP_SCRIPT = `(function () {
    * mechanism to mint it a fresh one without a reload (ask A7). */
   var markerExpired = false;
 
+  /** The path the live page posts its visible seconds to (P6-N011,
+   * "The time the view was in focus"), or null when the header
+   * carries none — absent on a page read at a named ref, and on a
+   * live one whose project has not turned the focus tier on. */
+  function focusPostPath() {
+    var header = document.querySelector("header[data-focus-post]");
+    return header ? header.getAttribute("data-focus-post") : null;
+  }
+
+  /** The bucket, in minutes, the live page posts at (P6-N011), 15
+   * when the header carries none or an unusable figure. */
+  function focusBucketMinutes() {
+    var header = document.querySelector("header[data-focus-bucket-minutes]");
+    var value = header
+      ? Number(header.getAttribute("data-focus-bucket-minutes"))
+      : NaN;
+    return isFinite(value) && value > 0 ? value : 15;
+  }
+
   function currentSha() {
     var el = document.querySelector("[data-sha]");
     return el ? el.textContent.trim() : null;
@@ -1250,6 +1269,61 @@ export const VIEW_APP_SCRIPT = `(function () {
     document.addEventListener("visibilitychange", function () {
       if (document.visibilityState === "visible") poll();
     });
+  }
+
+  // The time the view was in focus (P6-N011): accumulates the seconds
+  // \`document.visibilityState\` holds "visible" and posts them at the
+  // settings' bucket and again on hide, by \`navigator.sendBeacon\` —
+  // a \`fetch\` begun in a hidden page's handler is routinely
+  // cancelled (F3). Absent \`focusPostPath()\`, nothing here runs: a
+  // page read at a named ref, or whose project has the tier off,
+  // posts nothing.
+  if (isLive() && focusPostPath()) {
+    var focusVisibleSince =
+      document.visibilityState === "visible" ? Date.now() : null;
+    var focusAccumulatedSeconds = 0;
+    var focusBucketSeconds = focusBucketMinutes() * 60;
+
+    var focusTick = function () {
+      if (focusVisibleSince === null) return;
+      var now = Date.now();
+      focusAccumulatedSeconds += (now - focusVisibleSince) / 1000;
+      focusVisibleSince = now;
+    };
+
+    var postFocus = function () {
+      focusTick();
+      var path = focusPostPath();
+      if (!path || focusAccumulatedSeconds <= 0) return;
+      var seconds = Math.round(focusAccumulatedSeconds);
+      var body = "seconds=" + encodeURIComponent(String(seconds));
+      try {
+        navigator.sendBeacon(
+          path,
+          new Blob([body], { type: "application/x-www-form-urlencoded" }),
+        );
+      } catch (err) {
+        // A dropped beacon is a lost post either way (F3); nothing
+        // here can retry it without a page to run on.
+      }
+      focusAccumulatedSeconds = 0;
+    };
+
+    window.setInterval(function () {
+      focusTick();
+      if (focusAccumulatedSeconds >= focusBucketSeconds) postFocus();
+    }, POLL_MS);
+
+    document.addEventListener("visibilitychange", function () {
+      if (document.visibilityState === "visible") {
+        focusVisibleSince = Date.now();
+      } else {
+        postFocus();
+        focusVisibleSince = null;
+      }
+    });
+
+    window.addEventListener("pagehide", postFocus);
   }
 
   checkChangedSince();

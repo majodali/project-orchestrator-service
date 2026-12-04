@@ -3,7 +3,9 @@
  * `run-started`, `run-ended` and `run-wake-unanswered`, parsed the way
  * `src/fire/ledger.ts` parses `fired`/`fire-429` — pure, no I/O, the
  * live state derived by replay so nothing is added to a node's own
- * record.
+ * record. `view-focus`, `run-attention` and `pr-reverted` (P6-N011,
+ * "The shapes") are what a run measures: the view's own writes, never
+ * touching `orchestration/state.json`.
  */
 
 export interface RunBudgetShape {
@@ -56,10 +58,73 @@ export interface RunWakeUnansweredLine {
   readonly detail?: string;
 }
 
+/** One post of the live view page's visible seconds (P6-N011, "The
+ * time the view was in focus"): `project` is the posting page's own
+ * `owner/repo`. */
+export interface ViewFocusLine {
+  readonly ts: string;
+  readonly project: string;
+  readonly seconds: number;
+}
+
+/** Builds a `view-focus` journal line. */
+export function viewFocusLine(line: ViewFocusLine): string {
+  return JSON.stringify({
+    ts: line.ts,
+    event: "view-focus",
+    project: line.project,
+    seconds: line.seconds,
+  });
+}
+
+/** The owner's own estimate of attention, in minutes, on one run of
+ * one node (P6-N011, "The owner's own estimate in minutes"): the last
+ * line for a node and number wins. */
+export interface RunAttentionLine {
+  readonly ts: string;
+  readonly node: string;
+  readonly number: number;
+  readonly minutes: number;
+}
+
+/** Builds a `run-attention` journal line. */
+export function runAttentionLine(line: RunAttentionLine): string {
+  return JSON.stringify({
+    ts: line.ts,
+    event: "run-attention",
+    node: line.node,
+    number: line.number,
+    minutes: line.minutes,
+  });
+}
+
+/** The owner's mark that a pull request was reverted (P6-N011, "The
+ * counts"): nothing in the service reverts a merge, so this is the
+ * only record of one. A second mark of the same pull request counts
+ * once, at read time. */
+export interface PrRevertedLine {
+  readonly ts: string;
+  readonly node: string;
+  readonly pr: string;
+}
+
+/** Builds a `pr-reverted` journal line. */
+export function prRevertedLine(line: PrRevertedLine): string {
+  return JSON.stringify({
+    ts: line.ts,
+    event: "pr-reverted",
+    node: line.node,
+    pr: line.pr,
+  });
+}
+
 export interface ParsedRunJournal {
   readonly runStarted: readonly RunStartedLine[];
   readonly runEnded: readonly RunEndedLine[];
   readonly runWakeUnanswered: readonly RunWakeUnansweredLine[];
+  readonly viewFocus: readonly ViewFocusLine[];
+  readonly runAttention: readonly RunAttentionLine[];
+  readonly prReverted: readonly PrRevertedLine[];
 }
 
 function isString(value: unknown): value is string {
@@ -129,6 +194,9 @@ export function parseRunJournal(text: string): ParsedRunJournal {
   const runStarted: RunStartedLine[] = [];
   const runEnded: RunEndedLine[] = [];
   const runWakeUnanswered: RunWakeUnansweredLine[] = [];
+  const viewFocus: ViewFocusLine[] = [];
+  const runAttention: RunAttentionLine[] = [];
+  const prReverted: PrRevertedLine[] = [];
   for (const rawLine of text.split("\n")) {
     const line = rawLine.trim();
     if (line === "") continue;
@@ -182,9 +250,47 @@ export function parseRunJournal(text: string): ParsedRunJournal {
         reason: obj.reason,
         ...(isString(obj.detail) ? { detail: obj.detail } : {}),
       });
+    } else if (
+      obj.event === "view-focus" &&
+      isString(obj.ts) &&
+      isString(obj.project) &&
+      isFiniteNumber(obj.seconds)
+    ) {
+      viewFocus.push({
+        ts: obj.ts,
+        project: obj.project,
+        seconds: obj.seconds,
+      });
+    } else if (
+      obj.event === "run-attention" &&
+      isString(obj.ts) &&
+      isString(obj.node) &&
+      isFiniteNumber(obj.number) &&
+      isFiniteNumber(obj.minutes)
+    ) {
+      runAttention.push({
+        ts: obj.ts,
+        node: obj.node,
+        number: obj.number,
+        minutes: obj.minutes,
+      });
+    } else if (
+      obj.event === "pr-reverted" &&
+      isString(obj.ts) &&
+      isString(obj.node) &&
+      isString(obj.pr)
+    ) {
+      prReverted.push({ ts: obj.ts, node: obj.node, pr: obj.pr });
     }
   }
-  return { runStarted, runEnded, runWakeUnanswered };
+  return {
+    runStarted,
+    runEnded,
+    runWakeUnanswered,
+    viewFocus,
+    runAttention,
+    prReverted,
+  };
 }
 
 /** The number a node's next run takes: the `run-started` lines for it

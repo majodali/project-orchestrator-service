@@ -188,6 +188,10 @@ describe("V5 — a file above the contents endpoint's base64 limit", () => {
         path: "orchestration/state.json",
         accept: "application/vnd.github.raw+json",
       },
+      {
+        path: "orchestration/orchestrator.json",
+        accept: "application/vnd.github+json",
+      },
     ]);
     // The reader returns every byte.
     await expect(
