@@ -175,8 +175,9 @@ import {
   type CheckKind,
 } from "./model/deferredChecks.js";
 import {
+  hashArgs,
   idempotentResultLine,
-  matchingIdempotentResult,
+  latestIdempotentResultLine,
   parseIdempotentResults,
 } from "./model/idempotency.js";
 
@@ -906,23 +907,29 @@ export function registerStateTools(
     }
   };
 
-  /** `writeResult`, with every post-commit check run first — fire, the
-   * watch check, the run-done check and the triager check — bounded by
-   * the caller's own remaining time (P2-N171, criterion 1): the answer
-   * below is built the moment the commit itself is in (`result` is
-   * already final), never held for a check that is still running.
-   * Whatever does not finish in time, or fails, is named in one
-   * `checks-deferred` line (criterion 2) that a later write's own
-   * checks resume — `resumeDeferredChecks` above. Every write tool but
-   * `task_cost` returns through this: a task's measured cost never
-   * moves a node's stage, so no step is ever newly offered by it and
-   * nothing it touches can make a watch or the triager's own events
-   * come true either. */
+  /** `writeResult`, recorded to the idempotency ledger at once
+   * (P2-N206 criterion 1, `recordIdempotentResult`) and only then
+   * handed every post-commit check — fire, the watch check, the
+   * run-done check and the triager check — bounded by the caller's own
+   * remaining time (P2-N171, criterion 1): the answer is built, and
+   * recorded, the moment the commit itself is in (`result` is already
+   * final), never held for a check that is still running, and never
+   * the thing still waiting on those checks either. Whatever does not
+   * finish in time, or fails, is named in one `checks-deferred` line
+   * (criterion 2) that a later write's own checks resume —
+   * `resumeDeferredChecks` above. Every write tool but `task_cost`
+   * returns through this: a task's measured cost never moves a node's
+   * stage, so no step is ever newly offered by it and nothing it
+   * touches can make a watch or the triager's own events come true
+   * either (`task_cost` calls `recordIdempotentResult` itself). */
   const afterWrite = async (
     result: WriteResult,
     extra: Record<string, unknown>,
     session?: string,
+    idempotency?: Idempotency,
   ): Promise<ToolResult> => {
+    const final = writeResult(result, extra);
+    await recordIdempotentResult(idempotency, final);
     await resumeDeferredChecks();
     const sha = {
       sha: result.sha,
@@ -958,7 +965,7 @@ export function registerStateTools(
         console.error("checks-deferred append failed:", describeError(err));
       }
     }
-    return writeResult(result, extra);
+    return final;
   };
 
   /** A write to nodes or decisions by a session: under an open task,
@@ -992,59 +999,107 @@ export function registerStateTools(
     }
   };
 
+  /** An open write's own idempotency identity, carried from
+   * `withIdempotency` down to `afterWrite` (or, for `task_cost`,
+   * `recordIdempotentResult` directly): the tool and key the caller
+   * gave, and `argsHash` of everything else in its call. */
+  type Idempotency = { tool: string; key: string; argsHash: string };
+
+  /** `Idempotency` for `afterWrite`, or `undefined` with no key — the
+   * call site's own small bit of plumbing between `withIdempotency`'s
+   * `argsHash` and `afterWrite`'s fourth argument. */
+  const idempotencyFor = (
+    tool: string,
+    key: string | undefined,
+    argsHash: string | undefined,
+  ): Idempotency | undefined =>
+    key === undefined ? undefined : { tool, key, argsHash: argsHash! };
+
+  /** Records `final`'s own structured content to the idempotency
+   * ledger (P2-N206 criterion 1), one commit, right after the write it
+   * answers for has already landed — never only after the slow,
+   * best-effort post-commit checks (fire, watch, run-done, triager)
+   * have also run, the gap that let T733's answer go missing on
+   * eed3469 (P2-N206, the node's own note). A failure to append is
+   * logged, not thrown: a lookup miss here costs at most one needless
+   * resend, never a wrong answer, and never turns a successful write
+   * into a tool error. No-op with no `idempotency` (no key was given). */
+  const recordIdempotentResult = async (
+    idempotency: Idempotency | undefined,
+    final: ToolResult,
+  ): Promise<void> => {
+    if (idempotency === undefined) return;
+    try {
+      await store().appendJournalLine(
+        `${idempotency.tool}: idempotency key recorded`,
+        () =>
+          idempotentResultLine({
+            ts: timestamp(now),
+            tool: idempotency.tool,
+            key: idempotency.key,
+            argsHash: idempotency.argsHash,
+            result: final.structuredContent ?? {},
+          }),
+      );
+    } catch (err) {
+      console.error(
+        `idempotency record failed for ${idempotency.tool} ${idempotency.key}:`,
+        describeError(err),
+      );
+    }
+  };
+
   /** Wraps one write tool's whole call in its own `idempotencyKey`
-   * (P2-N171, criterion 3): with no key, `perform` just runs. With one,
-   * a matching, still-fresh `idempotent-result` line answers the first
-   * call's own result again, and `perform` never runs — `node_add`
-   * never adds a second node, nor does any other write tool repeat its
-   * commit. `perform`'s own success is recorded the same way right
-   * after it answers, for the next repeat to find; a failure to read
-   * or append that record is logged, not thrown — a lookup miss here
-   * costs at most one needless resend, never a wrong answer, and never
-   * turns a successful write into a tool error. */
+   * (P2-N171 criterion 3; P2-N206 criteria 1-2): with no key, `perform`
+   * just runs, given `undefined` in place of an `argsHash`. With one, a
+   * matching, still-fresh `idempotent-result` line naming the same
+   * `argsHash` (`hashArgs` of `input` minus `idempotencyKey` itself)
+   * answers the first call's own result again, and `perform` never
+   * runs — `node_add` never adds a second node, nor does any other
+   * write tool repeat its commit. The same key naming a line whose
+   * `argsHash` differs is a different call reusing the key: refused
+   * outright, never run and never answered from the old line. `perform`
+   * itself records its own result, immediately after its commit lands
+   * (`recordIdempotentResult`, called from `afterWrite` or, for
+   * `task_cost`, directly) — never here, and never only once `perform`
+   * has otherwise finished, so the record is never the one thing left
+   * waiting on the slow part of the answer. A failure to read the
+   * lookup itself is logged, not thrown — a lookup miss here costs at
+   * most one needless resend, never a wrong answer. */
   const withIdempotency = async (
     tool: string,
     key: string | undefined,
-    perform: () => Promise<ToolResult>,
+    input: Record<string, unknown>,
+    perform: (argsHash: string | undefined) => Promise<ToolResult>,
   ): Promise<ToolResult> => {
-    if (key === undefined) return perform();
+    if (key === undefined) return perform(undefined);
+    const argsOnly: Record<string, unknown> = { ...input };
+    delete argsOnly.idempotencyKey;
+    const argsHash = hashArgs(argsOnly);
     try {
       const headSha = await store().headSha();
       const journalText = await store().readJournalAt(headSha);
-      const cached = matchingIdempotentResult(
+      const latest = latestIdempotentResultLine(
         parseIdempotentResults(journalText),
         tool,
         key,
         now(),
       );
-      if (cached !== null) return ok(cached);
+      if (latest !== null) {
+        if (latest.argsHash !== undefined && latest.argsHash !== argsHash) {
+          return toolError(
+            `refused: the idempotency key ${JSON.stringify(key)} was already used for ${tool} with different arguments. Nothing was committed.`,
+          );
+        }
+        return ok(latest.result);
+      }
     } catch (err) {
       console.error(
         `idempotency lookup failed for ${tool} ${key}:`,
         describeError(err),
       );
     }
-    const result = await perform();
-    if (!result.isError && result.structuredContent) {
-      try {
-        await store().appendJournalLine(
-          `${tool}: idempotency key recorded`,
-          () =>
-            idempotentResultLine({
-              ts: timestamp(now),
-              tool,
-              key,
-              result: result.structuredContent!,
-            }),
-        );
-      } catch (err) {
-        console.error(
-          `idempotency record failed for ${tool} ${key}:`,
-          describeError(err),
-        );
-      }
-    }
-    return result;
+    return perform(argsHash);
   };
 
   server.registerTool(
@@ -1474,103 +1529,112 @@ export function registerStateTools(
     },
     async (input) =>
       run(() =>
-        withIdempotency("node_update", input.idempotencyKey, async () => {
-          let changes: string[] = [];
-          let merged: string[] = [];
-          let mergeCommits: Array<{ ref: string; sha: string }> = [];
-          let leftOut: Array<{ ref: string; replacedBy: string }> = [];
-          const paths = [input.docs?.plan, input.docs?.spec].filter(
-            (p): p is string => typeof p === "string",
-          );
-          if (paths.length > 0) {
-            // A path set now must be a file now, or the default branch
-            // would fail its check on the next commit.
-            const sha = await store().headSha();
-            for (const path of paths) {
-              if (!(await store().fileExistsAt(sha, path))) {
-                return toolError(
-                  `refused: ${path} is not a file on the default branch at ${sha}. Nothing was committed. To move a document, name its new path in docsOnMerge and move the file in your task's pull request.`,
-                );
+        withIdempotency(
+          "node_update",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            let changes: string[] = [];
+            let merged: string[] = [];
+            let mergeCommits: Array<{ ref: string; sha: string }> = [];
+            let leftOut: Array<{ ref: string; replacedBy: string }> = [];
+            const paths = [input.docs?.plan, input.docs?.spec].filter(
+              (p): p is string => typeof p === "string",
+            );
+            if (paths.length > 0) {
+              // A path set now must be a file now, or the default branch
+              // would fail its check on the next commit.
+              const sha = await store().headSha();
+              for (const path of paths) {
+                if (!(await store().fileExistsAt(sha, path))) {
+                  return toolError(
+                    `refused: ${path} is not a file on the default branch at ${sha}. Nothing was committed. To move a document, name its new path in docsOnMerge and move the file in your task's pull request.`,
+                  );
+                }
               }
             }
-          }
-          // Done needs the node's pull requests merged. The merge runs as
-          // `write`'s step: only after the close has trialled clean
-          // against the invariants, and only once even if the branch
-          // moves and the write retries (P4-N073).
-          const step =
-            input.stage === "done"
-              ? async (state: State): Promise<void> => {
-                  await requirePendingDocs(
-                    store(),
-                    pullRequests,
-                    state,
-                    input.nodeId,
-                  );
-                  const ensured = await ensureMerged(
-                    pullRequests,
-                    pullRequestsOf(state, input.nodeId),
-                    undefined,
-                    expectedHeads(state, input.nodeId),
-                    supersededPullRequestsOf(state, input.nodeId),
-                  );
-                  merged = ensured.merged;
-                  mergeCommits = ensured.mergeCommits;
-                  leftOut = ensured.leftOut;
-                }
-              : undefined;
-          let result: WriteResult;
-          try {
-            result = await guardedWrite(
-              input,
-              `${input.nodeId}: ${input.reason}`,
-              (state) => {
-                const applied = updateNode(state, input, today(now));
-                changes = applied.changes;
-                return applied.event;
-              },
-              step,
-            );
-          } catch (err) {
-            if (err instanceof WriteRefusedError && merged.length > 0) {
-              throw new WriteRefusedError(err.findings, merged);
-            }
-            if (err instanceof NotMergeableError) {
-              await appendMergeRefusalLine(
-                store(),
-                err,
-                {
-                  node: input.nodeId,
-                  task: input.task ?? null,
-                  session: input.session ?? null,
+            // Done needs the node's pull requests merged. The merge runs as
+            // `write`'s step: only after the close has trialled clean
+            // against the invariants, and only once even if the branch
+            // moves and the write retries (P4-N073).
+            const step =
+              input.stage === "done"
+                ? async (state: State): Promise<void> => {
+                    await requirePendingDocs(
+                      store(),
+                      pullRequests,
+                      state,
+                      input.nodeId,
+                    );
+                    const ensured = await ensureMerged(
+                      pullRequests,
+                      pullRequestsOf(state, input.nodeId),
+                      undefined,
+                      expectedHeads(state, input.nodeId),
+                      supersededPullRequestsOf(state, input.nodeId),
+                    );
+                    merged = ensured.merged;
+                    mergeCommits = ensured.mergeCommits;
+                    leftOut = ensured.leftOut;
+                  }
+                : undefined;
+            let result: WriteResult;
+            try {
+              result = await guardedWrite(
+                input,
+                `${input.nodeId}: ${input.reason}`,
+                (state) => {
+                  const applied = updateNode(state, input, today(now));
+                  changes = applied.changes;
+                  return applied.event;
                 },
+                step,
+              );
+            } catch (err) {
+              if (err instanceof WriteRefusedError && merged.length > 0) {
+                throw new WriteRefusedError(err.findings, merged);
+              }
+              if (err instanceof NotMergeableError) {
+                await appendMergeRefusalLine(
+                  store(),
+                  err,
+                  {
+                    node: input.nodeId,
+                    task: input.task ?? null,
+                    session: input.session ?? null,
+                  },
+                  now(),
+                );
+              }
+              throw err;
+            }
+            if (mergeCommits.length > 0) {
+              await appendMergeWatchLines(
+                store(),
+                mergeCommits,
+                input.nodeId,
+                input.task ?? null,
+                input.session ?? null,
                 now(),
               );
+              await checkPullRequestWatches(
+                input.nodeId,
+                "pull request merged",
+              );
             }
-            throw err;
-          }
-          if (mergeCommits.length > 0) {
-            await appendMergeWatchLines(
-              store(),
-              mergeCommits,
-              input.nodeId,
-              input.task ?? null,
-              input.session ?? null,
-              now(),
+            return afterWrite(
+              result,
+              {
+                nodeId: input.nodeId,
+                changes,
+                ...(merged.length > 0 ? { merged } : {}),
+                ...(leftOut.length > 0 ? { leftOut } : {}),
+              },
+              input.session,
+              idempotencyFor("node_update", input.idempotencyKey, argsHash),
             );
-            await checkPullRequestWatches(input.nodeId, "pull request merged");
-          }
-          return afterWrite(
-            result,
-            {
-              nodeId: input.nodeId,
-              changes,
-              ...(merged.length > 0 ? { merged } : {}),
-              ...(leftOut.length > 0 ? { leftOut } : {}),
-            },
-            input.session,
-          );
-        }),
+          },
+        ),
       ),
   );
 
@@ -2103,74 +2167,80 @@ export function registerStateTools(
     },
     async (input) =>
       run(() =>
-        withIdempotency("task_open", input.idempotencyKey, async () => {
-          const preRead = await store().read();
-          if (preRead.state === null) {
-            return toolError(
-              `orchestration/state.json at ${preRead.sha} does not validate:\n${findingsText(preRead.findings)}`,
-            );
-          }
-          const { fired, firedSession } = parseJournal(
-            await store().readJournalAt(preRead.sha),
-          );
-          let opened: OpenResult | null = null;
-          let after: State | null = null;
-          const result = await store().write(
-            `${input.nodeId}: task opened`,
-            (state, { baseSha }) => {
-              opened = openTask(
-                state,
-                input,
-                nextTaskId(state),
-                timestamp(now),
-                baseSha,
-                fired,
-                firedSession,
+        withIdempotency(
+          "task_open",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            const preRead = await store().read();
+            if (preRead.state === null) {
+              return toolError(
+                `orchestration/state.json at ${preRead.sha} does not validate:\n${findingsText(preRead.findings)}`,
               );
-              after = state;
-              return opened.event;
-            },
-          );
-          const done = opened!;
-          const state = after!;
-          const node = state.nodes.find((n) => n.id === input.nodeId)!;
-          const verification =
-            input.step === "verify"
-              ? await verificationPullRequests(state, node, true)
-              : undefined;
-          return afterWrite(
-            result,
-            {
-              taskId: done.task.id,
-              moved: done.moved,
-              ...(await brief(
-                state,
-                node,
-                input.step,
-                [input.step],
-                done.task.role ?? "",
-                result.sha,
-                input.step === "verify",
-                verification,
-                {
-                  committed: true,
-                  branch: result.branch,
-                  sha: result.sha,
-                  parentSha: result.parentSha,
-                  warnings: result.warnings.map(
-                    (f) => `${f.subject ?? "-"}: ${f.message}`,
-                  ),
-                  taskId: done.task.id,
-                  moved: done.moved,
-                },
-              )),
-              ...(input.step === "verify"
-                ? ((await previewForVerify(state, node, verification)) ?? {})
-                : {}),
-            },
-            input.session,
-          );
-        }),
+            }
+            const { fired, firedSession } = parseJournal(
+              await store().readJournalAt(preRead.sha),
+            );
+            let opened: OpenResult | null = null;
+            let after: State | null = null;
+            const result = await store().write(
+              `${input.nodeId}: task opened`,
+              (state, { baseSha }) => {
+                opened = openTask(
+                  state,
+                  input,
+                  nextTaskId(state),
+                  timestamp(now),
+                  baseSha,
+                  fired,
+                  firedSession,
+                );
+                after = state;
+                return opened.event;
+              },
+            );
+            const done = opened!;
+            const state = after!;
+            const node = state.nodes.find((n) => n.id === input.nodeId)!;
+            const verification =
+              input.step === "verify"
+                ? await verificationPullRequests(state, node, true)
+                : undefined;
+            return afterWrite(
+              result,
+              {
+                taskId: done.task.id,
+                moved: done.moved,
+                ...(await brief(
+                  state,
+                  node,
+                  input.step,
+                  [input.step],
+                  done.task.role ?? "",
+                  result.sha,
+                  input.step === "verify",
+                  verification,
+                  {
+                    committed: true,
+                    branch: result.branch,
+                    sha: result.sha,
+                    parentSha: result.parentSha,
+                    warnings: result.warnings.map(
+                      (f) => `${f.subject ?? "-"}: ${f.message}`,
+                    ),
+                    taskId: done.task.id,
+                    moved: done.moved,
+                  },
+                )),
+                ...(input.step === "verify"
+                  ? ((await previewForVerify(state, node, verification)) ?? {})
+                  : {}),
+              },
+              input.session,
+              idempotencyFor("task_open", input.idempotencyKey, argsHash),
+            );
+          },
+        ),
       ),
   );
 
@@ -2279,210 +2349,228 @@ export function registerStateTools(
     },
     async (input) =>
       run(() =>
-        withIdempotency("task_close", input.idempotencyKey, async () => {
-          // The node's scope at the task's base commit, for the stop
-          // condition; a task from before the loop has no base. `base`
-          // is set once, at task_open, and never moves, so reading it
-          // ahead of `write` opens no window the way reading the task
-          // or the node for anything else would (P4-N073).
-          const base = await store().read();
-          const openTask = base.state?.tasks.find((t) => t.id === input.taskId);
-          let scopeAtBase: string | null = null;
-          if (openTask?.base) {
-            const atBase = await store().readStateAt(openTask.base);
-            const there = atBase.state?.nodes.find(
-              (n) => n.id === openTask.node,
+        withIdempotency(
+          "task_close",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            // The node's scope at the task's base commit, for the stop
+            // condition; a task from before the loop has no base. `base`
+            // is set once, at task_open, and never moves, so reading it
+            // ahead of `write` opens no window the way reading the task
+            // or the node for anything else would (P4-N073).
+            const base = await store().read();
+            const openTask = base.state?.tasks.find(
+              (t) => t.id === input.taskId,
             );
-            if (there) scopeAtBase = scopeOf(there);
-          }
-          // A mailbox is never a node's pull request (P5-N043,
-          // criterion 9): refused here, before anything else, rather
-          // than left to fail later at the merge (where it would in
-          // any case, since a mailbox is always a draft).
-          if (input.pr !== undefined) {
-            const registeredJournal = await store().readJournalAt(base.sha);
-            const mailboxes = registeredMailboxes(
-              parseWatchJournal(registeredJournal).mailboxRegistered,
-            );
-            if (mailboxes.has(input.pr)) {
-              return toolError(
-                `refused: ${input.pr} is a registered mailbox, never a node's pull request. Nothing was committed.`,
+            let scopeAtBase: string | null = null;
+            if (openTask?.base) {
+              const atBase = await store().readStateAt(openTask.base);
+              const there = atBase.state?.nodes.find(
+                (n) => n.id === openTask.node,
               );
+              if (there) scopeAtBase = scopeOf(there);
             }
-          }
-          // The pull request: opened here for a branch that has none,
-          // and merged here when this close is the done decision. Both
-          // run as `write`'s step, against the state the write itself
-          // reads, so they happen only once the close has trialled clean
-          // against the invariants, and never twice if the branch moves
-          // and the write retries (P4-N073).
-          let pr: string | undefined = input.pr;
-          let merged: string[] = [];
-          let mergeCommits: Array<{ ref: string; sha: string }> = [];
-          let leftOut: Array<{ ref: string; replacedBy: string }> = [];
-          let mergedNodeId: string | undefined;
-          let headAtClose: string | undefined;
-          const step = async (state: State): Promise<void> => {
-            const task = state.tasks.find((t) => t.id === input.taskId);
-            const headNode = state.nodes.find((n) => n.id === task?.node);
-            const accepted =
-              input.status === "closed" &&
-              task !== undefined &&
-              task.status === "open" &&
-              headNode !== undefined &&
-              !(scopeAtBase !== null && scopeAtBase !== scopeOf(headNode));
-            if (!accepted) return;
-            if (pr === undefined && task.pr === null && input.branch) {
-              pr = await pullRequests().create({
-                repo: input.repo ?? repositoryOf(headNode, state),
-                branch: input.branch,
-                title: `${headNode.id} ${task.step}: ${headNode.title}`,
-                body: `${input.summary}\n\nTask ${task.id} on node ${headNode.id}, opened by the orchestration service at task_close.`,
-              });
-            }
-            // A showcase path is read against the pull request's tree at
-            // its head, before anything merges (P5-N056, criterion 1):
-            // thrown here, this refuses the whole close with nothing
-            // committed, the same as a scope or invariant refusal would.
-            if (input.showcase !== undefined && input.showcase.length > 0) {
-              const showcasePr = pr ?? task.pr;
-              if (showcasePr === null) {
-                throw new NotFoundError(
-                  "refused: a showcase needs a pull request; give `pr` or `branch`. Nothing was committed.",
+            // A mailbox is never a node's pull request (P5-N043,
+            // criterion 9): refused here, before anything else, rather
+            // than left to fail later at the merge (where it would in
+            // any case, since a mailbox is always a draft).
+            if (input.pr !== undefined) {
+              const registeredJournal = await store().readJournalAt(base.sha);
+              const mailboxes = registeredMailboxes(
+                parseWatchJournal(registeredJournal).mailboxRegistered,
+              );
+              if (mailboxes.has(input.pr)) {
+                return toolError(
+                  `refused: ${input.pr} is a registered mailbox, never a node's pull request. Nothing was committed.`,
                 );
               }
-              const parsedShowcaseRef = parsePullRequestRef(showcasePr);
-              if (parsedShowcaseRef === null) {
-                throw new NotFoundError(
-                  `${showcasePr} is not owner/repo#number`,
-                );
+            }
+            // The pull request: opened here for a branch that has none,
+            // and merged here when this close is the done decision. Both
+            // run as `write`'s step, against the state the write itself
+            // reads, so they happen only once the close has trialled clean
+            // against the invariants, and never twice if the branch moves
+            // and the write retries (P4-N073).
+            let pr: string | undefined = input.pr;
+            let merged: string[] = [];
+            let mergeCommits: Array<{ ref: string; sha: string }> = [];
+            let leftOut: Array<{ ref: string; replacedBy: string }> = [];
+            let mergedNodeId: string | undefined;
+            let headAtClose: string | undefined;
+            const step = async (state: State): Promise<void> => {
+              const task = state.tasks.find((t) => t.id === input.taskId);
+              const headNode = state.nodes.find((n) => n.id === task?.node);
+              const accepted =
+                input.status === "closed" &&
+                task !== undefined &&
+                task.status === "open" &&
+                headNode !== undefined &&
+                !(scopeAtBase !== null && scopeAtBase !== scopeOf(headNode));
+              if (!accepted) return;
+              if (pr === undefined && task.pr === null && input.branch) {
+                pr = await pullRequests().create({
+                  repo: input.repo ?? repositoryOf(headNode, state),
+                  branch: input.branch,
+                  title: `${headNode.id} ${task.step}: ${headNode.title}`,
+                  body: `${input.summary}\n\nTask ${task.id} on node ${headNode.id}, opened by the orchestration service at task_close.`,
+                });
               }
-              const showcaseHeadSha = (await pullRequests().get(showcasePr))
-                .headSha;
-              for (const entry of input.showcase) {
-                try {
-                  await showcaseFiles().statFile(
-                    parsedShowcaseRef.owner,
-                    parsedShowcaseRef.repo,
-                    showcaseHeadSha,
-                    entry.path,
+              // A showcase path is read against the pull request's tree at
+              // its head, before anything merges (P5-N056, criterion 1):
+              // thrown here, this refuses the whole close with nothing
+              // committed, the same as a scope or invariant refusal would.
+              if (input.showcase !== undefined && input.showcase.length > 0) {
+                const showcasePr = pr ?? task.pr;
+                if (showcasePr === null) {
+                  throw new NotFoundError(
+                    "refused: a showcase needs a pull request; give `pr` or `branch`. Nothing was committed.",
                   );
-                } catch (err) {
-                  if (err instanceof ShowcaseFileNotFoundError) {
-                    throw new NotFoundError(
-                      `refused: showcase entry ${JSON.stringify(entry.path)} is not in ${showcasePr}'s tree at its head (${showcaseHeadSha.slice(0, 7)}). Nothing was committed.`,
+                }
+                const parsedShowcaseRef = parsePullRequestRef(showcasePr);
+                if (parsedShowcaseRef === null) {
+                  throw new NotFoundError(
+                    `${showcasePr} is not owner/repo#number`,
+                  );
+                }
+                const showcaseHeadSha = (await pullRequests().get(showcasePr))
+                  .headSha;
+                for (const entry of input.showcase) {
+                  try {
+                    await showcaseFiles().statFile(
+                      parsedShowcaseRef.owner,
+                      parsedShowcaseRef.repo,
+                      showcaseHeadSha,
+                      entry.path,
                     );
+                  } catch (err) {
+                    if (err instanceof ShowcaseFileNotFoundError) {
+                      throw new NotFoundError(
+                        `refused: showcase entry ${JSON.stringify(entry.path)} is not in ${showcasePr}'s tree at its head (${showcaseHeadSha.slice(0, 7)}). Nothing was committed.`,
+                      );
+                    }
+                    throw err;
                   }
-                  throw err;
                 }
               }
-            }
-            const toMerge = mergesAtClose(state, task, pr ?? task.pr);
-            const verified =
-              task.step === "verify" ? (headNode.parent ?? null) : null;
-            // Set before `ensureMerged` is awaited, not after: a refusal
-            // it throws still names the node a refused merge was for
-            // (P2-N163).
-            mergedNodeId = verified ?? headNode.id;
-            if (verified !== null) {
-              await requirePendingDocs(store(), pullRequests, state, verified);
-            }
-            const ensured = await ensureMerged(
-              pullRequests,
-              toMerge,
-              undefined,
-              verified === null ? new Map() : expectedHeads(state, verified),
-              verified === null
-                ? new Map()
-                : supersededPullRequestsOf(state, verified),
-            );
-            merged = ensured.merged;
-            mergeCommits = ensured.mergeCommits;
-            leftOut = ensured.leftOut;
-            // An execute step's pull request waits for its verification.
-            // Its head at this close is recorded as the task's commit:
-            // the merge later refuses a pull request that has moved on,
-            // since those commits would belong to no task.
-            const waiting = pr ?? task.pr;
-            if (task.step === "execute" && waiting !== null) {
-              headAtClose = (await pullRequests().get(waiting)).headSha;
-            }
-          };
-          let closed: CloseResult | null = null;
-          let result: WriteResult;
-          try {
-            result = await store().write(
-              `${input.taskId}: ${input.status}`,
-              (state) => {
-                closed = closeTask(
+              const toMerge = mergesAtClose(state, task, pr ?? task.pr);
+              const verified =
+                task.step === "verify" ? (headNode.parent ?? null) : null;
+              // Set before `ensureMerged` is awaited, not after: a refusal
+              // it throws still names the node a refused merge was for
+              // (P2-N163).
+              mergedNodeId = verified ?? headNode.id;
+              if (verified !== null) {
+                await requirePendingDocs(
+                  store(),
+                  pullRequests,
                   state,
-                  {
-                    ...input,
-                    ...(pr === undefined ? {} : { pr }),
-                    ...(headAtClose === undefined ? {} : { ref: headAtClose }),
-                    status: input.status as CloseInput["status"],
-                  },
-                  scopeAtBase,
-                  today(now),
-                  timestamp(now),
-                  nextDecisionId,
+                  verified,
                 );
-                if (leftOut.length > 0) {
-                  closed.event.note += `; left out ${leftOut
-                    .map((l) => `${l.ref} (superseded by ${l.replacedBy})`)
-                    .join(", ")}`;
-                }
-                return closed.event;
-              },
-              step,
-            );
-          } catch (err) {
-            if (err instanceof WriteRefusedError && merged.length > 0) {
-              throw new WriteRefusedError(err.findings, merged);
-            }
-            if (err instanceof NotMergeableError) {
-              await appendMergeRefusalLine(
-                store(),
-                err,
-                {
-                  node: mergedNodeId ?? openTask?.node ?? null,
-                  task: input.taskId,
-                  session: input.session ?? null,
+              }
+              const ensured = await ensureMerged(
+                pullRequests,
+                toMerge,
+                undefined,
+                verified === null ? new Map() : expectedHeads(state, verified),
+                verified === null
+                  ? new Map()
+                  : supersededPullRequestsOf(state, verified),
+              );
+              merged = ensured.merged;
+              mergeCommits = ensured.mergeCommits;
+              leftOut = ensured.leftOut;
+              // An execute step's pull request waits for its verification.
+              // Its head at this close is recorded as the task's commit:
+              // the merge later refuses a pull request that has moved on,
+              // since those commits would belong to no task.
+              const waiting = pr ?? task.pr;
+              if (task.step === "execute" && waiting !== null) {
+                headAtClose = (await pullRequests().get(waiting)).headSha;
+              }
+            };
+            let closed: CloseResult | null = null;
+            let result: WriteResult;
+            try {
+              result = await store().write(
+                `${input.taskId}: ${input.status}`,
+                (state) => {
+                  closed = closeTask(
+                    state,
+                    {
+                      ...input,
+                      ...(pr === undefined ? {} : { pr }),
+                      ...(headAtClose === undefined
+                        ? {}
+                        : { ref: headAtClose }),
+                      status: input.status as CloseInput["status"],
+                    },
+                    scopeAtBase,
+                    today(now),
+                    timestamp(now),
+                    nextDecisionId,
+                  );
+                  if (leftOut.length > 0) {
+                    closed.event.note += `; left out ${leftOut
+                      .map((l) => `${l.ref} (superseded by ${l.replacedBy})`)
+                      .join(", ")}`;
+                  }
+                  return closed.event;
                 },
+                step,
+              );
+            } catch (err) {
+              if (err instanceof WriteRefusedError && merged.length > 0) {
+                throw new WriteRefusedError(err.findings, merged);
+              }
+              if (err instanceof NotMergeableError) {
+                await appendMergeRefusalLine(
+                  store(),
+                  err,
+                  {
+                    node: mergedNodeId ?? openTask?.node ?? null,
+                    task: input.taskId,
+                    session: input.session ?? null,
+                  },
+                  now(),
+                );
+              }
+              throw err;
+            }
+            const done = closed!;
+            if (mergeCommits.length > 0) {
+              await appendMergeWatchLines(
+                store(),
+                mergeCommits,
+                mergedNodeId!,
+                input.taskId,
+                input.session ?? null,
                 now(),
               );
+              await checkPullRequestWatches(
+                mergedNodeId!,
+                "pull request merged",
+              );
             }
-            throw err;
-          }
-          const done = closed!;
-          if (mergeCommits.length > 0) {
-            await appendMergeWatchLines(
-              store(),
-              mergeCommits,
-              mergedNodeId!,
-              input.taskId,
-              input.session ?? null,
-              now(),
+            return afterWrite(
+              result,
+              {
+                taskId: done.task.id,
+                status: done.task.status,
+                nodeId: done.node.id,
+                nodeStage: done.node.stage,
+                pr: done.task.pr,
+                merged,
+                leftOut,
+                moved: done.moved,
+                decisionsOpened: done.decisions,
+                stop: done.stop,
+              },
+              input.session,
+              idempotencyFor("task_close", input.idempotencyKey, argsHash),
             );
-            await checkPullRequestWatches(mergedNodeId!, "pull request merged");
-          }
-          return afterWrite(
-            result,
-            {
-              taskId: done.task.id,
-              status: done.task.status,
-              nodeId: done.node.id,
-              nodeStage: done.node.stage,
-              pr: done.task.pr,
-              merged,
-              leftOut,
-              moved: done.moved,
-              decisionsOpened: done.decisions,
-              stop: done.stop,
-            },
-            input.session,
-          );
-        }),
+          },
+        ),
       ),
   );
 
@@ -2510,13 +2598,23 @@ export function registerStateTools(
     },
     async (input) =>
       run(() =>
-        withIdempotency("task_cost", input.idempotencyKey, async () => {
-          const result = await store().write(
-            `${input.taskId}: cost recorded`,
-            (state) => recordCost(state, input).event,
-          );
-          return writeResult(result, { taskId: input.taskId });
-        }),
+        withIdempotency(
+          "task_cost",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            const result = await store().write(
+              `${input.taskId}: cost recorded`,
+              (state) => recordCost(state, input).event,
+            );
+            const final = writeResult(result, { taskId: input.taskId });
+            await recordIdempotentResult(
+              idempotencyFor("task_cost", input.idempotencyKey, argsHash),
+              final,
+            );
+            return final;
+          },
+        ),
       ),
   );
 
@@ -2601,19 +2699,29 @@ export function registerStateTools(
     },
     async (input) =>
       run(() =>
-        withIdempotency("node_add", input.idempotencyKey, async () => {
-          let id = "";
-          const result = await guardedWrite(
-            input,
-            `${input.parentId ?? input.line ?? "plan"}: node added`,
-            (state) => {
-              const added = addNode(state, input);
-              id = added.node.id;
-              return added.event;
-            },
-          );
-          return afterWrite(result, { nodeId: id }, input.session);
-        }),
+        withIdempotency(
+          "node_add",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            let id = "";
+            const result = await guardedWrite(
+              input,
+              `${input.parentId ?? input.line ?? "plan"}: node added`,
+              (state) => {
+                const added = addNode(state, input);
+                id = added.node.id;
+                return added.event;
+              },
+            );
+            return afterWrite(
+              result,
+              { nodeId: id },
+              input.session,
+              idempotencyFor("node_add", input.idempotencyKey, argsHash),
+            );
+          },
+        ),
       ),
   );
 
@@ -2656,29 +2764,35 @@ export function registerStateTools(
     },
     async (input) =>
       run(() =>
-        withIdempotency("node_remove", input.idempotencyKey, async () => {
-          let removed: RemoveResult | null = null;
-          const result = await guardedWrite(
-            input,
-            `${input.nodeId} removed: ${input.reason}`,
-            (state) => {
-              removed = removeNode(state, input);
-              return removed.event;
-            },
-          );
-          const done = removed!;
-          return afterWrite(
-            result,
-            {
-              removed: done.nodes,
-              tasks: done.tasks,
-              decisions: done.decisions,
-              unlinked: done.unlinked,
-              moved: done.moved,
-            },
-            input.session,
-          );
-        }),
+        withIdempotency(
+          "node_remove",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            let removed: RemoveResult | null = null;
+            const result = await guardedWrite(
+              input,
+              `${input.nodeId} removed: ${input.reason}`,
+              (state) => {
+                removed = removeNode(state, input);
+                return removed.event;
+              },
+            );
+            const done = removed!;
+            return afterWrite(
+              result,
+              {
+                removed: done.nodes,
+                tasks: done.tasks,
+                decisions: done.decisions,
+                unlinked: done.unlinked,
+                moved: done.moved,
+              },
+              input.session,
+              idempotencyFor("node_remove", input.idempotencyKey, argsHash),
+            );
+          },
+        ),
       ),
   );
 
@@ -2756,21 +2870,31 @@ export function registerStateTools(
     },
     async (input) =>
       run(() =>
-        withIdempotency("fence_add", input.idempotencyKey, async () => {
-          let name = "";
-          let fence: unknown;
-          const result = await guardedWrite(
-            input,
-            `fence ${input.name} added`,
-            (state) => {
-              const added = addFence(state, input);
-              name = input.name;
-              fence = added.fence;
-              return added.event;
-            },
-          );
-          return afterWrite(result, { name, fence }, input.session);
-        }),
+        withIdempotency(
+          "fence_add",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            let name = "";
+            let fence: unknown;
+            const result = await guardedWrite(
+              input,
+              `fence ${input.name} added`,
+              (state) => {
+                const added = addFence(state, input);
+                name = input.name;
+                fence = added.fence;
+                return added.event;
+              },
+            );
+            return afterWrite(
+              result,
+              { name, fence },
+              input.session,
+              idempotencyFor("fence_add", input.idempotencyKey, argsHash),
+            );
+          },
+        ),
       ),
   );
 
@@ -2846,83 +2970,95 @@ export function registerStateTools(
     },
     async (input) =>
       run(() =>
-        withIdempotency("decision_open", input.idempotencyKey, async () => {
-          let id = "";
-          const result = await guardedWrite(
-            input,
-            `${input.nodeId ?? "project"}: decision opened`,
-            (state) => {
-              let old: Decision | undefined;
-              if (input.replaces !== undefined) {
-                old = state.decisions.find((x) => x.id === input.replaces);
-                if (!old)
-                  throw new NotFoundError(`no decision ${input.replaces}`);
-                if (old.chosen === null) {
+        withIdempotency(
+          "decision_open",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            let id = "";
+            const result = await guardedWrite(
+              input,
+              `${input.nodeId ?? "project"}: decision opened`,
+              (state) => {
+                let old: Decision | undefined;
+                if (input.replaces !== undefined) {
+                  old = state.decisions.find((x) => x.id === input.replaces);
+                  if (!old)
+                    throw new NotFoundError(`no decision ${input.replaces}`);
+                  if (old.chosen === null) {
+                    throw new NotFoundError(
+                      `refused: ${input.replaces} is open; only a closed decision can be replaced`,
+                    );
+                  }
+                  if (old.replacedBy) {
+                    throw new NotFoundError(
+                      `refused: ${input.replaces} is already replaced by ${old.replacedBy}, which governs`,
+                    );
+                  }
+                }
+                const resolvedNode =
+                  input.nodeId !== undefined
+                    ? input.nodeId
+                    : (old?.node ?? null);
+                const resolvedNodeRecord =
+                  resolvedNode === null
+                    ? undefined
+                    : state.nodes.find((x) => x.id === resolvedNode);
+                if (resolvedNode !== null && !resolvedNodeRecord) {
+                  throw new NotFoundError(`no node ${resolvedNode}`);
+                }
+                if (
+                  input.parked &&
+                  resolvedNodeRecord &&
+                  resolvedNodeRecord.stage === "done"
+                ) {
                   throw new NotFoundError(
-                    `refused: ${input.replaces} is open; only a closed decision can be replaced`,
+                    `refused: ${resolvedNodeRecord.id} is done; a parked decision is never opened on a done node. Nothing was committed.`,
                   );
                 }
-                if (old.replacedBy) {
+                const question =
+                  input.question !== undefined ? input.question : old?.question;
+                if (question === undefined) {
                   throw new NotFoundError(
-                    `refused: ${input.replaces} is already replaced by ${old.replacedBy}, which governs`,
+                    "refused: question is required unless `replaces` names a decision to inherit it from",
                   );
                 }
-              }
-              const resolvedNode =
-                input.nodeId !== undefined ? input.nodeId : (old?.node ?? null);
-              const resolvedNodeRecord =
-                resolvedNode === null
-                  ? undefined
-                  : state.nodes.find((x) => x.id === resolvedNode);
-              if (resolvedNode !== null && !resolvedNodeRecord) {
-                throw new NotFoundError(`no node ${resolvedNode}`);
-              }
-              if (
-                input.parked &&
-                resolvedNodeRecord &&
-                resolvedNodeRecord.stage === "done"
-              ) {
-                throw new NotFoundError(
-                  `refused: ${resolvedNodeRecord.id} is done; a parked decision is never opened on a done node. Nothing was committed.`,
-                );
-              }
-              const question =
-                input.question !== undefined ? input.question : old?.question;
-              if (question === undefined) {
-                throw new NotFoundError(
-                  "refused: question is required unless `replaces` names a decision to inherit it from",
-                );
-              }
-              id = nextDecisionId(state);
-              const decision: Decision = {
-                id,
-                node: resolvedNode,
-                question,
-                ...(input.summary ? { summary: input.summary } : {}),
-                options: input.options ?? [],
-                default: input.default,
-                chosen: null,
-                decided: null,
-                rationale: input.rationale ?? null,
-                answeredBy: null,
-                ownerWords: null,
-                standing: false,
-                source: input.source ?? null,
-                replaces: input.replaces ?? null,
-                replacedBy: null,
-                ...(input.parked ? { parked: true } : {}),
-              };
-              state.decisions.push(decision);
-              return {
-                task: null,
-                node: resolvedNode,
-                session: input.session ?? null,
-                note: `decision_open ${id}: ${question}${input.replaces ? `, replacing ${input.replaces}` : ""}`,
-              };
-            },
-          );
-          return afterWrite(result, { decisionId: id }, input.session);
-        }),
+                id = nextDecisionId(state);
+                const decision: Decision = {
+                  id,
+                  node: resolvedNode,
+                  question,
+                  ...(input.summary ? { summary: input.summary } : {}),
+                  options: input.options ?? [],
+                  default: input.default,
+                  chosen: null,
+                  decided: null,
+                  rationale: input.rationale ?? null,
+                  answeredBy: null,
+                  ownerWords: null,
+                  standing: false,
+                  source: input.source ?? null,
+                  replaces: input.replaces ?? null,
+                  replacedBy: null,
+                  ...(input.parked ? { parked: true } : {}),
+                };
+                state.decisions.push(decision);
+                return {
+                  task: null,
+                  node: resolvedNode,
+                  session: input.session ?? null,
+                  note: `decision_open ${id}: ${question}${input.replaces ? `, replacing ${input.replaces}` : ""}`,
+                };
+              },
+            );
+            return afterWrite(
+              result,
+              { decisionId: id },
+              input.session,
+              idempotencyFor("decision_open", input.idempotencyKey, argsHash),
+            );
+          },
+        ),
       ),
   );
 
@@ -2954,148 +3090,159 @@ export function registerStateTools(
     },
     async (input) =>
       run(() =>
-        withIdempotency("decision_close", input.idempotencyKey, async () => {
-          // The one authority `decision_close` alone offers besides a
-          // task or the owner's words (P5-N044, specification criterion
-          // 13): a decision whose own kind is on `triager.mayClose`,
-          // verified fresh here rather than trusted from whenever the
-          // decision itself was opened — the one kind D334 keeps can
-          // turn eligible later than the report that raised it.
-          const read = await store().read();
-          if (read.state === null) {
-            return toolError(
-              `orchestration/state.json at ${read.sha} does not validate`,
-            );
-          }
-          const decision = read.state.decisions.find(
-            (d) => d.id === input.decisionId,
-          );
-          let mayCloseVerified = false;
-          if (decision && decision.chosen === null) {
-            const triagerSettings = await readTriagerSettingsAt(read.sha);
-            if (
-              triagerSettings &&
-              triagerSettings.enabled &&
-              triagerSettings.mayClose.length > 0
-            ) {
-              const journalText = await store().readJournalAt(read.sha);
-              const { fired, firedSession } = parseJournal(journalText);
-              const taskOpens = parseTaskOpens(journalText);
-              const authorizedAnswer = mayCloseAuthorizedAnswer(
-                decision.question,
-                triagerSettings.mayClose,
-                { fired, firedSession, taskOpens },
+        withIdempotency(
+          "decision_close",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            // The one authority `decision_close` alone offers besides a
+            // task or the owner's words (P5-N044, specification criterion
+            // 13): a decision whose own kind is on `triager.mayClose`,
+            // verified fresh here rather than trusted from whenever the
+            // decision itself was opened — the one kind D334 keeps can
+            // turn eligible later than the report that raised it.
+            const read = await store().read();
+            if (read.state === null) {
+              return toolError(
+                `orchestration/state.json at ${read.sha} does not validate`,
               );
-              mayCloseVerified = authorizedAnswer === input.chosen;
             }
-          }
-          if (mayCloseVerified && input.ownerInstruction !== undefined) {
-            return toolError(
-              "refused: this decision is eligible to close under triager.mayClose; " +
-                "an ownerInstruction may not accompany that close (CLAUDE.md, " +
-                "Delegated tasks). Nothing was committed.",
+            const decision = read.state.decisions.find(
+              (d) => d.id === input.decisionId,
             );
-          }
-
-          let node: string | null = null;
-          let merged: string[] = [];
-          let mergeCommits: Array<{ ref: string; sha: string }> = [];
-          let leftOut: Array<{ ref: string; replacedBy: string }> = [];
-          // Closing the last parked decision on a verifying node finishes
-          // the deferred close (P6-N010, criterion 4): the merge runs as
-          // `write`'s step, against the condition `closeDecision` itself
-          // checks, so nothing irreversible happens for a close the
-          // invariants would refuse.
-          const finishes =
-            decision !== undefined &&
-            decision.parked === true &&
-            decision.node !== null &&
-            read.state.decisions.filter(
-              (d) =>
-                d.node === decision.node &&
-                d.chosen === null &&
-                d.parked === true &&
-                d.id !== decision.id,
-            ).length === 0 &&
-            read.state.nodes.find((n) => n.id === decision.node)?.stage ===
-              "verifying";
-          const step = finishes
-            ? async (state: State): Promise<void> => {
-                const nodeId = decision!.node!;
-                await requirePendingDocs(store(), pullRequests, state, nodeId);
-                const ensured = await ensureMerged(
-                  pullRequests,
-                  pullRequestsOf(state, nodeId),
-                  undefined,
-                  expectedHeads(state, nodeId),
-                  supersededPullRequestsOf(state, nodeId),
+            let mayCloseVerified = false;
+            if (decision && decision.chosen === null) {
+              const triagerSettings = await readTriagerSettingsAt(read.sha);
+              if (
+                triagerSettings &&
+                triagerSettings.enabled &&
+                triagerSettings.mayClose.length > 0
+              ) {
+                const journalText = await store().readJournalAt(read.sha);
+                const { fired, firedSession } = parseJournal(journalText);
+                const taskOpens = parseTaskOpens(journalText);
+                const authorizedAnswer = mayCloseAuthorizedAnswer(
+                  decision.question,
+                  triagerSettings.mayClose,
+                  { fired, firedSession, taskOpens },
                 );
-                merged = ensured.merged;
-                mergeCommits = ensured.mergeCommits;
-                leftOut = ensured.leftOut;
+                mayCloseVerified = authorizedAnswer === input.chosen;
               }
-            : undefined;
-          let result: WriteResult;
-          try {
-            result = await guardedWrite(
-              {
-                ...input,
-                mayCloseVerified:
-                  mayCloseVerified &&
-                  input.task === undefined &&
-                  input.ownerInstruction === undefined,
-              },
-              `${input.decisionId}: ${input.chosen}`,
-              (state) => {
-                const applied = closeDecision(
-                  state,
-                  { ...input, answeredBy: input.session ?? null },
-                  today(now),
-                );
-                node = applied.decision.node;
-                return applied.event;
-              },
-              step,
-            );
-          } catch (err) {
-            if (err instanceof WriteRefusedError && merged.length > 0) {
-              throw new WriteRefusedError(err.findings, merged);
             }
-            if (err instanceof NotMergeableError) {
-              await appendMergeRefusalLine(
-                store(),
-                err,
+            if (mayCloseVerified && input.ownerInstruction !== undefined) {
+              return toolError(
+                "refused: this decision is eligible to close under triager.mayClose; " +
+                  "an ownerInstruction may not accompany that close (CLAUDE.md, " +
+                  "Delegated tasks). Nothing was committed.",
+              );
+            }
+
+            let node: string | null = null;
+            let merged: string[] = [];
+            let mergeCommits: Array<{ ref: string; sha: string }> = [];
+            let leftOut: Array<{ ref: string; replacedBy: string }> = [];
+            // Closing the last parked decision on a verifying node finishes
+            // the deferred close (P6-N010, criterion 4): the merge runs as
+            // `write`'s step, against the condition `closeDecision` itself
+            // checks, so nothing irreversible happens for a close the
+            // invariants would refuse.
+            const finishes =
+              decision !== undefined &&
+              decision.parked === true &&
+              decision.node !== null &&
+              read.state.decisions.filter(
+                (d) =>
+                  d.node === decision.node &&
+                  d.chosen === null &&
+                  d.parked === true &&
+                  d.id !== decision.id,
+              ).length === 0 &&
+              read.state.nodes.find((n) => n.id === decision.node)?.stage ===
+                "verifying";
+            const step = finishes
+              ? async (state: State): Promise<void> => {
+                  const nodeId = decision!.node!;
+                  await requirePendingDocs(
+                    store(),
+                    pullRequests,
+                    state,
+                    nodeId,
+                  );
+                  const ensured = await ensureMerged(
+                    pullRequests,
+                    pullRequestsOf(state, nodeId),
+                    undefined,
+                    expectedHeads(state, nodeId),
+                    supersededPullRequestsOf(state, nodeId),
+                  );
+                  merged = ensured.merged;
+                  mergeCommits = ensured.mergeCommits;
+                  leftOut = ensured.leftOut;
+                }
+              : undefined;
+            let result: WriteResult;
+            try {
+              result = await guardedWrite(
                 {
-                  node: decision?.node ?? null,
-                  task: input.task ?? null,
-                  session: input.session ?? null,
+                  ...input,
+                  mayCloseVerified:
+                    mayCloseVerified &&
+                    input.task === undefined &&
+                    input.ownerInstruction === undefined,
                 },
+                `${input.decisionId}: ${input.chosen}`,
+                (state) => {
+                  const applied = closeDecision(
+                    state,
+                    { ...input, answeredBy: input.session ?? null },
+                    today(now),
+                  );
+                  node = applied.decision.node;
+                  return applied.event;
+                },
+                step,
+              );
+            } catch (err) {
+              if (err instanceof WriteRefusedError && merged.length > 0) {
+                throw new WriteRefusedError(err.findings, merged);
+              }
+              if (err instanceof NotMergeableError) {
+                await appendMergeRefusalLine(
+                  store(),
+                  err,
+                  {
+                    node: decision?.node ?? null,
+                    task: input.task ?? null,
+                    session: input.session ?? null,
+                  },
+                  now(),
+                );
+              }
+              throw err;
+            }
+            if (mergeCommits.length > 0) {
+              await appendMergeWatchLines(
+                store(),
+                mergeCommits,
+                node!,
+                input.task ?? null,
+                input.session ?? null,
                 now(),
               );
+              await checkPullRequestWatches(node!, "pull request merged");
             }
-            throw err;
-          }
-          if (mergeCommits.length > 0) {
-            await appendMergeWatchLines(
-              store(),
-              mergeCommits,
-              node!,
-              input.task ?? null,
-              input.session ?? null,
-              now(),
+            return afterWrite(
+              result,
+              {
+                decisionId: input.decisionId,
+                nodeId: node,
+                ...(merged.length > 0 ? { merged, leftOut } : {}),
+              },
+              input.session,
+              idempotencyFor("decision_close", input.idempotencyKey, argsHash),
             );
-            await checkPullRequestWatches(node!, "pull request merged");
-          }
-          return afterWrite(
-            result,
-            {
-              decisionId: input.decisionId,
-              nodeId: node,
-              ...(merged.length > 0 ? { merged, leftOut } : {}),
-            },
-            input.session,
-          );
-        }),
+          },
+        ),
       ),
   );
 
