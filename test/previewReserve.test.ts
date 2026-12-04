@@ -375,6 +375,30 @@ describe("preview_reserve (P2-N194, D473)", () => {
     expect(dispatch.calls.length).toBe(2);
   });
 
+  it("a repeated idempotencyKey re-dispatches nothing and answers the first call's own result (P2-N171, criterion 3)", async () => {
+    process.env.PREVIEW_DEPLOYS = DEPLOY;
+    const repo = repoWith(stateVerifying());
+    const dispatch = new FakePreviewDispatch();
+    const app = appOver(repo, new FakePullRequests(), dispatch);
+
+    const first = await call(app, "preview_reserve", {
+      node: "P1-N003",
+      session: VERIFY_SESSION,
+      idempotencyKey: "reserve-key-1",
+    });
+    expect(first.isError).toBeFalsy();
+    expect(dispatch.calls.length).toBe(1);
+
+    const second = await call(app, "preview_reserve", {
+      node: "P1-N003",
+      session: VERIFY_SESSION,
+      idempotencyKey: "reserve-key-1",
+    });
+    expect(second.isError).toBeFalsy();
+    expect(second.structuredContent).toEqual(first.structuredContent);
+    expect(dispatch.calls.length).toBe(1); // no second dispatch
+  });
+
   describe("the five refusals (criterion 4), nothing written", () => {
     it("the call gives no session", async () => {
       process.env.PREVIEW_DEPLOYS = DEPLOY;

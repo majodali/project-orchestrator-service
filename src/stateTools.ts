@@ -2319,142 +2319,93 @@ export function registerStateTools(
           .describe(
             "Releases the stack instead of reserving it: nothing is dispatched.",
           ),
+        idempotencyKey: idempotencyField,
       },
     },
     async (input) =>
-      run(async () => {
-        const read = await store().read();
-        if (read.state === null) {
-          return toolError(
-            `orchestration/state.json at ${read.sha} does not validate:\n${findingsText(read.findings)}`,
-          );
-        }
-        const state = read.state;
-        const node = state.nodes.find((n) => n.id === input.node);
-        if (!node) {
-          return toolError(
-            `refused: no node ${input.node}. Nothing was written.`,
-          );
-        }
-        if (!input.session) {
-          return toolError(
-            "refused: the call gives no session. Nothing was written.",
-          );
-        }
-        const task = state.tasks.find(
-          (t) => t.node === input.node && t.status === "open",
-        );
-        if (!task) {
-          return toolError(
-            `refused: ${input.node} has no open task. Nothing was written.`,
-          );
-        }
-        if (task.step !== "verify") {
-          return toolError(
-            `refused: ${input.node}'s open task ${task.id} is a ${task.step} step, not verify. Nothing was written.`,
-          );
-        }
-        if (task.session === null) {
-          return toolError(
-            `refused: ${task.id} on ${input.node} records no session, so it can never be held. Nothing was written.`,
-          );
-        }
-        if (task.session !== input.session) {
-          return toolError(
-            `refused: ${task.id} on ${input.node} is held by session ${task.session}, not ${input.session}. Nothing was written.`,
-          );
-        }
-
-        const resolution = resolvePreviewTarget(state, node);
-        if (resolution.kind === "misconfigured") {
-          return toolError(
-            `refused: PREVIEW_DEPLOYS (${resolution.error}). Nothing was written.`,
-          );
-        }
-        if (resolution.kind !== "ok") {
-          return toolError(
-            `refused: ${repositoryOf(node, state)} has no preview in PREVIEW_DEPLOYS. Nothing was written.`,
-          );
-        }
-        const { repository, refs, deploy } = resolution.target;
-
-        const openTaskIds = new Set(
-          state.tasks.filter((t) => t.status === "open").map((t) => t.id),
-        );
-        const { previewReserved, previewReleased } = parseJournal(
-          await store().readJournalAt(read.sha),
-        );
-        const holder = activePreviewReservation(
-          previewReserved,
-          previewReleased,
-          repository,
-          openTaskIds,
-        );
-
-        if (input.release === true) {
-          if (holder === null) {
+      run(() =>
+        withIdempotency("preview_reserve", input.idempotencyKey, async () => {
+          const read = await store().read();
+          if (read.state === null) {
             return toolError(
-              `refused: ${repository}'s preview is already free. Nothing was written.`,
+              `orchestration/state.json at ${read.sha} does not validate:\n${findingsText(read.findings)}`,
             );
           }
-          if (holder.task !== task.id) {
+          const state = read.state;
+          const node = state.nodes.find((n) => n.id === input.node);
+          if (!node) {
             return toolError(
-              `refused: ${repository}'s preview is held by task ${holder.task} ` +
-                `on ${holder.node}, session ${holder.session ?? "none"}, since ` +
-                `${holder.ts}; not ${task.id}. Nothing was written.`,
+              `refused: no node ${input.node}. Nothing was written.`,
             );
           }
-          await store().appendJournalLine(
-            `${input.node}: preview released`,
-            () =>
-              previewReleasedLine({
-                ts: timestamp(now),
-                repository,
-                task: task.id,
-              }),
+          if (!input.session) {
+            return toolError(
+              "refused: the call gives no session. Nothing was written.",
+            );
+          }
+          const task = state.tasks.find(
+            (t) => t.node === input.node && t.status === "open",
           );
-          return ok({ released: true });
-        }
+          if (!task) {
+            return toolError(
+              `refused: ${input.node} has no open task. Nothing was written.`,
+            );
+          }
+          if (task.step !== "verify") {
+            return toolError(
+              `refused: ${input.node}'s open task ${task.id} is a ${task.step} step, not verify. Nothing was written.`,
+            );
+          }
+          if (task.session === null) {
+            return toolError(
+              `refused: ${task.id} on ${input.node} records no session, so it can never be held. Nothing was written.`,
+            );
+          }
+          if (task.session !== input.session) {
+            return toolError(
+              `refused: ${task.id} on ${input.node} is held by session ${task.session}, not ${input.session}. Nothing was written.`,
+            );
+          }
 
-        if (holder !== null && holder.task !== task.id) {
-          return toolError(
-            `refused: ${repository}'s preview is held by task ${holder.task} ` +
-              `on ${holder.node}, session ${holder.session ?? "none"}, since ` +
-              `${holder.ts}. Nothing was written.`,
-          );
-        }
+          const resolution = resolvePreviewTarget(state, node);
+          if (resolution.kind === "misconfigured") {
+            return toolError(
+              `refused: PREVIEW_DEPLOYS (${resolution.error}). Nothing was written.`,
+            );
+          }
+          if (resolution.kind !== "ok") {
+            return toolError(
+              `refused: ${repositoryOf(node, state)} has no preview in PREVIEW_DEPLOYS. Nothing was written.`,
+            );
+          }
+          const { repository, refs, deploy } = resolution.target;
 
-        let reservedSince: string;
-        if (holder !== null) {
-          // The caller's own task already holds it: a re-dispatch,
-          // writing no second line (criterion 6).
-          reservedSince = holder.ts;
-        } else {
-          const ts = timestamp(now);
-          const written = await store().appendJournalLine(
-            `${input.node}: preview reserved`,
-            () =>
-              previewReservedLine({
-                ts,
-                repository,
-                pr: refs[0]!,
-                node: input.node,
-                task: task.id,
-                session: input.session!,
-              }),
+          const openTaskIds = new Set(
+            state.tasks.filter((t) => t.status === "open").map((t) => t.id),
           );
-          // Derive again at the commit just made (F1): a concurrent
-          // caller that also found the stack free may have committed
-          // its own line first. If so, release this task's own line
-          // and refuse, naming the earlier holder.
-          const reread = parseJournal(await store().readJournalAt(written.sha));
-          const holderAfter = activePreviewReservation(
-            reread.previewReserved,
-            reread.previewReleased,
+          const { previewReserved, previewReleased } = parseJournal(
+            await store().readJournalAt(read.sha),
+          );
+          const holder = activePreviewReservation(
+            previewReserved,
+            previewReleased,
             repository,
             openTaskIds,
           );
-          if (holderAfter !== null && holderAfter.task !== task.id) {
+
+          if (input.release === true) {
+            if (holder === null) {
+              return toolError(
+                `refused: ${repository}'s preview is already free. Nothing was written.`,
+              );
+            }
+            if (holder.task !== task.id) {
+              return toolError(
+                `refused: ${repository}'s preview is held by task ${holder.task} ` +
+                  `on ${holder.node}, session ${holder.session ?? "none"}, since ` +
+                  `${holder.ts}; not ${task.id}. Nothing was written.`,
+              );
+            }
             await store().appendJournalLine(
               `${input.node}: preview released`,
               () =>
@@ -2464,39 +2415,98 @@ export function registerStateTools(
                   task: task.id,
                 }),
             );
+            return ok({ released: true });
+          }
+
+          if (holder !== null && holder.task !== task.id) {
             return toolError(
-              `refused: ${repository}'s preview is held by task ${holderAfter.task} ` +
-                `on ${holderAfter.node}, session ${holderAfter.session ?? "none"}, ` +
-                `since ${holderAfter.ts}, taken before this reservation. This ` +
-                `task's own reservation was released. Nothing stands from this call.`,
+              `refused: ${repository}'s preview is held by task ${holder.task} ` +
+                `on ${holder.node}, session ${holder.session ?? "none"}, since ` +
+                `${holder.ts}. Nothing was written.`,
             );
           }
-          reservedSince = ts;
-        }
 
-        let verification: PullRequestDetailsAnswer | undefined;
-        try {
-          verification = await pullRequestDetails().describe(refs);
-        } catch (err) {
-          const reason = describeError(err);
-          verification = {
-            readable: [],
-            unreadable: refs.map((ref) => ({ ref, reason })),
-          };
-        }
-        const runs = await previewRunEntries(deploy, refs, verification, true);
-        return ok({
-          preview: runs,
-          reservation: {
-            repository,
-            task: task.id,
-            node: input.node,
-            pr: refs[0]!,
-            session: input.session,
-            since: reservedSince,
-          },
-        });
-      }),
+          let reservedSince: string;
+          if (holder !== null) {
+            // The caller's own task already holds it: a re-dispatch,
+            // writing no second line (criterion 6).
+            reservedSince = holder.ts;
+          } else {
+            const ts = timestamp(now);
+            const written = await store().appendJournalLine(
+              `${input.node}: preview reserved`,
+              () =>
+                previewReservedLine({
+                  ts,
+                  repository,
+                  pr: refs[0]!,
+                  node: input.node,
+                  task: task.id,
+                  session: input.session!,
+                }),
+            );
+            // Derive again at the commit just made (F1): a concurrent
+            // caller that also found the stack free may have committed
+            // its own line first. If so, release this task's own line
+            // and refuse, naming the earlier holder.
+            const reread = parseJournal(
+              await store().readJournalAt(written.sha),
+            );
+            const holderAfter = activePreviewReservation(
+              reread.previewReserved,
+              reread.previewReleased,
+              repository,
+              openTaskIds,
+            );
+            if (holderAfter !== null && holderAfter.task !== task.id) {
+              await store().appendJournalLine(
+                `${input.node}: preview released`,
+                () =>
+                  previewReleasedLine({
+                    ts: timestamp(now),
+                    repository,
+                    task: task.id,
+                  }),
+              );
+              return toolError(
+                `refused: ${repository}'s preview is held by task ${holderAfter.task} ` +
+                  `on ${holderAfter.node}, session ${holderAfter.session ?? "none"}, ` +
+                  `since ${holderAfter.ts}, taken before this reservation. This ` +
+                  `task's own reservation was released. Nothing stands from this call.`,
+              );
+            }
+            reservedSince = ts;
+          }
+
+          let verification: PullRequestDetailsAnswer | undefined;
+          try {
+            verification = await pullRequestDetails().describe(refs);
+          } catch (err) {
+            const reason = describeError(err);
+            verification = {
+              readable: [],
+              unreadable: refs.map((ref) => ({ ref, reason })),
+            };
+          }
+          const runs = await previewRunEntries(
+            deploy,
+            refs,
+            verification,
+            true,
+          );
+          return ok({
+            preview: runs,
+            reservation: {
+              repository,
+              task: task.id,
+              node: input.node,
+              pr: refs[0]!,
+              session: input.session,
+              since: reservedSince,
+            },
+          });
+        }),
+      ),
   );
 
   server.registerTool(
