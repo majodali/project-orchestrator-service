@@ -549,12 +549,85 @@ describe("the node panel's pull request detail (P5-N036)", () => {
     return details;
   }
 
-  // P5-N057: the Tasks section now shows full pull-request detail only
-  // for the latest iteration's own pull request (earlier iterations
-  // fold to one line each, with no pull request of their own shown).
-  // Each state below carries one node whose only task names the one
-  // pull request under test, so it is that node's sole iteration —
-  // the same five GitHub answers as above, read the same way.
+  it("shows each pull request's status, mergeability and checks, naming one it cannot read, together in one panel", async () => {
+    const { html } = await get(
+      appOver(repoWithFivePullRequests(), fiveDetails()),
+      panelPath(NODE_ID),
+    );
+
+    expect(html).toContain(
+      `data-pull-request="${PASSING}" data-pr-status="open"`,
+    );
+    expect(html).toContain('data-pr-mergeable="true"');
+    expect(html).toContain("build: success");
+
+    expect(html).toContain(
+      `data-pull-request="${FAILING}" data-pr-status="open"`,
+    );
+    expect(html).toContain("lint: failure");
+    expect(html).toContain(
+      "cannot be merged: its checks are failing or still running",
+    );
+
+    expect(html).toContain(
+      `data-pull-request="${REQUIRED_NEVER_RAN}" data-pr-status="open"`,
+    );
+    expect(html).toContain(
+      "cannot be merged: branch protection is not satisfied: a required check or review is missing",
+    );
+
+    expect(html).toContain(
+      `data-pull-request="${CONFLICT}" data-pr-status="open"`,
+    );
+    expect(html).toContain(
+      "cannot be merged: it conflicts with its base branch",
+    );
+
+    expect(html).toContain(
+      `data-pull-request="${UNREADABLE}" data-pr-unreadable`,
+    );
+    expect(html).toContain("could not be read: could not read it: HTTP 404");
+  });
+
+  it("shows merged and closed-without-merging status too, beside the other four in the same panel", async () => {
+    const details = fiveDetails();
+    details.set(PASSING, { merged: true, mergeableState: "clean" });
+    details.set(FAILING, { open: false, merged: false });
+    const { html } = await get(
+      appOver(repoWithFivePullRequests(), details),
+      panelPath(NODE_ID),
+    );
+
+    expect(html).toContain(
+      `data-pull-request="${PASSING}" data-pr-status="merged"`,
+    );
+    // A merged pull request carries no mergeability line.
+    const mergedAt = html.indexOf(`data-pull-request="${PASSING}"`);
+    const mergedLi = html.slice(mergedAt, html.indexOf("</li>", mergedAt));
+    expect(mergedLi).not.toContain("data-pr-mergeable");
+
+    expect(html).toContain(
+      `data-pull-request="${FAILING}" data-pr-status="closed"`,
+    );
+    expect(html).toContain("cannot be merged: it was closed without merging");
+
+    // The other three, untouched above, still read correctly beside them.
+    expect(html).toContain(
+      `data-pull-request="${REQUIRED_NEVER_RAN}" data-pr-status="open"`,
+    );
+    expect(html).toContain(
+      `data-pull-request="${CONFLICT}" data-pr-status="open"`,
+    );
+    expect(html).toContain(
+      `data-pull-request="${UNREADABLE}" data-pr-unreadable`,
+    );
+  });
+
+  // P5-N057, criterion 2: the latest iteration itself shows its own
+  // execute task's pull request with its check state, not only the
+  // outcome-and-criteria section above. One node, one task, one pull
+  // request, so that task's iteration is the node's latest (its only
+  // one) and the assertion is unambiguous about which iteration shows it.
   const PR_NODE_ID = "P1-N020";
 
   function statePrNode(pr: string) {
@@ -577,77 +650,23 @@ describe("the node panel's pull request detail (P5-N036)", () => {
     return repo;
   }
 
-  async function panelFor(pr: string, details: FakePullRequestDetails) {
+  it("shows the latest iteration's own pull request with its check state", async () => {
+    const details = fiveDetails();
     const { html } = await get(
-      appOver(repoWithPr(pr), details),
+      appOver(repoWithPr(FAILING), details),
       panelPath(PR_NODE_ID),
     );
-    return html;
-  }
-
-  it("shows a pull request's status, mergeability and checks, naming one it cannot read", async () => {
-    const details = fiveDetails();
-
-    const passing = await panelFor(PASSING, details);
-    expect(passing).toContain(
-      `data-pull-request="${PASSING}" data-pr-status="open"`,
-    );
-    expect(passing).toContain('data-pr-mergeable="true"');
-    expect(passing).toContain("build: success");
-
-    const failing = await panelFor(FAILING, details);
-    expect(failing).toContain(
+    const latestAt = html.indexOf("data-iteration-latest");
+    const tasksEnd = html.indexOf("</details>", latestAt);
+    const latestHtml = html.slice(latestAt, tasksEnd);
+    expect(latestHtml).toContain("data-iteration-pull-request");
+    expect(latestHtml).toContain(
       `data-pull-request="${FAILING}" data-pr-status="open"`,
     );
-    expect(failing).toContain("lint: failure");
-    expect(failing).toContain(
+    expect(latestHtml).toContain("lint: failure");
+    expect(latestHtml).toContain(
       "cannot be merged: its checks are failing or still running",
     );
-
-    const requiredNeverRan = await panelFor(REQUIRED_NEVER_RAN, details);
-    expect(requiredNeverRan).toContain(
-      `data-pull-request="${REQUIRED_NEVER_RAN}" data-pr-status="open"`,
-    );
-    expect(requiredNeverRan).toContain(
-      "cannot be merged: branch protection is not satisfied: a required check or review is missing",
-    );
-
-    const conflict = await panelFor(CONFLICT, details);
-    expect(conflict).toContain(
-      `data-pull-request="${CONFLICT}" data-pr-status="open"`,
-    );
-    expect(conflict).toContain(
-      "cannot be merged: it conflicts with its base branch",
-    );
-
-    const unreadable = await panelFor(UNREADABLE, details);
-    expect(unreadable).toContain(
-      `data-pull-request="${UNREADABLE}" data-pr-unreadable`,
-    );
-    expect(unreadable).toContain(
-      "could not be read: could not read it: HTTP 404",
-    );
-  });
-
-  it("shows merged and closed-without-merging status too", async () => {
-    const details = fiveDetails();
-    details.set(PASSING, { merged: true, mergeableState: "clean" });
-    details.set(FAILING, { open: false, merged: false });
-
-    const merged = await panelFor(PASSING, details);
-    expect(merged).toContain(
-      `data-pull-request="${PASSING}" data-pr-status="merged"`,
-    );
-    // A merged pull request carries no mergeability line.
-    const mergedAt = merged.indexOf(`data-pull-request="${PASSING}"`);
-    const mergedLi = merged.slice(mergedAt, merged.indexOf("</li>", mergedAt));
-    expect(mergedLi).not.toContain("data-pr-mergeable");
-
-    const closed = await panelFor(FAILING, details);
-    expect(closed).toContain(
-      `data-pull-request="${FAILING}" data-pr-status="closed"`,
-    );
-    expect(closed).toContain("cannot be merged: it was closed without merging");
   });
 
   it("warns beside the accept-review action before it is pressed, when a pull request cannot be merged", async () => {

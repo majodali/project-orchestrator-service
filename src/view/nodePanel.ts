@@ -568,12 +568,15 @@ function iterationDecisionsHtml(decisions: readonly Decision[]): string {
 }
 
 /** The latest iteration, open (criterion 2): the execute task's
- * summary, the verification's result and summary, any decision
- * either half raised, and the execute task's own showcase, now that
- * its node (P5-N056) has merged. The pull request's own check state
- * is not repeated here: the criteria section above already carries
- * it for the node's pull requests (P5-N069, criterion 2, "no longer
- * duplicated inside the folded tasks section"). */
+ * summary and pull request with its check state, the verification's
+ * result and summary, any decision either half raised, and the
+ * execute task's own showcase, now that its node (P5-N056) has
+ * merged. The pull request row is the same one the outcome-and-
+ * criteria section uses for the node's own pull requests (P5-N036),
+ * matched here to this iteration's own execute task by ref — not a
+ * duplicate of that section: this one names the specific iteration's
+ * pull request, that one the node's current ones, and they usually
+ * coincide only for the latest iteration. */
 function latestIterationHtml(
   it: Iteration,
   node: Node,
@@ -583,11 +586,18 @@ function latestIterationHtml(
   owner: string,
   repo: string,
   commit: PageCommit,
+  pullRequests: PullRequestPanelInfo[] | undefined,
 ): string {
   const open = openHalfOf(it, node, commit.fetchedAt);
   const progressHtml = open
     ? `<p class="note" data-iteration-open="${escapeHtml(open.half)}">${escapeHtml(open.half)} open, for ${escapeHtml(elapsedSince(open.since, commit.fetchedAt))}.</p>`
     : "";
+  const prInfo = pullRequests?.find((p) => p.ref === it.execute.pr);
+  const pullRequestHtml = prInfo
+    ? `<ul class="plain" data-iteration-pull-request>${pullRequestRow(prInfo)}</ul>`
+    : it.execute.pr
+      ? `<p class="note" data-iteration-pull-request-ref>${escapeHtml(it.execute.pr)}</p>`
+      : "";
   const verifyHtml = it.verify
     ? [
         `<p data-iteration-verify="${it.verify.status === "closed" ? "met" : it.verify.status === "blocked" ? "unmet" : escapeHtml(it.verify.status)}">`,
@@ -619,6 +629,7 @@ function latestIterationHtml(
     it.execute.summary
       ? `<p class="pre" data-iteration-summary>${richText(it.execute.summary)}</p>`
       : "",
+    pullRequestHtml,
     progressHtml,
     verifyHtml,
     iterationDecisionsHtml(decisions),
@@ -653,6 +664,7 @@ function iterationsHtml(
   owner: string,
   repo: string,
   commit: PageCommit,
+  pullRequests: PullRequestPanelInfo[] | undefined,
 ): string {
   if (iterations.length === 0) return "";
   const latest = iterations[iterations.length - 1]!;
@@ -677,6 +689,7 @@ function iterationsHtml(
       owner,
       repo,
       commit,
+      pullRequests,
     ),
     earlierHtml,
     "</div>",
@@ -789,6 +802,7 @@ function tasksSection(
   owner: string,
   repo: string,
   commit: PageCommit,
+  pullRequests: PullRequestPanelInfo[] | undefined,
 ): string {
   const { prep, iterations } = iterationsOf(node, state, children);
   const body =
@@ -805,6 +819,7 @@ function tasksSection(
             owner,
             repo,
             commit,
+            pullRequests,
           ),
         ].join("\n");
   return [
@@ -939,6 +954,7 @@ export function renderNodePanel(
       commit.owner,
       commit.repo,
       commit,
+      pullRequests,
     ),
     dependenciesSection(node, state, byId, classes),
     noteSection(node),
