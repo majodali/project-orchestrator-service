@@ -389,6 +389,90 @@ describe("GET /view/<owner>/<repo>/api/node/<id>", () => {
   });
 });
 
+describe("the attention form on a budgeted node (P6-N011, child A, criterion 4)", () => {
+  function stateWithBudget(): ReturnType<typeof sampleState> {
+    const state = sampleState();
+    state.nodes.find((n) => n.id === "P1-N004")!.budget = {
+      pullRequests: 5,
+      until: null,
+    };
+    return state;
+  }
+
+  function repoWithBudget(journalText = ""): FakeRepository {
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(
+      SHA_A,
+      "orchestration/state.json",
+      stateJson(stateWithBudget()),
+    );
+    repo.setFile(SHA_A, journalPathFor(NOW), journalText);
+    return repo;
+  }
+
+  it("is absent before the run's first run-started line", async () => {
+    const { html } = await get(appOver(repoWithBudget()), panelPath("P1-N004"));
+    expect(html).not.toContain("data-attention-form");
+  });
+
+  it("is present once a run-started line stands for the node", async () => {
+    const journal = JSON.stringify({
+      ts: "2026-10-30T09:00:00Z",
+      event: "run-started",
+      node: "P1-N004",
+      number: 1,
+      budget: { pullRequests: 5, until: null },
+    });
+    const { html } = await get(
+      appOver(repoWithBudget(journal)),
+      panelPath("P1-N004"),
+    );
+    expect(html).toContain("data-attention-form");
+  });
+
+  it("stays present after the run ends, since the owner enters the figure when they write the report", async () => {
+    const journal = [
+      JSON.stringify({
+        ts: "2026-10-30T09:00:00Z",
+        event: "run-started",
+        node: "P1-N004",
+        number: 1,
+        budget: { pullRequests: 5, until: null },
+      }),
+      JSON.stringify({
+        ts: "2026-10-30T12:00:00Z",
+        event: "run-ended",
+        node: "P1-N004",
+        number: 1,
+        reason: "budget",
+        figures: { pullRequests: 5, untilPassed: false },
+      }),
+    ].join("\n");
+    const { html } = await get(
+      appOver(repoWithBudget(journal)),
+      panelPath("P1-N004"),
+    );
+    expect(html).toContain("data-attention-form");
+  });
+
+  it("is absent on a node with no budget, whatever the journal carries", async () => {
+    const journal = JSON.stringify({
+      ts: "2026-10-30T09:00:00Z",
+      event: "run-started",
+      node: "P1-N002",
+      number: 1,
+      budget: { pullRequests: 5, until: null },
+    });
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(sampleState()));
+    repo.setFile(SHA_A, journalPathFor(NOW), journal);
+    const { html } = await get(appOver(repo), panelPath("P1-N002"));
+    expect(html).not.toContain("data-attention-form");
+  });
+});
+
 /**
  * Each pull request a node's closed tasks name, read the same way a
  * verify claim's answer reads them (P2-N087): open, merged or closed;

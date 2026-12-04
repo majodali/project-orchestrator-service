@@ -32,6 +32,7 @@ import {
   holdSchema,
   nodeSchema,
   showcaseSchema,
+  findingsSchema,
   type Decision,
   type Node,
   type State,
@@ -42,14 +43,18 @@ import {
   candidates,
   closeStale,
   closeTask,
+  completeNode,
   describeUnavailable,
+  effectiveMergeRule,
   expectedHeads,
   failedCheckNode,
   mergesAtClose,
   nextDecisionId,
   nextTaskId,
   offerOn,
+  openParkedDecisions,
   openTask,
+  parseMergeRuleSetting,
   pullRequestsOf,
   recordCost,
   removeNode,
@@ -63,6 +68,7 @@ import {
   supersededPullRequestsOf,
   type CloseInput,
   type CloseResult,
+  type MergeRule,
   type OpenResult,
   type RemoveResult,
 } from "./model/loop.js";
@@ -73,6 +79,7 @@ import {
   ResetStateInvalidError,
   StateStore,
   StateUnreadableError,
+  WriteAttemptsExhaustedError,
   WriteRefusedError,
   type WriteEvent,
   type WriteResult,
@@ -132,8 +139,11 @@ import {
 } from "./previewReading.js";
 import { ANSWER_BUDGETS } from "./model/answerBudgets.js";
 import { GithubFetchError } from "./planRegister/registerFetcher.js";
+import { readSettingsText } from "./settingsFile.js";
 import { requirePendingDocs } from "./pendingDocs.js";
+import { appendMergeRuleFinishedLine } from "./mergeRuleJournal.js";
 import { defaultFireRuntime } from "./fire/default.js";
+import { parseMeasureSettings } from "./measure/settings.js";
 import { getFireToken } from "./fire/secrets.js";
 import {
   matchFiredFor,
@@ -142,6 +152,9 @@ import {
   sessionBody,
   type FiredSessionLine,
 } from "./fire/ledger.js";
+import { buildRunMeasures } from "./model/runMeasures.js";
+import { reduceRunMeasures } from "./model/runFiguresBudget.js";
+import { VIEW_SESSION } from "./view/parts.js";
 import {
   appendMergeWatchLines,
   runFireCheck,
@@ -304,8 +317,11 @@ export function describeError(err: unknown): string {
     return `refused: ${err.message}; nothing was committed.\n${findingsText(err.findings)}`;
   }
   if (err instanceof NotFoundError) return err.message;
+  if (err instanceof WriteAttemptsExhaustedError) {
+    return `refused: ${err.message}`;
+  }
   if (err instanceof GitConflictError) {
-    return `${err.message}; the write was retried once and the branch moved again. Read and try again.`;
+    return `${err.message}; the write was retried and the branch kept moving. Read and try again.`;
   }
   if (err instanceof GithubAppNotConfiguredError) return err.message;
   if (err instanceof GithubRateLimitExceededError) return err.message;
@@ -536,6 +552,7 @@ export function registerStateTools(
         now,
         marker: getDefaultVersionMarker(),
         held: getDefaultHeldStateWriter(),
+        getRemainingTimeMs: options.getRemainingTimeMs,
       });
     })();
 
@@ -573,6 +590,22 @@ export function registerStateTools(
       );
     } catch {
       return false;
+    }
+  };
+
+  /** The `measure` section of `orchestration/orchestrator.json` at the
+   * project's current head (P6-N011, child A): the defaults when the
+   * file is absent, unreadable or malformed. Read before a `verify`
+   * close carrying findings, to check each kind against the set the
+   * project fixes. */
+  const measureSettings = async () => {
+    try {
+      const text = await store().readOrchestratorSettingsAt(
+        await store().headSha(),
+      );
+      return parseMeasureSettings(text);
+    } catch {
+      return parseMeasureSettings(null);
     }
   };
 
@@ -672,19 +705,10 @@ export function registerStateTools(
       const after = await store().readStateAt(sha.sha);
       if (before.state === null || after.state === null) return true;
       if (!after.state.nodes.some((n) => n.budget !== undefined)) return true;
-      const settingsText = await (async () => {
-        try {
-          return await runtime!.settingsReader.readFileAtSha(
-            sha.sha,
-            "orchestration/orchestrator.json",
-          );
-        } catch (err) {
-          if (err instanceof GithubFetchError && err.status === 404) {
-            return null;
-          }
-          throw err;
-        }
-      })();
+      const settingsText = await readSettingsText(
+        runtime!.settingsReader,
+        sha.sha,
+      );
       await runDoneEndCheck(store(), sha.sha, before.state, after.state, {
         watchSettings: parseWatchSettings(settingsText),
         getMailboxComments: runtime.getMailboxComments,
@@ -839,18 +863,23 @@ export function registerStateTools(
     }
     if (!runtime) return null;
     try {
-      const text = await runtime.settingsReader.readFileAtSha(
-        sha,
-        "orchestration/orchestrator.json",
+      return parseTriagerSettings(
+        await readSettingsText(runtime.settingsReader, sha),
       );
-      return parseTriagerSettings(text);
-    } catch (err) {
-      if (err instanceof GithubFetchError && err.status === 404) {
-        return parseTriagerSettings(null);
-      }
+    } catch {
       return null;
     }
   };
+
+  /** The merge rule setting at one commit (P6-N008, "The setting"):
+   * read through the store, which answers the file's text or null at
+   * a 404 only — anything else, and `parseMergeRuleSetting`'s own
+   * refusal on a malformed value, is thrown, never swallowed into a
+   * default (RU-013, F1). Unlike the triager's, fire's and watch's
+   * own settings readers, there is no disabled fallback here: a
+   * caller that cannot resolve a real answer must not guess one. */
+  const readMergeRuleSettingAt = async (sha: string): Promise<MergeRule> =>
+    parseMergeRuleSetting(await store().readSettingsAt(sha));
 
   /** Runs one post-commit check by name, against one write's `sha` and
    * `parentSha` (the write that just committed, or an earlier one this
@@ -1662,6 +1691,13 @@ export function registerStateTools(
           .describe(
             "The path a document will have once your task's pull request merges. The node's path is cleared now, so the pull request may move the file, and the new path is set when your task's node is done. Needs `task`, your open execute task. Not for your task's own node: that changes its scope.",
           ),
+        mergeRule: z
+          .enum(["on-green", "owner-approves"])
+          .nullable()
+          .optional()
+          .describe(
+            "Raises or clears the node's own merge rule, past the project's setting. A session under a task may only raise it to owner-approves; lowering it to on-green, or clearing it, needs the owner's instruction or the view. Not part of the node's scope.",
+          ),
         ...authorityFields,
         session: sessionField,
         idempotencyKey: idempotencyField,
@@ -1674,10 +1710,14 @@ export function registerStateTools(
           input.idempotencyKey,
           input,
           async (argsHash) => {
+            const mergeRuleSetting = await readMergeRuleSettingAt(
+              await store().headSha(),
+            );
             let changes: string[] = [];
             let merged: string[] = [];
             let mergeCommits: Array<{ ref: string; sha: string }> = [];
             let leftOut: Array<{ ref: string; replacedBy: string }> = [];
+            let finishedRule: MergeRule | undefined;
             const paths = [input.docs?.plan, input.docs?.spec].filter(
               (p): p is string => typeof p === "string",
             );
@@ -1724,8 +1764,17 @@ export function registerStateTools(
                 input,
                 `${input.nodeId}: ${input.reason}`,
                 (state) => {
-                  const applied = updateNode(state, input, today(now));
+                  const applied = updateNode(
+                    state,
+                    input,
+                    today(now),
+                    mergeRuleSetting,
+                  );
                   changes = applied.changes;
+                  if (input.stage === "done") {
+                    const n = state.nodes.find((x) => x.id === input.nodeId)!;
+                    finishedRule = effectiveMergeRule(n, mergeRuleSetting);
+                  }
                   return applied.event;
                 },
                 step,
@@ -1760,6 +1809,15 @@ export function registerStateTools(
               await checkPullRequestWatches(
                 input.nodeId,
                 "pull request merged",
+              );
+            }
+            if (finishedRule === "owner-approves" && input.ownerInstruction) {
+              await appendMergeRuleFinishedLine(
+                store(),
+                input.nodeId,
+                "owner-approves",
+                "instruction",
+                now(),
               );
             }
             return afterWrite(
@@ -2052,6 +2110,7 @@ export function registerStateTools(
     includePullRequests = false,
     precomputedVerification?: PullRequestDetailsAnswer,
     outerFields: Record<string, unknown> = {},
+    mergeRuleSetting?: MergeRule,
   ): Promise<Record<string, unknown>> {
     const classes = classifyAll(state);
     const byId = new Map(state.nodes.map((n) => [n.id, n]));
@@ -2090,6 +2149,23 @@ export function registerStateTools(
           ? `https://github.com/${state.project}/blob/${sha}/${node.docs.spec}`
           : null,
       },
+      // The claim's answer, for `execute` and `verify` only (P6-N008,
+      // criterion 10): the effective rule, so a claim never has to
+      // read the setting itself to know whether its own done move and
+      // merge will wait on the owner. A verify step claims the check
+      // node, which never carries its own `mergeRule` (only a work
+      // node does): the rule that governs its close is the verified
+      // node's, its parent's.
+      ...(step === "execute" || step === "verify"
+        ? {
+            mergeRule: effectiveMergeRule(
+              step === "verify" && node.kind === "check" && node.parent
+                ? (byId.get(node.parent) ?? node)
+                : node,
+              mergeRuleSetting,
+            ),
+          }
+        : {}),
       ...(verification ? { pullRequests: verification } : {}),
     };
     return {
@@ -2267,6 +2343,7 @@ export function registerStateTools(
               candidates: candidateList,
               ...(firedFor !== undefined ? { firedFor } : {}),
             },
+            await readMergeRuleSettingAt(read.sha),
           ),
           candidates: candidateList,
         });
@@ -2378,6 +2455,7 @@ export function registerStateTools(
                     taskId: done.task.id,
                     moved: done.moved,
                   },
+                  await readMergeRuleSettingAt(result.sha),
                 )),
                 ...(input.step === "verify"
                   ? ((await previewForVerify(state, node, verification)) ?? {})
@@ -2501,6 +2579,15 @@ export function registerStateTools(
               "is refused if it is absolute, leaves the repository, or is " +
               "not in the pull request's tree at its head.",
           ),
+        findings: findingsSchema
+          .optional()
+          .describe(
+            "What a verify close found: at most 20 entries, each a kind " +
+              "from the project's finding-kind set and one line of text " +
+              "of at most 200 characters. Refused on any step but verify, " +
+              "and when a kind is outside the set, naming the kind and " +
+              "the set. A close with none is accepted and counted as none.",
+          ),
         session: sessionField,
         idempotencyKey: idempotencyField,
       },
@@ -2529,6 +2616,7 @@ export function registerStateTools(
               );
               if (there) scopeAtBase = scopeOf(there);
             }
+            const mergeRuleSetting = await readMergeRuleSettingAt(base.sha);
             // `fenceRequired` (P6-N005, child A2, criterion 15): a
             // specify step closing `closed` may not leave the node
             // without a fence when the project's own setting says so.
@@ -2583,6 +2671,19 @@ export function registerStateTools(
             const step = async (state: State): Promise<void> => {
               const task = state.tasks.find((t) => t.id === input.taskId);
               const headNode = state.nodes.find((n) => n.id === task?.node);
+              // A finding's kind is read against the project's own set
+              // (P6-N011, criterion 7), on every status, before
+              // anything commits, naming the kind and the set.
+              if (input.findings !== undefined && input.findings.length > 0) {
+                const { findingKinds } = await measureSettings();
+                for (const finding of input.findings) {
+                  if (!findingKinds.includes(finding.kind)) {
+                    throw new NotFoundError(
+                      `refused: finding kind ${JSON.stringify(finding.kind)} is outside the project's set (${findingKinds.join(", ")}). Nothing was committed.`,
+                    );
+                  }
+                }
+              }
               const accepted =
                 input.status === "closed" &&
                 task !== undefined &&
@@ -2705,7 +2806,12 @@ export function registerStateTools(
                   }
                 }
               }
-              const toMerge = mergesAtClose(state, task, pr ?? task.pr);
+              const toMerge = mergesAtClose(
+                state,
+                task,
+                pr ?? task.pr,
+                mergeRuleSetting,
+              );
               const verified =
                 task.step === "verify" ? (headNode.parent ?? null) : null;
               // Set before `ensureMerged` is awaited, not after: a refusal
@@ -2763,6 +2869,7 @@ export function registerStateTools(
                     today(now),
                     timestamp(now),
                     nextDecisionId,
+                    mergeRuleSetting,
                   );
                   if (leftOut.length > 0) {
                     closed.event.note += `; left out ${leftOut
@@ -2829,6 +2936,133 @@ export function registerStateTools(
           },
         ),
       ),
+  );
+
+  /** At most this many nodes `merge_rule_check` examines a pass
+   * (P6-N008, "The notice"), as `MERGE_WATCH_READ_CAP` bounds the
+   * merge watch's own. */
+  const MERGE_RULE_CHECK_CAP = 10;
+
+  /** The check node holding `nodeId` gated, when it carries one. */
+  const gatedCheckOf = (state: State, nodeId: string): Node | undefined =>
+    state.nodes.find(
+      (c) =>
+        c.parent === nodeId && c.kind === "check" && c.hold?.kind === "gated",
+    );
+
+  /** The work nodes held for the merge rule (P6-N008, "The notice"):
+   * `verifying`, with a check child held `gated`, whose effective
+   * rule is `owner-approves` — whether or not a parked decision also
+   * holds the same check node. Oldest hold first, read from the last
+   * closed `verify` task on the check node. */
+  const heldForMergeRule = (state: State, setting: MergeRule): Node[] =>
+    state.nodes
+      .filter(
+        (n) =>
+          n.kind === "work" &&
+          n.stage === "verifying" &&
+          effectiveMergeRule(n, setting) === "owner-approves" &&
+          gatedCheckOf(state, n.id) !== undefined,
+      )
+      .map((n) => {
+        const check = gatedCheckOf(state, n.id)!;
+        const closedTimes = state.tasks
+          .filter((t) => t.node === check.id && t.closed !== null)
+          .map((t) => t.closed!)
+          .sort();
+        return {
+          node: n,
+          heldSince: closedTimes[closedTimes.length - 1] ?? "",
+        };
+      })
+      .sort((a, b) => (a.heldSince < b.heldSince ? -1 : 1))
+      .map((x) => x.node);
+
+  server.registerTool(
+    "merge_rule_check",
+    {
+      title: "Notice a hand merge",
+      description:
+        "For each node held for the merge rule, oldest hold first and at " +
+        "most ten a pass, reads its pull requests through the App and " +
+        "finishes it — lifts the hold, marks the check node and the node " +
+        "done with the date, and climbs, one commit per node finished — " +
+        "when every one of them answers merged. A held node with no pull " +
+        "request, one with some unmerged, one whose pull request was " +
+        "closed unmerged, or one also held by a parked decision stays " +
+        "held, its reason unchanged. A no-op where none is held. Meant " +
+        "for the triager's hourly Schedule-triggered run (D441).",
+      inputSchema: { session: sessionField },
+    },
+    async (input) =>
+      run(async () => {
+        const read0 = await store().read();
+        if (read0.state === null) {
+          return toolError(
+            `orchestration/state.json at ${read0.sha} does not validate:\n${findingsText(read0.findings)}`,
+          );
+        }
+        const setting = await readMergeRuleSettingAt(read0.sha);
+        const candidateIds = heldForMergeRule(read0.state, setting)
+          .slice(0, MERGE_RULE_CHECK_CAP)
+          .map((n) => n.id);
+        const finished: string[] = [];
+        const stillHeld: string[] = [];
+        for (const nodeId of candidateIds) {
+          const read = await store().read();
+          if (read.state === null) break;
+          const node = read.state.nodes.find((n) => n.id === nodeId);
+          if (!node || node.stage !== "verifying") continue;
+          // A parked decision on the same node also defers it: the
+          // move runs only when neither cause remains (criterion 9),
+          // and decision_close is the one path that clears that one.
+          if (openParkedDecisions(read.state, nodeId).length > 0) {
+            stillHeld.push(nodeId);
+            continue;
+          }
+          const refs = pullRequestsOf(read.state, nodeId);
+          let allMerged = refs.length > 0;
+          for (const ref of refs) {
+            // F7: reads each ref's own state directly, never
+            // `ensureMerged`, which throws on one closed unmerged
+            // rather than leaving it held.
+            if (!(await pullRequests().get(ref)).merged) {
+              allMerged = false;
+              break;
+            }
+          }
+          if (!allMerged) {
+            stillHeld.push(nodeId);
+            continue;
+          }
+          let moved: string[] = [];
+          const result = await store().write(
+            `${nodeId}: merge rule finished, hand merge noticed`,
+            (state) => {
+              const n = state.nodes.find((x) => x.id === nodeId)!;
+              const check = gatedCheckOf(state, n.id);
+              if (check) check.hold = null;
+              moved = completeNode(state, n, today(now));
+              return {
+                task: null,
+                node: n.id,
+                session: input.session ?? null,
+                note: `merge_rule_check ${n.id}: hand merge noticed (${moved.join("; ")})`,
+              };
+            },
+          );
+          await afterWrite(result, {}, input.session);
+          await appendMergeRuleFinishedLine(
+            store(),
+            nodeId,
+            "owner-approves",
+            "hand-merge",
+            now(),
+          );
+          finished.push(nodeId);
+        }
+        return ok({ finished, stillHeld });
+      }),
   );
 
   server.registerTool(
@@ -2959,6 +3193,9 @@ export function registerStateTools(
           ),
         budget: nodeSchema.shape.budget.describe(
           "The run's stop condition. Refused with a budgeted ancestor, naming it.",
+        ),
+        mergeRule: nodeSchema.shape.mergeRule.describe(
+          "The node's own merge rule, past the project's setting. A task alone may only set owner-approves; on-green needs the owner's instruction or the view.",
         ),
         ...authorityFields,
         session: sessionField,
@@ -3420,8 +3657,15 @@ export function registerStateTools(
             let merged: string[] = [];
             let mergeCommits: Array<{ ref: string; sha: string }> = [];
             let leftOut: Array<{ ref: string; replacedBy: string }> = [];
+            const mergeRuleSetting = await readMergeRuleSettingAt(read.sha);
+            const decisionNode =
+              decision?.node !== null && decision?.node !== undefined
+                ? read.state.nodes.find((n) => n.id === decision.node)
+                : undefined;
             // Closing the last parked decision on a verifying node finishes
-            // the deferred close (P6-N010, criterion 4): the merge runs as
+            // the deferred close (P6-N008, criterion 9; P6-N010, criterion
+            // 4) — but only when no other cause still defers it, an
+            // owner-approves merge rule among them (F4): the merge runs as
             // `write`'s step, against the condition `closeDecision` itself
             // checks, so nothing irreversible happens for a close the
             // invariants would refuse.
@@ -3436,8 +3680,10 @@ export function registerStateTools(
                   d.parked === true &&
                   d.id !== decision.id,
               ).length === 0 &&
-              read.state.nodes.find((n) => n.id === decision.node)?.stage ===
-                "verifying";
+              decisionNode !== undefined &&
+              effectiveMergeRule(decisionNode, mergeRuleSetting) !==
+                "owner-approves" &&
+              decisionNode.stage === "verifying";
             const step = finishes
               ? async (state: State): Promise<void> => {
                   const nodeId = decision!.node!;
@@ -3475,6 +3721,7 @@ export function registerStateTools(
                     state,
                     { ...input, answeredBy: input.session ?? null },
                     today(now),
+                    mergeRuleSetting,
                   );
                   node = applied.decision.node;
                   return applied.event;
@@ -3600,6 +3847,32 @@ export function registerStateTools(
             started !== undefined && node.budget !== undefined
               ? budgetStatus(state, node, started.ts, now())
               : undefined;
+          let measuresField: Record<string, unknown> = {};
+          if (started !== undefined) {
+            const until = ended?.ts ?? now().toISOString();
+            const fireParsed = parseJournal(journalText);
+            const settings = await measureSettings();
+            const { owner, repo } = requireProject();
+            const measures = buildRunMeasures({
+              state,
+              node,
+              number,
+              scope,
+              tasksUnder,
+              pullRequests,
+              journalText,
+              parsed,
+              mergeWatchOpens: fireParsed.mergeWatchOpens,
+              firedSession: fireParsed.firedSession,
+              fired: fireParsed.fired,
+              started: started.ts,
+              until,
+              project: `${owner}/${repo}`,
+              viewSessionLabel: VIEW_SESSION,
+              settings,
+            });
+            measuresField = { measures: reduceRunMeasures(measures) };
+          }
           return ok({
             node: node.id,
             number,
@@ -3616,6 +3889,7 @@ export function registerStateTools(
             ...(ended === undefined && liveStatus
               ? { figuresSoFar: liveStatus.figures }
               : {}),
+            ...measuresField,
             nodes: [...scope],
             tasks: tasksUnder.map((t) => ({
               id: t.id,

@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 
 import {
   journalPathFor,
+  MAX_CONFLICT_RETRIES,
   previousMonth,
   ResetStateInvalidError,
   STATE_PATH,
   StateStore,
+  WriteAttemptsExhaustedError,
 } from "../src/model/store.js";
 import {
   GitConflictError,
@@ -251,7 +253,12 @@ describe("StateStore.resetState", () => {
         return repo.commitFiles(request);
       },
     };
-    const store = new StateStore({ reader: repo, writer, now: () => NOW });
+    const store = new StateStore({
+      reader: repo,
+      writer,
+      now: () => NOW,
+      wait: async () => {},
+    });
 
     const result = await store.resetState(
       "project_reset",
@@ -262,10 +269,12 @@ describe("StateStore.resetState", () => {
     expect(result.sha).not.toBe(SHA_A);
   });
 
-  it("gives up after a second conflict, as write does", async () => {
+  it("gives up once attempts are spent, not after one retry (P2-N176)", async () => {
     const repo = repoAtHead(null);
+    let attempts = 0;
     const writer: GitWriter = {
       commitFiles: async (request) => {
+        attempts += 1;
         throw new GitConflictError(
           request.branch,
           request.expectedHeadSha,
@@ -273,13 +282,19 @@ describe("StateStore.resetState", () => {
         );
       },
     };
-    const store = new StateStore({ reader: repo, writer, now: () => NOW });
+    const store = new StateStore({
+      reader: repo,
+      writer,
+      now: () => NOW,
+      wait: async () => {},
+    });
 
     await expect(
       store.resetState("project_reset", stateJson(resetState()), {
         session: "session_reset",
         note: "reset",
       }),
-    ).rejects.toThrow(GitConflictError);
+    ).rejects.toThrow(WriteAttemptsExhaustedError);
+    expect(attempts).toBe(MAX_CONFLICT_RETRIES);
   });
 });

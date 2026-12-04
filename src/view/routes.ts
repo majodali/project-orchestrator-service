@@ -123,12 +123,14 @@ import {
   NotFoundError,
   StateStore,
   StateUnreadableError,
+  WriteAttemptsExhaustedError,
   WriteRefusedError,
   journalPathFor,
   previousMonth,
   type WriteResult,
 } from "../model/store.js";
 import type { State } from "../model/schema.js";
+import { remainingTimeMs } from "../lambdaRemainingTime.js";
 import { GithubAppAuthError } from "../planRegister/githubAppAuth.js";
 import {
   GithubAppNotConfiguredError,
@@ -181,12 +183,24 @@ import type {
   PullRequestDetailsAnswer,
 } from "../planRegister/pullRequestDetails.js";
 import {
+  effectiveMergeRule,
   expectedHeads,
+  parseMergeRuleSetting,
   pullRequestsOf,
   supersededPullRequestsOf,
+  type MergeRule,
 } from "../model/loop.js";
+import { appendMergeRuleFinishedLine } from "../mergeRuleJournal.js";
 import { requirePendingDocs } from "../pendingDocs.js";
 import { defaultFireRuntime } from "../fire/default.js";
+import {
+  parseRunJournal,
+  prRevertedLine,
+  runAttentionLine,
+  viewFocusLine,
+} from "../model/runLedger.js";
+import { parseMeasureSettings } from "../measure/settings.js";
+import { readSettingsText } from "../settingsFile.js";
 import {
   appendMergeWatchLines,
   runFireCheck,
@@ -236,6 +250,7 @@ import {
   renderNodePanelNotFound,
 } from "./nodePanel.js";
 import {
+  focusPostPath,
   nodePagePath,
   projectPath,
   taskPagePath,
@@ -320,12 +335,23 @@ export interface ViewOptions {
   /** Test-only: the showcase file reader (P5-N056). Production uses
    * the App. Not per-project: it takes `owner`/`repo` on each call. */
   showcaseFiles?: ShowcaseFileReader;
+  /** Test-only: the store's own remaining-time budget (P2-N176,
+   * criterion 1/3). Production reads the Lambda context off each
+   * request instead (`remainingTimeMs`, src/lambdaRemainingTime.ts);
+   * absent outside Lambda, same as the state tools' own. */
+  getRemainingTimeMs?: () => number;
 }
 
 const SIGN_IN_PATH = "/view/sign-in";
 const DECISION_CLOSE = /^\/view\/[^/]+\/[^/]+\/decision\/[^/]+\/close$/;
 const DECISION_DISCUSS = /^\/view\/[^/]+\/[^/]+\/decision\/[^/]+\/discuss$/;
 const NODE_ACTION = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/action$/;
+/** The live page's background focus post (P6-N011, "The time the
+ * view was in focus"): `navigator.sendBeacon`, never the action
+ * forms' script. */
+const FOCUS_POST = /^\/view\/[^/]+\/[^/]+\/focus$/;
+const NODE_ATTENTION = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/attention$/;
+const NODE_REVERTED = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/reverted$/;
 const SHA = /^[0-9a-f]{40}$/;
 /** A showcase content path (P5-N056, criterion 3): authenticated by
  * its own signed token, never the view cookie, so a sandboxed entry's
@@ -341,7 +367,10 @@ function acceptsPost(path: string): boolean {
     path === SIGN_IN_PATH ||
     DECISION_CLOSE.test(path) ||
     DECISION_DISCUSS.test(path) ||
-    NODE_ACTION.test(path)
+    NODE_ACTION.test(path) ||
+    FOCUS_POST.test(path) ||
+    NODE_ATTENTION.test(path) ||
+    NODE_REVERTED.test(path)
   );
 }
 
@@ -355,7 +384,7 @@ export function isViewPath(path: string): boolean {
  * cannot act on a redirect to an HTML sign-in page. */
 const API_PATH = /^\/view\/[^/]+\/[^/]+\/api\//;
 function isApiPath(path: string): boolean {
-  return API_PATH.test(path);
+  return API_PATH.test(path) || FOCUS_POST.test(path);
 }
 
 function nowSeconds(now: () => Date): number {
@@ -665,7 +694,17 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     options.marker ??
     getDefaultVersionMarker();
 
-  const projectStoreFn = (owner: string, repo: string): StateStore =>
+  /** The store a route writes through. `c`, when a route handler gives
+   * it, lets a production write's own retry budget (P2-N176, criteria
+   * 1 and 3) see this request's remaining Lambda time, exactly as the
+   * MCP endpoint's writes already do (src/httpApp.ts); a route with
+   * nothing to write — every `GET` here — passes none, same as before
+   * this node. */
+  const projectStoreFn = (
+    owner: string,
+    repo: string,
+    c?: Context,
+  ): StateStore =>
     overrideFor(owner, repo)?.store ??
     options.store ??
     new StateStore({
@@ -679,7 +718,29 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       // own routes is not recorded in the held state under
       // HELD_STATE=mirror — only stateTools.ts's MCP write surface is
       // (node P2-N025, C4; P2-N190).
+      getRemainingTimeMs:
+        options.getRemainingTimeMs ?? (c ? remainingTimeMs(c) : undefined),
     });
+
+  /** The project's merge rule setting at a commit, for rendering only
+   * (which lifecycle actions a node page or panel offers): best-effort,
+   * since a page render must not break over it — an unreadable or
+   * malformed setting answers undefined, under-reporting a deferral at
+   * worst (P6-N008, "The effective rule"). The write routes resolve it
+   * themselves, unswallowed, where the answer gates what a click does. */
+  const bestEffortMergeRuleSetting = async (
+    owner: string,
+    repo: string,
+    sha: string,
+  ): Promise<MergeRule | undefined> => {
+    try {
+      return parseMergeRuleSetting(
+        await projectStoreFn(owner, repo).readSettingsAt(sha),
+      );
+    } catch {
+      return undefined;
+    }
+  };
 
   /** The marker's presigned URL for a live page (node P2-N025, C3),
    * or `undefined` with nothing read or written: no marker configured
@@ -1253,6 +1314,17 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       if (requestedRef === undefined) {
         const markerUrl = await markerUrlFor(owner, repo);
         if (markerUrl !== undefined) commit.markerUrl = markerUrl;
+        // The focus post path (P6-N011, "The time the view was in
+        // focus") only on a live page whose project turned the tier
+        // on: a page pinned to a named ref posts nothing, and neither
+        // does one the owner has not configured.
+        const measureSettings = await parseMeasureSettings(
+          await readSettingsText(source, page.sha),
+        );
+        if (measureSettings.focus.enabled) {
+          commit.focusPostPath = focusPostPath(owner, repo);
+          commit.focusBucketMinutes = measureSettings.focus.bucketMinutes;
+        }
       }
       return { ok: true, source, page, commit };
     } catch (err) {
@@ -1437,6 +1509,11 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       id,
     );
     const liveWatches = liveWatchesOf(journalText, id);
+    const setting = await bestEffortMergeRuleSetting(
+      owner,
+      repo,
+      read.page.sha,
+    );
     return htmlResponse(
       c,
       renderNodePage(
@@ -1447,6 +1524,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         committedQuery(c),
         failedWatches,
         liveWatches,
+        setting,
       ),
       200,
     );
@@ -1516,15 +1594,18 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       state,
       node.id,
     );
-    // The journal is read only for "the task that asked" (item 2):
-    // skipped, with no extra round trip, when the node carries no
-    // open decision to show context for.
+    const setting = await bestEffortMergeRuleSetting(owner, repo, page.sha);
+    // The journal is read only for "the task that asked" (item 2) or
+    // the attention form's gate on a `run-started` line (P6-N011,
+    // criterion 4): skipped, with no extra round trip, when the node
+    // carries no open decision and no budget.
     const hasOpenDecisions = state.decisions.some(
       (d) => d.node === node.id && d.chosen === null,
     );
-    const journalText = hasOpenDecisions
-      ? await readJournalTextOf(source, page)
-      : null;
+    const journalText =
+      hasOpenDecisions || node.budget !== undefined
+        ? await readJournalTextOf(source, page)
+        : null;
     return htmlResponse(
       c,
       renderNodePanel(
@@ -1534,6 +1615,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         pullRequests,
         journalText,
         showcaseLinkFor(owner, repo),
+        setting,
       ),
       200,
     );
@@ -1692,11 +1774,14 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         back,
       );
     }
+    if (err instanceof WriteAttemptsExhaustedError) {
+      return simplePage(c, "The branch kept moving", err.message, 409, back);
+    }
     if (err instanceof GitConflictError) {
       return simplePage(
         c,
         "The branch moved",
-        `${err.message}; the write was retried once and the branch moved again. Nothing was committed; go back and try again.`,
+        `${err.message}; try again.`,
         409,
         back,
       );
@@ -1759,6 +1844,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     state: State,
     nodeId: string | null,
     decisionClosed: string | null,
+    setting?: MergeRule,
   ): Promise<Response> {
     const fetchedAt = now().toISOString();
     const commit: PageCommit = {
@@ -1776,22 +1862,24 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       : undefined;
     // Same skip as the panel's own GET route above: the journal is
     // read only when the changed node still carries an open decision
-    // to show "the task that asked" for.
+    // to show "the task that asked" for, or a budget the attention
+    // form's gate needs (P6-N011, criterion 4).
     const hasOpenDecisions =
       node !== undefined &&
       state.decisions.some((d) => d.node === node.id && d.chosen === null);
-    const journalText = hasOpenDecisions
-      ? await (async () => {
-          try {
-            return await projectStoreFn(
-              source.owner,
-              source.repo,
-            ).readJournalAt(result.sha);
-          } catch {
-            return null;
-          }
-        })()
-      : null;
+    const journalText =
+      node !== undefined && (hasOpenDecisions || node.budget !== undefined)
+        ? await (async () => {
+            try {
+              return await projectStoreFn(
+                source.owner,
+                source.repo,
+              ).readJournalAt(result.sha);
+            } catch {
+              return null;
+            }
+          })()
+        : null;
     return c.json({
       sha: result.sha,
       node: node ? node.id : null,
@@ -1804,9 +1892,12 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
             pullRequests,
             journalText,
             showcaseLinkFor(source.owner, source.repo),
+            setting,
           )
         : null,
-      main: node ? renderNodeMain(state, node, commit, result.sha) : null,
+      main: node
+        ? renderNodeMain(state, node, commit, result.sha, [], setting)
+        : null,
       tree: buildSkeleton(state, result.sha, fetchedAt, now().getTime()),
     });
   }
@@ -1843,7 +1934,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     let written: State | null = null;
     try {
       const source = projectReader(owner, repo);
-      const result = await projectStoreFn(owner, repo).write(
+      const result = await projectStoreFn(owner, repo, c).write(
         `${id}: ${chosen}`,
         (state) => {
           const applied = closeDecision(
@@ -1855,6 +1946,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
               standing,
               session: VIEW_SESSION,
               answeredBy: "view",
+              kind: "decision-close",
             },
             now().toISOString().slice(0, 10),
           );
@@ -1961,7 +2053,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       formField(form, "note"),
       VIEW_SESSION,
     );
-    const store = projectStoreFn(owner, repo);
+    const store = projectStoreFn(owner, repo, c);
     const pullRequests = (): PullRequests => projectPullRequestsFn(owner, repo);
     try {
       // A failed verification is not the owner's to lift: the hold on
@@ -1982,6 +2074,25 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
           back,
         );
       }
+      // Read only where `updateNode`'s own guards need it (P6-N008,
+      // criteria 2, 6) — an accept on a verifying node, or a lift of a
+      // check node already held gated — and then unswallowed, as
+      // `node_update`'s own tool resolves it (src/stateTools.ts): a
+      // setting-only node's gated hold must not read as un-deferred
+      // for want of the project's own setting, which is criterion 2
+      // and 6's finding. Every other action needs no extra round trip.
+      const needsMergeRuleSetting =
+        (action === "accept-review" && there?.stage === "verifying") ||
+        (action === "lift-hold" &&
+          there?.kind === "check" &&
+          there.hold?.kind === "gated");
+      const mergeRuleSetting = needsMergeRuleSetting
+        ? parseMergeRuleSetting(await store.readSettingsAt(head.sha))
+        : undefined;
+      const wasOwnerApproves =
+        action === "accept-review" &&
+        there?.stage === "verifying" &&
+        effectiveMergeRule(there, mergeRuleSetting) === "owner-approves";
       // Done needs the node's pull requests merged: the service merges
       // them as `write`'s step, run only after the close has trialled
       // clean against the invariants, and only once even if the
@@ -2010,8 +2121,12 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
           `${id}: ${input.reason}`,
           (state) => {
             written = state;
-            return updateNode(state, input, now().toISOString().slice(0, 10))
-              .event;
+            return updateNode(
+              state,
+              input,
+              now().toISOString().slice(0, 10),
+              mergeRuleSetting,
+            ).event;
           },
           step,
         );
@@ -2039,12 +2154,253 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
           now(),
         );
       }
+      if (wasOwnerApproves) {
+        await appendMergeRuleFinishedLine(
+          store,
+          id,
+          "owner-approves",
+          "accept",
+          now(),
+        );
+      }
       await checkFire(owner, repo);
       return writeAnswer(
         c,
         projectReader(owner, repo),
         result,
         written!,
+        id,
+        null,
+        mergeRuleSetting,
+      );
+    } catch (err) {
+      return writeFailed(c, err, back);
+    }
+  });
+
+  /** The `measure` section at one commit (P6-N011, child A): the
+   * defaults when the file is absent, unreadable or malformed, the
+   * same way `isFenceRequired` and the fire/watch/triager settings
+   * read their own sections. */
+  const measureSettingsAt = async (owner: string, repo: string, sha: string) =>
+    parseMeasureSettings(
+      await readSettingsText(projectReader(owner, repo), sha),
+    );
+
+  // The live page's background focus post (P6-N011, "The time the
+  // view was in focus"): `navigator.sendBeacon`, so the response body
+  // is never read — refused or accepted, nothing here renders a page.
+  app.post("/view/:owner/:repo/focus", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) return c.body(null, resolved.status === 500 ? 500 : 404);
+    const form = await postedForm(c);
+    const seconds = Number(formField(form, "seconds"));
+    const store = projectStoreFn(owner, repo);
+    try {
+      const head = await store.read();
+      if (head.state === null) return c.body(null, 409);
+      const settings = await measureSettingsAt(owner, repo, head.sha);
+      if (!settings.focus.enabled) {
+        return c.body(
+          "refused: the focus tier is off (measure.focus.enabled is false). Nothing was recorded.",
+          403,
+        );
+      }
+      if (!Number.isFinite(seconds) || seconds <= 0) {
+        return c.body(
+          "refused: seconds must be a positive, finite figure. Nothing was recorded.",
+          400,
+        );
+      }
+      if (seconds > 2 * settings.focus.bucketMinutes * 60) {
+        return c.body(
+          "refused: more than twice the focus bucket in one post — a clock jump, not attention. Nothing was recorded.",
+          400,
+        );
+      }
+      const project = `${owner}/${repo}`;
+      const journalText = await store.readJournalAt(head.sha);
+      const { viewFocus } = parseRunJournal(journalText);
+      const today = now().toISOString().slice(0, 10);
+      const postsToday = viewFocus.filter(
+        (l) => l.project === project && l.ts.slice(0, 10) === today,
+      ).length;
+      if (postsToday >= settings.focus.perDayCap) {
+        return c.body(
+          "refused: capped — the focus tier's daily post cap is already reached. Nothing was recorded.",
+          429,
+        );
+      }
+      const ts = now()
+        .toISOString()
+        .replace(/\.\d{3}Z$/, "Z");
+      await store.appendJournalLine(`${project}: view focus`, () =>
+        viewFocusLine({ ts, project, seconds }),
+      );
+      return c.body(null, 204);
+    } catch (err) {
+      return c.body(err instanceof Error ? err.message : String(err), 500);
+    }
+  });
+
+  // The owner's own estimate of attention, in minutes, on a budgeted
+  // node's current run (P6-N011, "The owner's own estimate in
+  // minutes"): the last entry for a run wins, read back by `run_read`.
+  app.post("/view/:owner/:repo/node/:id/attention", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) {
+      return simplePage(
+        c,
+        resolved.status === 500 ? "The view is not configured" : "Not found",
+        resolved.message,
+        resolved.status,
+      );
+    }
+    const id = c.req.param("id");
+    const back = nodePagePath(owner, repo, id);
+    const form = await postedForm(c);
+    const minutes = Number(formField(form, "minutes"));
+    const store = projectStoreFn(owner, repo);
+    try {
+      const head = await store.read();
+      if (head.state === null) {
+        return simplePage(
+          c,
+          "Not found",
+          `orchestration/state.json at ${head.sha} does not validate`,
+          409,
+          back,
+        );
+      }
+      const node = head.state.nodes.find((n) => n.id === id);
+      if (!node) {
+        return simplePage(c, "Not found", `no node ${id}`, 404, back);
+      }
+      if (!Number.isInteger(minutes) || minutes <= 0) {
+        return simplePage(
+          c,
+          "Not a valid figure",
+          "Minutes must be a positive integer. Nothing was recorded.",
+          400,
+          back,
+        );
+      }
+      const settings = await measureSettingsAt(owner, repo, head.sha);
+      if (minutes > settings.attention.maxMinutes) {
+        return simplePage(
+          c,
+          "Above the bound",
+          `Minutes must be at most ${settings.attention.maxMinutes}. Nothing was recorded.`,
+          400,
+          back,
+        );
+      }
+      const journalText = await store.readJournalAt(head.sha);
+      const { runStarted } = parseRunJournal(journalText);
+      const starts = runStarted.filter((r) => r.node === id);
+      if (starts.length === 0) {
+        return simplePage(
+          c,
+          "No run has started",
+          `${id} has no run-started line yet; the form is offered once a run starts. Nothing was recorded.`,
+          409,
+          back,
+        );
+      }
+      const number = Math.max(...starts.map((s) => s.number));
+      const ts = now()
+        .toISOString()
+        .replace(/\.\d{3}Z$/, "Z");
+      const result = await store.appendJournalLine(
+        `${id}: attention ${minutes}m`,
+        () => runAttentionLine({ ts, node: id, number, minutes }),
+      );
+      await checkFire(owner, repo);
+      return writeAnswer(
+        c,
+        projectReader(owner, repo),
+        result,
+        head.state,
+        id,
+        null,
+      );
+    } catch (err) {
+      return writeFailed(c, err, back);
+    }
+  });
+
+  // The owner's mark that one of a node's pull requests was reverted
+  // (P6-N011, "The counts"): nothing in the service reverts a merge,
+  // so this is the only record of one; a second mark counts once, at
+  // read time.
+  app.post("/view/:owner/:repo/node/:id/reverted", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) {
+      return simplePage(
+        c,
+        resolved.status === 500 ? "The view is not configured" : "Not found",
+        resolved.message,
+        resolved.status,
+      );
+    }
+    const id = c.req.param("id");
+    const back = nodePagePath(owner, repo, id);
+    const form = await postedForm(c);
+    const pr = formField(form, "pr");
+    const store = projectStoreFn(owner, repo);
+    try {
+      const head = await store.read();
+      if (head.state === null) {
+        return simplePage(
+          c,
+          "Not found",
+          `orchestration/state.json at ${head.sha} does not validate`,
+          409,
+          back,
+        );
+      }
+      const node = head.state.nodes.find((n) => n.id === id);
+      if (!node) {
+        return simplePage(c, "Not found", `no node ${id}`, 404, back);
+      }
+      if (parsePullRequestRef(pr) === null) {
+        return simplePage(
+          c,
+          "Not a pull request",
+          `${JSON.stringify(pr)} is not owner/repo#number. Nothing was recorded.`,
+          400,
+          back,
+        );
+      }
+      const named = head.state.tasks.some((t) => t.node === id && t.pr === pr);
+      if (!named) {
+        return simplePage(
+          c,
+          "Not a pull request of this node",
+          `${pr} is not named by a task of ${id}. Nothing was recorded.`,
+          400,
+          back,
+        );
+      }
+      const ts = now()
+        .toISOString()
+        .replace(/\.\d{3}Z$/, "Z");
+      const result = await store.appendJournalLine(
+        `${id}: ${pr} marked reverted`,
+        () => prRevertedLine({ ts, node: id, pr }),
+      );
+      await checkFire(owner, repo);
+      return writeAnswer(
+        c,
+        projectReader(owner, repo),
+        result,
+        head.state,
         id,
         null,
       );

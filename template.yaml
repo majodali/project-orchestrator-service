@@ -937,6 +937,35 @@ Resources:
       RouteKey: "POST /view/{owner}/{repo}/decision/{id}/discuss"
       Target: !Sub "integrations/${McpIntegration}"
 
+  # node P6-N011, child A — the live page's background focus post
+  # (`navigator.sendBeacon`), never a write of orchestration/state.json.
+  ViewFocusRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "POST /view/{owner}/{repo}/focus"
+      Target: !Sub "integrations/${McpIntegration}"
+
+  # node P6-N011, child A — the owner's own estimate of attention, in
+  # minutes, on a budgeted node's current run: a journal-only write,
+  # the same route shape as the two above.
+  ViewNodeAttentionRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "POST /view/{owner}/{repo}/node/{id}/attention"
+      Target: !Sub "integrations/${McpIntegration}"
+
+  # node P6-N011, child A — the owner's mark that one of a node's pull
+  # requests was reverted: a journal-only write, the same route shape
+  # as the two above.
+  ViewNodeRevertedRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "POST /view/{owner}/{repo}/node/{id}/reverted"
+      Target: !Sub "integrations/${McpIntegration}"
+
   # node P5-N056 — a showcase entry's own bytes, authenticated by its
   # own signed `{token}` segment rather than the view cookie
   # (src/view/viewAuth.ts's `signShowcaseToken` doc comment, criterion

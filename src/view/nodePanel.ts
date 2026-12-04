@@ -40,6 +40,8 @@ import {
   originsOfDecisions,
   type DecisionOrigin,
 } from "../model/decisionOrigins.js";
+import type { MergeRule } from "../model/loop.js";
+import { parseRunJournal } from "../model/runLedger.js";
 import type {
   Decision,
   Node,
@@ -56,7 +58,9 @@ import type { PageCommit } from "./html.js";
 import { blobUrl, escapeHtml, richText } from "./html.js";
 import {
   classBadge,
+  nodeAttentionPath,
   nodeHref,
+  nodeRevertedPath,
   pullRequestUrl,
   taskPagePath,
   type PullRequestPanelInfo,
@@ -233,13 +237,23 @@ function needsSection(
   repo: string,
   origins: Map<string, DecisionOrigin>,
   showcaseLink: ((taskId: string, path: string) => string) | undefined,
+  hasRunStarted: boolean,
+  setting?: MergeRule,
 ): string {
   const hold = node.hold
     ? `<p class="hold pre" data-hold>${richText(node.hold.reason)}</p>`
     : classes.get(node.id) === "gated"
-      ? `<p class="hold pre" data-hold>${richText(attentionReason(node))}</p>`
+      ? `<p class="hold pre" data-hold>${richText(attentionReason(node, nodesById(state)))}</p>`
       : "";
-  const actions = nodeActionForms(node, state, owner, repo, pullRequests);
+  const actions = nodeActionForms(
+    node,
+    state,
+    owner,
+    repo,
+    pullRequests,
+    setting,
+  );
+  const attention = attentionForm(node, owner, repo, hasRunStarted);
   const open = state.decisions.filter(
     (d) => d.node === node.id && d.chosen === null,
   );
@@ -247,13 +261,15 @@ function needsSection(
     open.length > 0
       ? `<p class="note">Open decisions:</p><ul class="plain" data-panel-decisions>${open.map((d) => openDecisionRow(d, state, origins.get(d.id), owner, repo, pullRequests, showcaseLink)).join("")}</ul>`
       : "";
-  const nothing = hold === "" && actions === "" && decisionsHtml === "";
+  const nothing =
+    hold === "" && actions === "" && attention === "" && decisionsHtml === "";
   return [
     "<section data-panel-needs>",
     "<h2>What this needs from you</h2>",
     nothing ? '<p class="note" data-empty>Nothing needs you here.</p>' : "",
     hold,
     actions,
+    attention,
     decisionsHtml,
     "</section>",
   ].join("\n");
@@ -327,7 +343,11 @@ function criteriaSection(
       ? `<p class="outcome" data-outcome>${escapeHtml(node.outcome)}</p>`
       : '<p class="note" data-outcome>No outcome sentence recorded yet.</p>',
     criteria,
-    pullRequestsBlock(pullRequests),
+    pullRequestsBlock(pullRequests, {
+      owner: commit.owner,
+      repo: commit.repo,
+      nodeId: node.id,
+    }),
     judgementHtml,
     "</section>",
   ].join("\n");
@@ -364,7 +384,28 @@ function checkRow(c: { name: string; conclusion: string | null }): string {
  * why in words; and its checks. A pull request GitHub could not be
  * read for shows "could not be read" instead, and never breaks the
  * panel (criterion 3). */
-function pullRequestRow(info: PullRequestPanelInfo): string {
+/** The owner's mark that a merged pull request was reverted (P6-N011,
+ * "The counts"): nothing in the service reads a revert from GitHub,
+ * so this one-click form is the only way the figure moves. Shown only
+ * where the caller names the node the pull request belongs to — the
+ * node's own criteria section, never a decision's borrowed context. */
+function revertedForm(
+  ref: string,
+  ctx: { owner: string; repo: string; nodeId: string } | undefined,
+): string {
+  if (!ctx) return "";
+  return [
+    `<form class="act" method="post" action="${escapeHtml(nodeRevertedPath(ctx.owner, ctx.repo, ctx.nodeId))}" data-pr-reverted-form="${escapeHtml(ref)}">`,
+    `<input type="hidden" name="pr" value="${escapeHtml(ref)}">`,
+    `<button type="submit">Mark reverted</button>`,
+    "</form>",
+  ].join("");
+}
+
+function pullRequestRow(
+  info: PullRequestPanelInfo,
+  revertedCtx?: { owner: string; repo: string; nodeId: string },
+): string {
   const url = pullRequestUrl(info.ref);
   const link = url
     ? `<a href="${escapeHtml(url)}">${escapeHtml(info.ref)}</a>`
@@ -386,15 +427,38 @@ function pullRequestRow(info: PullRequestPanelInfo): string {
     `${link}: ${escapeHtml(status)}`,
     info.merged ? "" : `; ${mergeState}`,
     checks,
+    info.merged ? revertedForm(info.ref, revertedCtx) : "",
     "</li>",
   ].join("");
 }
 
 function pullRequestsBlock(
   pullRequests: PullRequestPanelInfo[] | undefined,
+  revertedCtx?: { owner: string; repo: string; nodeId: string },
 ): string {
   if (!pullRequests || pullRequests.length === 0) return "";
-  return `<ul class="plain" data-panel-pull-requests>${pullRequests.map(pullRequestRow).join("")}</ul>`;
+  return `<ul class="plain" data-panel-pull-requests>${pullRequests.map((p) => pullRequestRow(p, revertedCtx)).join("")}</ul>`;
+}
+
+/** The owner's own estimate of attention, in minutes, on a budgeted
+ * node's current run (P6-N011, "The owner's own estimate in
+ * minutes"; spec criterion 4): absent before a `run-started` line
+ * stands for the node, present after it, and kept present after the
+ * run ends too, because the owner enters the figure when they write
+ * the report. */
+function attentionForm(
+  node: Node,
+  owner: string,
+  repo: string,
+  hasRunStarted: boolean,
+): string {
+  if (node.budget === undefined || !hasRunStarted) return "";
+  return [
+    `<form class="act" method="post" action="${escapeHtml(nodeAttentionPath(owner, repo, node.id))}" data-attention-form>`,
+    `<label>Your attention on this run, in minutes: <input type="number" name="minutes" min="1" step="1" required></label>`,
+    `<button type="submit">Record</button>`,
+    "</form>",
+  ].join("");
 }
 
 function tasksSection(
@@ -505,6 +569,7 @@ export function renderNodePanel(
   pullRequests?: PullRequestPanelInfo[],
   journalText?: string | null,
   showcaseLink?: (taskId: string, path: string) => string,
+  setting?: MergeRule,
 ): string {
   const byId = nodesById(state);
   const classes = classifyAll(state);
@@ -514,6 +579,10 @@ export function renderNodePanel(
     journalText != null
       ? originsOfDecisions(journalText, state.decisions)
       : new Map<string, DecisionOrigin>();
+  const hasRunStarted =
+    node.budget !== undefined && journalText != null
+      ? parseRunJournal(journalText).runStarted.some((r) => r.node === node.id)
+      : false;
   return [
     `<div class="panel" data-node-panel-content data-node-panel-for="${escapeHtml(node.id)}">`,
     panelHeader(node, cls, commit),
@@ -526,6 +595,8 @@ export function renderNodePanel(
       commit.repo,
       origins,
       showcaseLink,
+      hasRunStarted,
+      setting,
     ),
     criteriaSection(node, state, children, commit, pullRequests),
     showcaseSection(node, state, showcaseLink),
