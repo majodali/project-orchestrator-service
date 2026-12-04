@@ -16,7 +16,7 @@ import { changedNodesSince } from "../model/check.js";
 import type { State } from "../model/schema.js";
 import type { StateStore } from "../model/store.js";
 import type { CommitReader } from "../planRegister/registerFetcher.js";
-import { GithubFetchError } from "../planRegister/registerFetcher.js";
+import { readSettingsText } from "../settingsFile.js";
 import { FireHttpError, type FireFn } from "../fire/client.js";
 import { decideTriagerFire } from "./decide.js";
 import { parseTriagerJournal } from "./ledger.js";
@@ -25,8 +25,6 @@ import {
   type TriagerEvent,
   type TriagerSettings,
 } from "./settings.js";
-
-const SETTINGS_PATH = "orchestration/orchestrator.json";
 
 export interface TriagerRuntime {
   /** Reads `orchestration/orchestrator.json` from the project's own,
@@ -41,15 +39,7 @@ async function readSettingsAt(
   reader: CommitReader,
   sha: string,
 ): Promise<TriagerSettings> {
-  try {
-    const text = await reader.readFileAtSha(sha, SETTINGS_PATH);
-    return parseTriagerSettings(text);
-  } catch (err) {
-    if (err instanceof GithubFetchError && err.status === 404) {
-      return parseTriagerSettings(null);
-    }
-    throw err;
-  }
+  return parseTriagerSettings(await readSettingsText(reader, sha));
 }
 
 function isoNoMillis(date: Date): string {

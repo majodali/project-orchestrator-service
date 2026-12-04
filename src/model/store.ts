@@ -63,11 +63,19 @@ export function isWritablePath(path: string): boolean {
 /** The journal event a write appends. `ref` is the commit the write
  * was based on: the new commit's parent. The new commit is the one
  * that carries the line. */
+/** The owner's own action, as the view's routes name it (P6-N011,
+ * criterion 1): carried onto the `state-written` line only when set,
+ * and onto no line written any other way. The decision route sets
+ * `decision-close`; the node-action route the action's own name. */
+export type WriteEventKind =
+  "decision-close" | "approve-start" | "lift-hold" | "accept-review";
+
 export interface WriteEvent {
   task: string | null;
   node: string | null;
   session: string | null;
   note: string;
+  kind?: WriteEventKind;
 }
 
 export interface ReadResult {
@@ -349,6 +357,7 @@ export class StateStore {
         session: event.session,
         ref: baseSha,
         note: event.note,
+        kind: event.kind,
       });
       const files = new Map<string, string>([
         [STATE_PATH, formatState(next)],

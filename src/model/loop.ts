@@ -818,6 +818,12 @@ export interface CloseInput {
    * and paths only, checked against the pull request's tree by the
    * caller before this runs — this records whatever it is given. */
   showcase?: Task["showcase"];
+  /** What a verify close found (P6-N011, criterion 7): checked
+   * against the project's finding-kind set by the caller before this
+   * runs, since that set is a settings read this pure function
+   * cannot do — this records whatever it is given and refuses only
+   * the step. */
+  findings?: Task["findings"];
 }
 
 export interface CloseResult {
@@ -862,6 +868,11 @@ export function closeTask(
       "a specify step closing closed must give `next`, `execute` or `break down`: what the node offers once specified",
     );
   }
+  if (input.findings !== undefined && task.step !== "verify") {
+    throw new NotFoundError(
+      `refused: findings are only for a verify close, not ${task.step}. Nothing was committed.`,
+    );
+  }
 
   let status = input.status;
   let summary = input.summary;
@@ -891,6 +902,7 @@ export function closeTask(
   if (input.pr !== undefined) task.pr = input.pr;
   if (input.ref !== undefined) task.ref = input.ref;
   if (input.showcase !== undefined) task.showcase = input.showcase;
+  if (input.findings !== undefined) task.findings = input.findings;
   if (input.tokensIn !== undefined) task.tokens.in = input.tokensIn;
   if (input.tokensOut !== undefined) task.tokens.out = input.tokensOut;
   if (

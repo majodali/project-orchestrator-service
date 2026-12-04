@@ -201,6 +201,7 @@ describe("the tree page", () => {
     // both read as absent and the page shows none.
     expect(repo.readCalls).toEqual([
       { sha: SHA_A, path: "orchestration/state.json" },
+      { sha: SHA_A, path: "orchestration/orchestrator.json" },
       { sha: SHA_A, path: journalPathFor(previousMonth(NOW)) },
       { sha: SHA_A, path: journalPathFor(NOW) },
     ]);
