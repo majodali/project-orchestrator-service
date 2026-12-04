@@ -243,6 +243,17 @@ export class StateStore {
     return (await this.reader.resolveRef()).sha;
   }
 
+  /** `orchestration/orchestrator.json`'s raw text at one commit, or
+   * null when the file does not exist there — `fenceRequired`'s
+   * default (P6-N005, child A2) and every other setting's. */
+  async readOrchestratorSettingsAt(sha: string): Promise<string | null> {
+    const text = await this.readOptional(
+      sha,
+      "orchestration/orchestrator.json",
+    );
+    return text === "" ? null : text;
+  }
+
   /** Whether the repository has a file at `path` at one commit. */
   async fileExistsAt(sha: string, path: string): Promise<boolean> {
     try {

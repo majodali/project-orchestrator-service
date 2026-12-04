@@ -18,7 +18,7 @@ import {
   type Finding,
 } from "./model/check.js";
 import { originsOfDecisions } from "./model/decisionOrigins.js";
-import { addFence } from "./model/fences.js";
+import { addFence, insideFence, resolveFence } from "./model/fences.js";
 import {
   COST_SOURCES,
   DECISION_SUMMARY_MAX_CHARS,
@@ -107,7 +107,9 @@ import {
   appendMergeRefusalLine,
   ensureMerged,
   mergeRefusalRawText,
+  type ChangedFile,
   type PullRequests,
+  type PullRequestState,
 } from "./planRegister/pullRequests.js";
 import type {
   PullRequestDetails,
@@ -453,6 +455,26 @@ function nodeDetail(n: Node, cls: string): Record<string, unknown> {
   };
 }
 
+/** The changed files of an execute close's pull request that lie
+ * outside a resolved fence (P6-N005, child A2): a rename's two paths
+ * are judged separately, each counted once. */
+function outsideFenceFiles(
+  files: ChangedFile[],
+  resolved: ReturnType<typeof resolveFence>,
+): string[] {
+  const outside = new Set<string>();
+  for (const f of files) {
+    if (!insideFence(f.filename, resolved)) outside.add(f.filename);
+    if (
+      f.previousFilename !== undefined &&
+      !insideFence(f.previousFilename, resolved)
+    ) {
+      outside.add(f.previousFilename);
+    }
+  }
+  return [...outside];
+}
+
 function today(now: () => Date): string {
   return now().toISOString().slice(0, 10);
 }
@@ -528,6 +550,29 @@ export function registerStateTools(
       const { owner, repo } = requireProject();
       return getDefaultPullRequestDetails(owner, repo);
     })();
+
+  /** `orchestration/orchestrator.json`'s `fenceRequired` at the
+   * project's current head (P6-N005, child A2, criterion 15): false,
+   * the default, when the file is absent, unreadable or does not
+   * carry the key. Read before a `node_add` at stage `specified` or a
+   * `specify` step's `task_close`, neither of which may leave the
+   * node without a fence when it is true. */
+  const isFenceRequired = async (): Promise<boolean> => {
+    let text: string | null;
+    try {
+      text = await store().readOrchestratorSettingsAt(await store().headSha());
+    } catch {
+      return false;
+    }
+    if (text === null) return false;
+    try {
+      return (
+        (JSON.parse(text) as { fenceRequired?: unknown }).fenceRequired === true
+      );
+    } catch {
+      return false;
+    }
+  };
 
   const previewDispatch = (): PreviewDispatch =>
     options.previewDispatch ??
@@ -1575,6 +1620,17 @@ export function registerStateTools(
               "repository. Counts as the node's scope, like its title, outcome, " +
               "parent, dependencies and documents.",
           ),
+        fence: z
+          .string()
+          .regex(FENCE_NAME)
+          .nullable()
+          .optional()
+          .describe(
+            "The fence this node's work is checked against, by name, or null " +
+              "to clear it. Counts as the node's scope. Refused, naming the " +
+              "task, while an open execute task stands on this node: the " +
+              "fence is not the worker's to widen.",
+          ),
         note: z.string().nullable().optional(),
         after: z
           .array(nodeId)
@@ -2039,6 +2095,13 @@ export function registerStateTools(
         ...node,
         class: classes.get(node.id),
         classLabel: NODE_CLASS_LABELS[classes.get(node.id)!],
+        // The node's own record is never reduced (D137, P2-N081): the
+        // fence's resolved `include`, `exclude` and `roles` go beside
+        // its name, not counted against the envelope's budget (P6-N005,
+        // child A2, criterion 16).
+        ...(node.fence
+          ? { fenceResolved: resolveFencePure(state, node.fence) }
+          : {}),
       },
       ...fixedFields,
       ...buildEnvelope(state, node.id, fixedFields, undefined, outerFields),
@@ -2403,6 +2466,17 @@ export function registerStateTools(
           .describe(
             "What a `plan` or `specify` step closing `closed` says the node offers next. A `specify` step closing `closed` must give it.",
           ),
+        fence: z
+          .string()
+          .regex(FENCE_NAME)
+          .nullable()
+          .optional()
+          .describe(
+            "What a `specify` step closing `closed` delivers as the node's " +
+              "fence, by name, as it delivers `docs` and `next`. Refused when " +
+              "the name is not in the registry, or its resolved roles omit " +
+              "implementer.",
+          ),
         branch: z
           .string()
           .min(1)
@@ -2453,6 +2527,25 @@ export function registerStateTools(
               );
               if (there) scopeAtBase = scopeOf(there);
             }
+            // `fenceRequired` (P6-N005, child A2, criterion 15): a
+            // specify step closing `closed` may not leave the node
+            // without a fence when the project's own setting says so.
+            if (input.status === "closed" && openTask?.step === "specify") {
+              const headNodeAtBase = base.state?.nodes.find(
+                (n) => n.id === openTask.node,
+              );
+              const endsWithoutFence =
+                (input.fence !== undefined
+                  ? input.fence
+                  : (headNodeAtBase?.fence ?? null)) === null;
+              if (endsWithoutFence && (await isFenceRequired())) {
+                return toolError(
+                  "refused: orchestration/orchestrator.json's fenceRequired " +
+                    "is true; a specify step cannot close closed and leave " +
+                    "the node without a fence. Nothing was committed.",
+                );
+              }
+            }
             // A mailbox is never a node's pull request (P5-N043,
             // criterion 9): refused here, before anything else, rather
             // than left to fail later at the merge (where it would in
@@ -2480,6 +2573,11 @@ export function registerStateTools(
             let leftOut: Array<{ ref: string; replacedBy: string }> = [];
             let mergedNodeId: string | undefined;
             let headAtClose: string | undefined;
+            // Informational only (the specification, Also: "At blocked
+            // or needs-judgment ... the files outside the fence are
+            // named in the answer so the next task knows"): best
+            // effort, never refuses the close and never thrown past.
+            let filesOutsideFence: string[] | undefined;
             const step = async (state: State): Promise<void> => {
               const task = state.tasks.find((t) => t.id === input.taskId);
               const headNode = state.nodes.find((n) => n.id === task?.node);
@@ -2489,6 +2587,25 @@ export function registerStateTools(
                 task.status === "open" &&
                 headNode !== undefined &&
                 !(scopeAtBase !== null && scopeAtBase !== scopeOf(headNode));
+              if (
+                !accepted &&
+                task !== undefined &&
+                headNode !== undefined &&
+                task.step === "execute" &&
+                headNode.fence
+              ) {
+                const prRef = pr ?? task.pr;
+                if (prRef !== null) {
+                  try {
+                    const resolved = resolveFence(state, headNode.fence);
+                    const files = await pullRequests().changedFiles(prRef);
+                    filesOutsideFence = outsideFenceFiles(files, resolved);
+                  } catch {
+                    // Best effort: omitted from the answer rather than
+                    // blocking a close this check does not gate.
+                  }
+                }
+              }
               if (!accepted) return;
               if (pr === undefined && task.pr === null && input.branch) {
                 pr = await pullRequests().create({
@@ -2497,6 +2614,57 @@ export function registerStateTools(
                   title: `${headNode.id} ${task.step}: ${headNode.title}`,
                   body: `${input.summary}\n\nTask ${task.id} on node ${headNode.id}, opened by the orchestration service at task_close.`,
                 });
+              }
+              // The base and the fence (P6-N005, child A2, The order of
+              // the checks): the base before the fence, because a wrong
+              // base makes the changed files the wrong set to judge.
+              // Execute step only; a plan, specify or break down close
+              // is checked against neither (criterion 13).
+              let prState: PullRequestState | undefined;
+              if (task.step === "execute") {
+                const prRef = pr ?? task.pr;
+                if (prRef !== null) {
+                  try {
+                    prState = await pullRequests().get(prRef);
+                  } catch (err) {
+                    throw new NotFoundError(
+                      `refused: could not read ${prRef} to check its base: ${describeError(err)}. Nothing was committed.`,
+                    );
+                  }
+                  const repo = repositoryOf(headNode, state);
+                  let defaultBranch: string;
+                  try {
+                    defaultBranch = await pullRequests().defaultBranch(repo);
+                  } catch (err) {
+                    throw new NotFoundError(
+                      `refused: could not read ${repo}'s default branch to check ${prRef}'s base: ${describeError(err)}. Nothing was committed.`,
+                    );
+                  }
+                  if (prState.baseRef !== defaultBranch) {
+                    throw new NotFoundError(
+                      `refused: ${prRef}'s base is ${prState.baseRef}, not ${repo}'s default branch (${defaultBranch}). Nothing was committed.`,
+                    );
+                  }
+                  if (headNode.fence) {
+                    const resolved = resolveFence(state, headNode.fence);
+                    let files: ChangedFile[];
+                    try {
+                      files = await pullRequests().changedFiles(prRef);
+                    } catch (err) {
+                      throw new NotFoundError(
+                        `refused: could not read ${prRef}'s changed files to check ${headNode.id}'s fence ${headNode.fence}: ${describeError(err)}. Nothing was committed.`,
+                      );
+                    }
+                    const outside = outsideFenceFiles(files, resolved);
+                    if (outside.length > 0) {
+                      const shown = outside.slice(0, 10);
+                      const more = outside.length - shown.length;
+                      throw new NotFoundError(
+                        `refused: ${prRef} touches ${outside.length} file(s) outside ${headNode.id}'s fence ${headNode.fence}: ${shown.join(", ")}${more > 0 ? `, and ${more} more` : ""}. Nothing was committed.`,
+                      );
+                    }
+                  }
+                }
               }
               // A showcase path is read against the pull request's tree at
               // its head, before anything merges (P5-N056, criterion 1):
@@ -2568,7 +2736,9 @@ export function registerStateTools(
               // since those commits would belong to no task.
               const waiting = pr ?? task.pr;
               if (task.step === "execute" && waiting !== null) {
-                headAtClose = (await pullRequests().get(waiting)).headSha;
+                headAtClose =
+                  prState?.headSha ??
+                  (await pullRequests().get(waiting)).headSha;
               }
             };
             let closed: CloseResult | null = null;
@@ -2647,6 +2817,9 @@ export function registerStateTools(
                 moved: done.moved,
                 decisionsOpened: done.decisions,
                 stop: done.stop,
+                ...(filesOutsideFence !== undefined
+                  ? { filesOutsideFence }
+                  : {}),
               },
               input.session,
               idempotencyFor("task_close", input.idempotencyKey, argsHash),
@@ -2771,6 +2944,17 @@ export function registerStateTools(
         stage: z.enum(["identified", "planned", "specified"]).optional(),
         start: z.enum(["auto", "approve"]).optional(),
         note: z.string().optional(),
+        fence: z
+          .string()
+          .regex(FENCE_NAME)
+          .nullable()
+          .optional()
+          .describe(
+            "The fence this node's work is checked against, by name. Refused " +
+              "when the name is not in the registry, or its resolved roles omit " +
+              "implementer. For a break down step entering a child specified " +
+              "with its fence already set.",
+          ),
         budget: nodeSchema.shape.budget.describe(
           "The run's stop condition. Refused with a budgeted ancestor, naming it.",
         ),
@@ -2786,6 +2970,17 @@ export function registerStateTools(
           input.idempotencyKey,
           input,
           async (argsHash) => {
+            if (
+              input.stage === "specified" &&
+              (input.fence ?? null) === null &&
+              (await isFenceRequired())
+            ) {
+              return toolError(
+                "refused: orchestration/orchestrator.json's fenceRequired is " +
+                  "true; a node cannot enter specified without a fence. " +
+                  "Nothing was committed.",
+              );
+            }
             let id = "";
             const result = await guardedWrite(
               input,

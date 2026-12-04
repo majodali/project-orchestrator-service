@@ -884,10 +884,19 @@ export function checkState(value: unknown): {
     );
   }
 
-  // 13-15. Named fences (P6-N005, child A1). Invariant 12 — every
-  // node's `fence` names a key of `fences` — is added by child A2
-  // together with the node field itself (D442); no node carries one
-  // yet, so there is nothing for it to check here.
+  // 12. Every node's `fence` names a key of `fences` (P6-N005, child
+  // A2, D442: left for this child to add alongside the node field).
+  for (const n of state.nodes) {
+    if (
+      n.fence !== undefined &&
+      n.fence !== null &&
+      !(n.fence in (state.fences ?? {}))
+    ) {
+      find("violation", 12, n.id, `fence ${n.fence} is not a fence`);
+    }
+  }
+
+  // 13-15. Named fences (P6-N005, child A1).
   for (const [fenceId, fence] of Object.entries(state.fences ?? {})) {
     if (fence.derivesFrom === null) continue;
     if (!(fence.derivesFrom in (state.fences ?? {}))) {

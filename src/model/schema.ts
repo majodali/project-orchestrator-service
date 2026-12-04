@@ -113,6 +113,17 @@ export type Hold = z.infer<typeof holdSchema>;
 export const NODE_KINDS = ["work", "check"] as const;
 export type NodeKind = (typeof NODE_KINDS)[number];
 
+/** A fence's name (P6-N005, Named fences: the registry). */
+export const FENCE_NAME = /^[a-z0-9][a-z0-9-]{1,47}$/;
+const fenceName = z
+  .string()
+  .regex(FENCE_NAME, "a fence name, ^[a-z0-9][a-z0-9-]{1,47}$");
+
+/** The three roles a fence's `roles` may name (docs/specs/
+ * p6-n005-fence-in-the-service.md, Role names). */
+export const FENCE_ROLES = ["planner", "implementer", "reviewer"] as const;
+export type FenceRole = (typeof FENCE_ROLES)[number];
+
 export const nodeSchema = z.object({
   id: nodeId,
   kind: z.enum(NODE_KINDS).default("work"),
@@ -131,6 +142,12 @@ export const nodeSchema = z.object({
     .regex(/^[\w.-]+\/[\w.-]+$/, "owner/name")
     .nullable()
     .default(null),
+  /** The fence this node's work is checked against at an execute
+   * close (P6-N005, child A2): null, or the name of a fence in
+   * `fences`. Written at the specify close, and by `node_add` and
+   * `node_update`; counts as the node's scope. Absent reads as null,
+   * and nothing migrates the file (`.optional()` with no default). */
+  fence: fenceName.nullable().optional(),
   /** Nodes this one waits for. Sibling order implies nothing. */
   after: z.array(nodeId),
   hold: holdSchema.nullable(),
@@ -337,17 +354,6 @@ export const decisionSchema = z.object({
   parked: z.boolean().optional(),
 });
 export type Decision = z.infer<typeof decisionSchema>;
-
-/** A fence's name (P6-N005, Named fences: the registry). */
-export const FENCE_NAME = /^[a-z0-9][a-z0-9-]{1,47}$/;
-const fenceName = z
-  .string()
-  .regex(FENCE_NAME, "a fence name, ^[a-z0-9][a-z0-9-]{1,47}$");
-
-/** The three roles a fence's `roles` may name (docs/specs/
- * p6-n005-fence-in-the-service.md, Role names). */
-export const FENCE_ROLES = ["planner", "implementer", "reviewer"] as const;
-export type FenceRole = (typeof FENCE_ROLES)[number];
 
 /** Why a pattern is refused (the specification, The syntax the schema
  * admits): no leading `/`, no `\`, no `..` segment, non-empty, none of

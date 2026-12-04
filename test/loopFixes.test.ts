@@ -1277,6 +1277,71 @@ describe("GithubAppPullRequests", () => {
         "the GitHub App needs `Metadata: Read-only` to read a ruleset's bypass answer",
     });
   });
+
+  it("reads a repository's default branch (P6-N005, child A2, The GitHub reads)", async () => {
+    const client = new GithubAppPullRequests(
+      async () => "fake-token",
+      vi.fn<typeof fetch>(async (input) => {
+        const path = new URL(String(input)).pathname;
+        if (path === "/repos/majodali/project-orchestrator") {
+          return Response.json({ default_branch: "main" });
+        }
+        return new Response("no", { status: 404 });
+      }),
+    );
+    expect(await client.defaultBranch("majodali/project-orchestrator")).toBe(
+      "main",
+    );
+  });
+
+  it("reads every page of a pull request's changed files, a rename carrying both paths (P6-N005, child A2)", async () => {
+    const calls: string[] = [];
+    const client = new GithubAppPullRequests(
+      async () => "fake-token",
+      vi.fn<typeof fetch>(async (input) => {
+        const url = new URL(String(input));
+        calls.push(url.pathname + url.search);
+        if (!url.pathname.endsWith("/pulls/40/files")) {
+          return new Response("no", { status: 404 });
+        }
+        const page = url.searchParams.get("page");
+        if (page === "1") {
+          const page1 = Array.from({ length: 100 }, (_, i) => ({
+            filename: `src/file${i}.ts`,
+          }));
+          return Response.json(page1);
+        }
+        return Response.json([
+          { filename: "src/renamed.ts", previous_filename: "src/old.ts" },
+        ]);
+      }),
+    );
+    const files = await client.changedFiles(PR);
+    expect(files).toHaveLength(101);
+    expect(files[100]).toEqual({
+      filename: "src/renamed.ts",
+      previousFilename: "src/old.ts",
+    });
+    expect(calls).toEqual([
+      "/repos/majodali/project-orchestrator/pulls/40/files?per_page=100&page=1",
+      "/repos/majodali/project-orchestrator/pulls/40/files?per_page=100&page=2",
+    ]);
+  });
+
+  it("refuses more than the endpoint's cap of changed files, naming it (RU-013)", async () => {
+    const client = new GithubAppPullRequests(
+      async () => "fake-token",
+      vi.fn<typeof fetch>(async () => {
+        const page = Array.from({ length: 100 }, (_, i) => ({
+          filename: `f${i}.ts`,
+        }));
+        return Response.json(page);
+      }),
+    );
+    await expect(client.changedFiles(PR)).rejects.toThrow(
+      "changed more than 3000 files",
+    );
+  });
 });
 
 describe("what a session is told", () => {
