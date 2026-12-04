@@ -38,9 +38,14 @@
  *        the independent, slower `?poll=safety` request this route
  *        once also answered, so this is now the one GitHub read an
  *        open page can still cause, only once the marker's own
- *        presigned URL has expired or none is configured. Also
- *        carries `unexpected` from the configured marker, when there
- *        is one (criterion 18d)
+ *        presigned URL has expired or none is configured, capped at
+ *        1,800 an hour by that memory — the safety poll's own GitHub
+ *        reads are gone with it, with no figure to add back (criterion
+ *        18c). Also carries `unexpected` from the configured marker,
+ *        when there is one (criterion 18d), read fresh on every call
+ *        — before that memory is checked, so a cache hit on the SHA
+ *        is still an S3 read — up to POLL_MS's own rate, 1,200 an hour
+ *        per open tab
  *   GET  /view/app.js  the view's one first-party script
  *        (src/view/appScript.ts), served with a script content type
  *   GET  /view/go  the project select's own target (node P5-N048,
