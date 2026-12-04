@@ -1441,6 +1441,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         committedQuery(c),
         failedWatches,
         liveWatches,
+        journalText,
       ),
       200,
     );
@@ -1510,15 +1511,20 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       state,
       node.id,
     );
-    // The journal is read only for "the task that asked" (item 2):
-    // skipped, with no extra round trip, when the node carries no
-    // open decision to show context for.
+    // The journal is read only for "the task that asked" (item 2) and
+    // for an open task's quiet badge (P2-N211, criterion 3): skipped,
+    // with no extra round trip, when the node carries neither an open
+    // decision nor an open task to show context for.
     const hasOpenDecisions = state.decisions.some(
       (d) => d.node === node.id && d.chosen === null,
     );
-    const journalText = hasOpenDecisions
-      ? await readJournalTextOf(source, page)
-      : null;
+    const hasOpenTask = state.tasks.some(
+      (t) => t.node === node.id && t.status === "open",
+    );
+    const journalText =
+      hasOpenDecisions || hasOpenTask
+        ? await readJournalTextOf(source, page)
+        : null;
     return htmlResponse(
       c,
       renderNodePanel(
@@ -1770,22 +1776,27 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       : undefined;
     // Same skip as the panel's own GET route above: the journal is
     // read only when the changed node still carries an open decision
-    // to show "the task that asked" for.
+    // to show "the task that asked" for, or an open task to show a
+    // quiet badge for (P2-N211, criterion 3).
     const hasOpenDecisions =
       node !== undefined &&
       state.decisions.some((d) => d.node === node.id && d.chosen === null);
-    const journalText = hasOpenDecisions
-      ? await (async () => {
-          try {
-            return await projectStoreFn(
-              source.owner,
-              source.repo,
-            ).readJournalAt(result.sha);
-          } catch {
-            return null;
-          }
-        })()
-      : null;
+    const hasOpenTask =
+      node !== undefined &&
+      state.tasks.some((t) => t.node === node.id && t.status === "open");
+    const journalText =
+      hasOpenDecisions || hasOpenTask
+        ? await (async () => {
+            try {
+              return await projectStoreFn(
+                source.owner,
+                source.repo,
+              ).readJournalAt(result.sha);
+            } catch {
+              return null;
+            }
+          })()
+        : null;
     return c.json({
       sha: result.sha,
       node: node ? node.id : null,
@@ -1800,7 +1811,9 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
             showcaseLinkFor(source.owner, source.repo),
           )
         : null,
-      main: node ? renderNodeMain(state, node, commit, result.sha) : null,
+      main: node
+        ? renderNodeMain(state, node, commit, result.sha, [], journalText)
+        : null,
       tree: buildSkeleton(state, result.sha, fetchedAt, now().getTime()),
     });
   }

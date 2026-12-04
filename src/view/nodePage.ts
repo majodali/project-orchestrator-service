@@ -18,6 +18,10 @@ import {
   type NodeClass,
 } from "../model/check.js";
 import type { Decision, Node, State, Task } from "../model/schema.js";
+import {
+  quietTaskBadges,
+  type QuietTaskBadge,
+} from "../model/quietTaskBadges.js";
 import type { Project } from "../projects.js";
 import { committedLine, decisionForm, nodeActionsSection } from "./actions.js";
 import type { PageCommit } from "./html.js";
@@ -166,7 +170,15 @@ function sessionCell(t: Task): string {
     : escapeHtml(t.session);
 }
 
-function taskRow(t: Task, commit: PageCommit): string {
+/** The quiet-task badge (P2-N211, criterion 3): the same `badge
+ * c-blocked` convention `src/view/highlightsPanel.ts` already shows
+ * for `data-highlights-stale` — no new panel, no new style. */
+function quietBadge(badge: QuietTaskBadge | undefined): string {
+  if (!badge) return "";
+  return ` <span class="badge c-blocked" data-quiet-badge>quiet ${escapeHtml(String(badge.minutesQuiet))}m${badge.session ? ` (${escapeHtml(badge.session)})` : ""}</span>`;
+}
+
+function taskRow(t: Task, commit: PageCommit, quiet?: QuietTaskBadge): string {
   const pr = t.pr ? pullRequestUrl(t.pr) : null;
   const prCell = t.pr
     ? pr
@@ -174,10 +186,10 @@ function taskRow(t: Task, commit: PageCommit): string {
       : escapeHtml(t.pr)
     : "";
   return [
-    `<tr data-task="${escapeHtml(t.id)}">`,
+    `<tr data-task="${escapeHtml(t.id)}"${quiet ? ` data-quiet="${quiet.minutesQuiet}"` : ""}>`,
     `<td><a href="${escapeHtml(viewLink(taskPagePath(commit.owner, commit.repo, t.id), commit.requestedRef))}">${escapeHtml(t.id)}</a></td>`,
     `<td>${escapeHtml(t.step)}</td>`,
-    `<td>${escapeHtml(t.status)}</td>`,
+    `<td>${escapeHtml(t.status)}${quietBadge(quiet)}</td>`,
     `<td>${escapeHtml(t.opened?.slice(0, 10) ?? "")}</td>`,
     `<td>${escapeHtml(t.closed?.slice(0, 10) ?? "")}</td>`,
     `<td>${prCell}</td>`,
@@ -187,10 +199,16 @@ function taskRow(t: Task, commit: PageCommit): string {
   ].join("");
 }
 
-function tasksSection(node: Node, state: State, commit: PageCommit): string {
+function tasksSection(
+  node: Node,
+  state: State,
+  commit: PageCommit,
+  journalText?: string | null,
+): string {
   const own = state.tasks
     .filter((t) => t.node === node.id)
     .sort((a, b) => a.id.localeCompare(b.id));
+  const quiet = quietTaskBadges(journalText ?? null, own);
   const body =
     own.length === 0
       ? '<p class="note" data-empty>No task has run on this node.</p>'
@@ -198,7 +216,7 @@ function tasksSection(node: Node, state: State, commit: PageCommit): string {
           '<div class="table-wrap"><table class="tasks">',
           "<thead><tr><th>Task</th><th>Step</th><th>Status</th><th>Opened</th><th>Closed</th><th>Pull request</th><th>Session</th><th>Summary</th></tr></thead>",
           "<tbody>",
-          ...own.map((t) => taskRow(t, commit)),
+          ...own.map((t) => taskRow(t, commit, quiet.get(t.id))),
           "</tbody></table></div>",
         ].join("\n");
   return ["<section data-tasks>", "<h2>Tasks</h2>", body, "</section>"].join(
@@ -220,6 +238,7 @@ export function renderNodeMain(
   commit: PageCommit,
   committed?: string,
   liveWatches: readonly LiveWatch[] = [],
+  journalText?: string | null,
 ): string {
   const byId = nodesById(state);
   const classes = classifyAll(state);
@@ -318,7 +337,7 @@ export function renderNodeMain(
     "</div>",
     nodeActionsSection(node, state, commit.owner, commit.repo),
     decisionsSection(node, state, commit.owner, commit.repo),
-    tasksSection(node, state, commit),
+    tasksSection(node, state, commit, journalText),
     liveWatchesSection(liveWatches),
   ].join("\n");
 }
@@ -335,6 +354,7 @@ export function renderNodePage(
   committed?: string,
   failedWatches: readonly FailedWatch[] = [],
   liveWatches: readonly LiveWatch[] = [],
+  journalText?: string | null,
 ): string {
   const body = [
     pageHeader(commit, nodePagePath(commit.owner, commit.repo, node.id)),
@@ -342,7 +362,7 @@ export function renderNodePage(
     failedWatchesSection(failedWatches, commit),
     sourceLine(commit, commit.sha),
     `<main data-node-main="${escapeHtml(node.id)}">`,
-    renderNodeMain(state, node, commit, committed, liveWatches),
+    renderNodeMain(state, node, commit, committed, liveWatches, journalText),
     "</main>",
   ].join("\n");
   return pageShell(`${node.title} (${node.id})`, body, { script: true });

@@ -4,6 +4,7 @@ import {
   DEFAULT_TRIAGER_MIN_INTERVAL_MINUTES,
   DEFAULT_TRIAGER_MODEL,
   DEFAULT_TRIAGER_PER_DAY_CAP,
+  DEFAULT_TRIAGER_QUIET_MINUTES,
   DISABLED_TRIAGER_SETTINGS,
   TRIAGER_EVENTS,
   parseTriagerSettings,
@@ -47,6 +48,7 @@ describe("parseTriagerSettings", () => {
           secret: "agent/triager",
           events: ["decision-opened", "fire-report"],
           mayClose: ["fire-report-answered"],
+          quietMinutes: 30,
         },
       }),
     );
@@ -58,13 +60,19 @@ describe("parseTriagerSettings", () => {
       events: ["decision-opened", "fire-report"],
       mayClose: ["fire-report-answered"],
       task: { trig: "trig_triager", secret: "agent/triager" },
+      quietMinutes: 30,
     });
   });
 
-  it("defaults minIntervalMinutes, perDayCap and model, and every event, when absent or invalid", () => {
+  it("defaults minIntervalMinutes, perDayCap, model and quietMinutes, and every event, when absent or invalid", () => {
     const settings = parseTriagerSettings(
       JSON.stringify({
-        triager: { enabled: true, minIntervalMinutes: -5, events: ["bogus"] },
+        triager: {
+          enabled: true,
+          minIntervalMinutes: -5,
+          quietMinutes: -5,
+          events: ["bogus"],
+        },
       }),
     );
     expect(settings.minIntervalMinutes).toBe(
@@ -72,6 +80,7 @@ describe("parseTriagerSettings", () => {
     );
     expect(settings.perDayCap).toBe(DEFAULT_TRIAGER_PER_DAY_CAP);
     expect(settings.model).toBe(DEFAULT_TRIAGER_MODEL);
+    expect(settings.quietMinutes).toBe(DEFAULT_TRIAGER_QUIET_MINUTES);
     expect(settings.events).toEqual(TRIAGER_EVENTS);
     expect(settings.mayClose).toEqual([]);
   });
@@ -81,5 +90,10 @@ describe("parseTriagerSettings", () => {
       JSON.stringify({ triager: { enabled: true, trig: "trig_only" } }),
     );
     expect(settings.task).toBeNull();
+  });
+
+  it("includes task-quiet among the default events (P2-N211)", () => {
+    expect(TRIAGER_EVENTS).toContain("task-quiet");
+    expect(DISABLED_TRIAGER_SETTINGS.events).toContain("task-quiet");
   });
 });

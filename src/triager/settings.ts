@@ -15,12 +15,15 @@
  * the prompt's text.
  */
 
-/** The six general events the triager fires on (P5-N033, "The
- * triager", §2, widened at P5-N052): a decision opened for the owner;
- * a second failed verification in a row on one node; a failed (or
- * unread) post-merge check (P2-N080); a fire report (P2-N048); work
- * remaining with nothing on offer and no task open; the highlights
- * panel gone stale while the plan has moved on. */
+/** The seven general events the triager fires on (P5-N033, "The
+ * triager", §2, widened at P5-N052 and at P2-N211): a decision opened
+ * for the owner; a second failed verification in a row on one node; a
+ * failed (or unread) post-merge check (P2-N080); a fire report
+ * (P2-N048); work remaining with nothing on offer and no task open;
+ * the highlights panel gone stale while the plan has moved on; an open
+ * task gone quiet (P2-N211 — unlike the other six, also raised by
+ * `task_check_quiet`, the triager's own hourly-timer evaluator, never
+ * only the write path). */
 export const TRIAGER_EVENTS = [
   "decision-opened",
   "second-failed-verification",
@@ -28,6 +31,7 @@ export const TRIAGER_EVENTS = [
   "fire-report",
   "stalled",
   "highlights-stale",
+  "task-quiet",
 ] as const;
 export type TriagerEvent = (typeof TRIAGER_EVENTS)[number];
 
@@ -66,6 +70,14 @@ export interface TriagerSettings {
    * close on its own. Starts empty; widening it is the owner's alone
    * (plan, "The owner's actions", O3). */
   readonly mayClose: readonly string[];
+  /** The quiet-task condition's own minutes (P2-N211, criterion 1):
+   * an open task with no task, node or decision write under it, by its
+   * session, for this many minutes is quiet (a pull request's own
+   * commits are not read here — see the pull request for why). Nested
+   * beside the triager's other settings rather than a new top-level
+   * key (criterion 5): `orchestration/orchestrator.json` only
+   * validates `triager` as an object, never its own fields. */
+  readonly quietMinutes: number;
   /** The triager's own scheduled task, or null when none is
    * configured: firing is then logged, never a decision (mirrors
    * `src/fire/run.ts`'s `no-task-configured`). */
@@ -75,6 +87,7 @@ export interface TriagerSettings {
 export const DEFAULT_TRIAGER_MIN_INTERVAL_MINUTES = 60;
 export const DEFAULT_TRIAGER_PER_DAY_CAP = 48;
 export const DEFAULT_TRIAGER_MODEL = "claude-haiku-5-5";
+export const DEFAULT_TRIAGER_QUIET_MINUTES = 45;
 
 export const DISABLED_TRIAGER_SETTINGS: TriagerSettings = {
   enabled: false,
@@ -84,6 +97,7 @@ export const DISABLED_TRIAGER_SETTINGS: TriagerSettings = {
   events: TRIAGER_EVENTS,
   mayClose: [],
   task: null,
+  quietMinutes: DEFAULT_TRIAGER_QUIET_MINUTES,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -138,6 +152,11 @@ export function parseTriagerSettings(text: string | null): TriagerSettings {
     ? triager.mayClose.filter((k): k is string => typeof k === "string")
     : [];
 
+  const quietMinutes = positiveOrDefault(
+    triager.quietMinutes,
+    DEFAULT_TRIAGER_QUIET_MINUTES,
+  );
+
   let task: TriagerTaskRef | null = null;
   const { trig, secret } = triager;
   if (
@@ -157,5 +176,6 @@ export function parseTriagerSettings(text: string | null): TriagerSettings {
     events: resolvedEvents,
     mayClose,
     task,
+    quietMinutes,
   };
 }

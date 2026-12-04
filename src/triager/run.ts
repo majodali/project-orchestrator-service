@@ -7,6 +7,12 @@
  * part in: that fires the triager session directly (the owner's O1),
  * not through this check.
  *
+ * `runTaskQuietCheck` (P2-N211) is the one exception: it never fires
+ * from a write, and nothing fires it either — it is meant for the
+ * already-running, hourly-fired triager session to call as its own
+ * tool (`task_check_quiet`, `src/triager/tools.ts`), the quiet-task
+ * condition's guaranteed, timer-based evaluator.
+ *
  * A failure anywhere here is swallowed by the caller, not by this
  * module: the triggering write already committed, so a check that
  * fails leaves the plan correct and the triager merely unfired.
@@ -18,8 +24,12 @@ import type { StateStore } from "../model/store.js";
 import type { CommitReader } from "../planRegister/registerFetcher.js";
 import { GithubFetchError } from "../planRegister/registerFetcher.js";
 import { FireHttpError, type FireFn } from "../fire/client.js";
-import { decideTriagerFire } from "./decide.js";
-import { parseTriagerJournal } from "./ledger.js";
+import { lastStateWriteTimestampsByTask } from "../fire/ledger.js";
+import { decideTriagerFire, tasksGoneQuiet, type QuietTask } from "./decide.js";
+import {
+  lastTaskQuietRaisedTimestamps,
+  parseTriagerJournal,
+} from "./ledger.js";
 import {
   parseTriagerSettings,
   type TriagerEvent,
@@ -103,7 +113,9 @@ export async function runTriagerCheck(
   const now = runtime.now();
 
   const journalText = await store.readJournalAt(read.sha);
-  const { fired, fire429 } = parseTriagerJournal(journalText);
+  const { fired, fire429, taskQuietRaised } = parseTriagerJournal(journalText);
+  const lastWriteByTask = lastStateWriteTimestampsByTask(journalText);
+  const taskQuietRaisedTs = lastTaskQuietRaisedTimestamps(taskQuietRaised);
 
   // Criterion 4's "the plan has changed since": read back the state as
   // it stood when the highlights were written (`setHighlights` names
@@ -128,6 +140,8 @@ export async function runTriagerCheck(
     fire429,
     now,
     planChangedSinceHighlights,
+    lastWriteByTask,
+    taskQuietRaisedTs,
   );
   if (!plan.fire) {
     if (plan.reason === "no-task-configured" && settings.enabled) {
@@ -143,6 +157,22 @@ export async function runTriagerCheck(
 
   const trig = settings.task!.trig;
   const firedTs = isoNoMillis(now);
+
+  // `task-quiet` carries its own per-task detail (criterion 2):
+  // one `task-quiet-raised` line per task found quiet, before the
+  // batch's own `triager-fired` line below, so a crash between the
+  // two still leaves each task's own raise recorded.
+  if (plan.events.includes("task-quiet")) {
+    const quiet = tasksGoneQuiet(
+      state,
+      now,
+      lastWriteByTask,
+      taskQuietRaisedTs,
+      settings.quietMinutes,
+    );
+    await recordTaskQuietRaises(store, now, quiet);
+  }
+
   // Written before the HTTP call (criterion 2's own rule, carried
   // over from the fire tier): a crash between the two loses a fire
   // rather than risking a second one for the same batch.
@@ -205,4 +235,69 @@ export async function runTriagerCheck(
       }),
     );
   }
+}
+
+/** One `task-quiet-raised` line per task in `quiet` (P2-N211,
+ * criterion 2), shared by `runTriagerCheck`'s own write-path raise
+ * above and by `runTaskQuietCheck` below. */
+async function recordTaskQuietRaises(
+  store: StateStore,
+  now: Date,
+  quiet: readonly QuietTask[],
+): Promise<void> {
+  const ts = isoNoMillis(now);
+  for (const q of quiet) {
+    await store.appendJournalLine(`${q.task}: quiet ${q.minutesQuiet}m`, () =>
+      JSON.stringify({
+        ts,
+        event: "task-quiet-raised",
+        task: q.task,
+        node: q.node,
+        step: q.step,
+        session: q.session,
+        minutesQuiet: q.minutesQuiet,
+      }),
+    );
+  }
+}
+
+/**
+ * Evaluates the quiet-task condition against how long every open
+ * task has gone unwritten (P2-N211, criterion 4): the one condition
+ * never guaranteed by the write path alone — nothing is written while
+ * a task sits quiet, so nothing is certain to trigger
+ * `runTriagerCheck` again for it. Mirrors `src/watch/run.ts`'s own
+ * `runQuietWatchCheck` exactly: meant for the triager's hourly
+ * Schedule-triggered session to call as its own tool
+ * (`task_check_quiet`, `src/triager/tools.ts`) rather than fire a
+ * second triager session for a condition it is already running to
+ * triage — a no-op while the triager is off. Answers every task just
+ * raised, for the calling session to act on directly.
+ */
+export async function runTaskQuietCheck(
+  store: StateStore,
+  runtime: TriagerRuntime,
+): Promise<readonly QuietTask[]> {
+  const read = await store.read();
+  if (read.state === null) return [];
+  const state: State = read.state;
+
+  const settings = await readSettingsAt(runtime.settingsReader, read.sha);
+  if (!settings.enabled) return [];
+  const now = runtime.now();
+
+  const journalText = await store.readJournalAt(read.sha);
+  const { taskQuietRaised } = parseTriagerJournal(journalText);
+  const lastWriteByTask = lastStateWriteTimestampsByTask(journalText);
+  const taskQuietRaisedTs = lastTaskQuietRaisedTimestamps(taskQuietRaised);
+
+  const quiet = tasksGoneQuiet(
+    state,
+    now,
+    lastWriteByTask,
+    taskQuietRaisedTs,
+    settings.quietMinutes,
+  );
+  await recordTaskQuietRaises(store, now, quiet);
+  return quiet;
 }
