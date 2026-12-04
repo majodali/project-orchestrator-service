@@ -306,10 +306,17 @@ describe("the tree page", () => {
       null, // parked
     ]);
     // The outcome sentence, the hold's reason, the stage word and the
-    // "N … below" flags are gone from the row (the specification's
-    // "What is removed from the page"): the node panel carries the
-    // outcome and the hold's reason instead (test/viewNodePanel.test.ts).
-    expect(tree).not.toContain("data-outcome");
+    // "N … below" flags are gone from the row's visible text (the
+    // specification's "What is removed from the page"): the node
+    // panel carries the outcome and the hold's reason instead
+    // (test/viewNodePanel.test.ts). The outcome itself now sits on
+    // each row as `data-outcome`, read only by the search box (node
+    // P5-N067, C5, ../src/view/appScript.ts), so this narrows from "no
+    // data-outcome anywhere" to "present only as an attribute, never
+    // as visible text" (D451, RU-014 by analogy).
+    expect(tree).toContain("data-outcome=");
+    const treeWithoutOutcomeAttrs = tree.replace(/ data-outcome="[^"]*"/g, "");
+    expect(treeWithoutOutcomeAttrs).not.toContain("exists and works");
     expect(tree).not.toContain("data-hold");
     expect(tree).not.toContain('class="stage"');
     expect(tree).not.toContain('class="flag');

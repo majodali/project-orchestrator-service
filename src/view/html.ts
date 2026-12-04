@@ -158,6 +158,20 @@ export const PAGE_CSS = [
   // closed `needs-judgment` or `blocked`.
   "li[data-node][data-quasi]>summary,li[data-node][data-quasi]>.leaf{box-shadow:inset 3px 0 0 var(--done)}",
   "li[data-node][data-quasi-strong]>summary,li[data-node][data-quasi-strong]>.leaf{box-shadow:inset 3px 0 0 var(--owner)}",
+  // The search box above the tree (node P5-N067, C5): sits beside the
+  // "Next needing you" control in the same row, so `[data-search]`
+  // overrides that control's own top-level margin rather than
+  // stacking two.
+  "[data-search]{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 10px}",
+  "[data-search] [data-attention-control]{margin:0}",
+  "[data-search-input]{flex:1 1 180px;min-width:120px;font-size:14px;padding:6px 10px}",
+  // "Collapse all" and the shown-of-total count (node P5-N075, D476),
+  // the same row.
+  "[data-collapse-all]{font-size:14px;padding:6px 12px}",
+  "[data-shown-count]{margin:0;font-size:13px;color:var(--muted)}",
+  "li[data-node][data-search-hidden]{display:none}",
+  "li[data-node][data-search-dim]>summary,li[data-node][data-search-dim]>.leaf{opacity:.5}",
+  "mark{background:color-mix(in srgb,var(--owner) 40%,transparent);color:inherit;border-radius:2px}",
   "[data-attention-control]{margin:0 0 10px}",
   "[data-next-attention]{font-size:14px;padding:6px 12px}",
   "[data-next-attention][disabled]{opacity:.5;cursor:default}",
