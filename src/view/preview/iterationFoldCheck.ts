@@ -14,7 +14,9 @@
  * browser session: selects the node, waits for its panel, checks the
  * latest iteration (the second) is open with its own detail, checks
  * the first iteration's folded line is in the page but not visible,
- * opens the fold, and checks it becomes visible.
+ * opens the Tasks section itself (folded shut by the redesigned panel,
+ * P5-N069) and then the earlier-iterations fold nested inside it, and
+ * checks the first iteration becomes visible.
  *
  * Exits non-zero naming the first check that failed; prints each
  * check's result otherwise.
@@ -311,6 +313,10 @@ async function main(): Promise<void> {
       )),
     );
 
+    // The iterations live inside the Tasks section, itself a `<details>`
+    // folded shut by the redesigned panel (P5-N069): opening it first
+    // is what makes the nested "Earlier iterations" fold clickable.
+    await page.click("[data-panel-tasks] summary");
     await page.click("[data-iterations-earlier] summary");
 
     check(
