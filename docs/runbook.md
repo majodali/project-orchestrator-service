@@ -1935,3 +1935,60 @@ confirmed against a live Checks tab. Confirm by opening the first pull
 request that carries this workflow, waiting for the four checks to
 appear, and cross-checking their names against this list before
 ticking them in branch protection.
+
+## Checks on every push to main (node P2-N205)
+
+Each pull request's checks (Build, Lint, Test, Format, Browser checks)
+pass alone, but did not run again once two pull requests merged
+together: on 2026-12-03,
+majodali/project-orchestrator-service#123 and #139 each merged clean,
+and `main` did not compile from commit `4ef313f` at 23:20Z until
+`eed3469` at 23:55Z, unseen, because `.github/workflows/checks.yml`
+runs on a pull request only.
+
+`.github/workflows/main-checks.yml` runs the same five jobs again, on
+every `push` to `main`, under the same `permissions: contents: read`
+and no OIDC token, so it cannot deploy. It is a separate file from
+`.github/workflows/deploy.yml`, which alone holds the OIDC permission
+and the deploy credentials; both trigger on the same `push` event but
+share no `concurrency` group, so GitHub Actions runs them as two
+independent workflow runs and this file never delays `deploy.yml`'s
+own run. `SAM validate --lint` is not repeated here: it checks
+`template.yaml` against the pull request's own content, which a push
+to `main` does not change again.
+
+**How a failure is reported.** This workflow raises nothing itself.
+Each of its jobs becomes an ordinary check run on the commit `push`
+fired for — the same commit the service's own merge produced, when the
+push is that merge. The merge watch
+(`src/fire/mergeWatch.ts`, node P2-N080 of the coordinating
+repository) already reads every check run on a commit the service
+merged, through `GET /repos/{owner}/{repo}/commits/{sha}/check-runs`,
+and already opens one decision on the node that merge completed when
+any of them fails, naming the repository, the commit and each failing
+check by name. That decision is the "post-merge check" the owner
+already sees on the view's landing page and the node's own page
+(`src/view/mergeWatchFailures.ts`); this node adds no second channel.
+
+**Why a second failure of the same cause is not raised again.** A
+merge watch opens once per merge commit and closes once, however many
+times it is read (P2-N080's criterion 10: "at most one decision per
+watch"). The jobs this file adds do not change that: they widen what
+the single read of a commit's check runs can find failing, they do
+not add a second read or a second watch. A `main` that stays broken
+across several merges opens one decision per merge commit, which is
+one per new cause (a new commit, built from whatever was merged into
+it), not a repeat of the same one.
+
+**Branch protection is unaffected.** These jobs run on `push`, not on
+`pull_request`, so GitHub never offers them in the branch-protection
+check-name picker and the six required checks above are unchanged.
+Job names are reused verbatim (`Build`, `Lint`, `Format`, `Test`,
+`Browser checks`) because they coexist on different commits: this
+workflow never runs on a pull request's head commit, and
+`checks.yml` never runs on a push.
+
+**Whether the service should merge only against a current `main`**
+(GitHub's "require branches to be up to date", or a merge queue) is
+not decided or built here; it is an open question for the owner,
+asked at this node's close.
