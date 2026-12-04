@@ -1,0 +1,128 @@
+name: Main checks
+
+# The same checks a pull request runs (.github/workflows/checks.yml),
+# run again on the commit a merge produces on `main` (node P2-N205).
+# Two pull requests can each pass these checks alone against the `main`
+# they branched from and still break `main` once both are merged
+# (majodali/project-orchestrator-service#123 and #139, 2026-12-03: `main`
+# did not compile from 4ef313f at 23:20Z to eed3469 at 23:55Z, and
+# nothing here reported it, because checks.yml never runs on a push).
+#
+# This file requests no OIDC token permission and calls no deploy
+# script: it cannot deploy, by the same means checks.yml uses
+# (`permissions: contents: read` only). It is a separate workflow file
+# from .github/workflows/deploy.yml, triggered by the same `push` event
+# but sharing no concurrency group with it, so GitHub Actions starts
+# both independently and this file's jobs never delay deploy.yml's own
+# run.
+#
+# A failure here is not reported by this file. It becomes a check run
+# on the merge commit like any other, and the merge watch
+# (src/fire/mergeWatch.ts, node P2-N080) already reads every check run
+# on a commit the service merged and opens one decision, at most once
+# per commit, when any of them fails — see docs/runbook.md, "Checks on
+# every push to main", for why this file adds no reporting of its own.
+
+"on":
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Set up Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Build
+        run: npm run build
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Set up Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+
+  format:
+    name: Format
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Set up Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Format
+        run: npm run format
+
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Set up Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Test
+        run: npm test
+
+  browser-checks:
+    name: Browser checks
+    # The same discovery rule as checks.yml's job of the same name: every
+    # file directly in src/view/preview/ named *Check.ts, run through
+    # npm run view:browser-checks. A new check added there needs no
+    # change here either (docs/runbook.md, "Pull-request checks").
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Set up Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - name: Install Playwright Chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: npx playwright install --with-deps chromium
+      - name: Install Playwright's Chromium system dependencies
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
+      - name: Browser checks
+        run: npm run view:browser-checks
