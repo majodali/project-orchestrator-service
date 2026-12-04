@@ -188,6 +188,14 @@ export const nodeSchema = z.object({
       message: "a budget needs pullRequests, until, or both, not neither",
     })
     .optional(),
+  /** Raises the bar a `verify` close's done move and merge wait on,
+   * past the project's own setting (docs/process/merging.md):
+   * `on-green`, the ordinary automatic finish, or `owner-approves`,
+   * which defers both until the owner accepts the review, a noticed
+   * hand merge, or the owner's instruction. `.optional()` with no
+   * default, so it materialises on no existing record (P6-N008,
+   * criterion 1). Not part of the node's scope (`scopeOf`). */
+  mergeRule: z.enum(["on-green", "owner-approves"]).optional(),
 });
 export type Node = z.infer<typeof nodeSchema>;
 

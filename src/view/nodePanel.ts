@@ -40,6 +40,7 @@ import {
   originsOfDecisions,
   type DecisionOrigin,
 } from "../model/decisionOrigins.js";
+import type { MergeRule } from "../model/loop.js";
 import { parseRunJournal } from "../model/runLedger.js";
 import type {
   Decision,
@@ -237,13 +238,21 @@ function needsSection(
   origins: Map<string, DecisionOrigin>,
   showcaseLink: ((taskId: string, path: string) => string) | undefined,
   hasRunStarted: boolean,
+  setting?: MergeRule,
 ): string {
   const hold = node.hold
     ? `<p class="hold pre" data-hold>${richText(node.hold.reason)}</p>`
     : classes.get(node.id) === "gated"
-      ? `<p class="hold pre" data-hold>${richText(attentionReason(node))}</p>`
+      ? `<p class="hold pre" data-hold>${richText(attentionReason(node, nodesById(state)))}</p>`
       : "";
-  const actions = nodeActionForms(node, state, owner, repo, pullRequests);
+  const actions = nodeActionForms(
+    node,
+    state,
+    owner,
+    repo,
+    pullRequests,
+    setting,
+  );
   const attention = attentionForm(node, owner, repo, hasRunStarted);
   const open = state.decisions.filter(
     (d) => d.node === node.id && d.chosen === null,
@@ -560,6 +569,7 @@ export function renderNodePanel(
   pullRequests?: PullRequestPanelInfo[],
   journalText?: string | null,
   showcaseLink?: (taskId: string, path: string) => string,
+  setting?: MergeRule,
 ): string {
   const byId = nodesById(state);
   const classes = classifyAll(state);
@@ -586,6 +596,7 @@ export function renderNodePanel(
       origins,
       showcaseLink,
       hasRunStarted,
+      setting,
     ),
     criteriaSection(node, state, children, commit, pullRequests),
     showcaseSection(node, state, showcaseLink),

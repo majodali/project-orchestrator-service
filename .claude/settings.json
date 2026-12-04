@@ -1,5 +1,19 @@
 {
   "enableAllProjectMcpServers": true,
+  "permissions": {
+    "allow": [
+      "mcp__project-orchestrator__watch_set",
+      "mcp__project-orchestrator__watch_list",
+      "mcp__project-orchestrator__watch_cancel",
+      "mcp__project-orchestrator__task_next",
+      "mcp__project-orchestrator__task_open",
+      "mcp__project-orchestrator__task_close",
+      "mcp__project-orchestrator__plan_read",
+      "mcp__project-orchestrator__node_add",
+      "mcp__project-orchestrator__node_update",
+      "mcp__project-orchestrator__node_remove"
+    ]
+  },
   "hooks": {
     "PostToolUse": [
       {
