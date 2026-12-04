@@ -759,6 +759,17 @@ Resources:
       RouteKey: "GET /health"
       Target: !Sub "integrations/${McpIntegration}"
 
+  # node P2-N025, C5 — the GitHub App's `push` webhook
+  # (src/webhook/route.ts). Same integration and alias as every other
+  # route: the route is authenticated by its own signature check, not
+  # by API Gateway or the bearer token.
+  WebhookRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "POST /github/webhook"
+      Target: !Sub "integrations/${McpIntegration}"
+
   # node P2-N021 — the web view's three routes (task E1). Each targets
   # the existing McpIntegration, bound to `live`; the view adds no
   # integration, no alias and no Function URL, so nothing outside the

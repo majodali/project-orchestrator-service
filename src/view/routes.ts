@@ -40,12 +40,18 @@
  *   GET  /view/<owner>/<repo>/version  that project's default branch's
  *        SHA, for a live page's script to poll (P2-N057; the interval,
  *        P5-N002, criterion 1); answered from a short per-project
- *        memory (VERSION_CACHE_MS, below), or, for the safety poll's
- *        own slower and independent `?poll=safety` request (node
- *        P2-N025, C3), from a separate per-project memory fresh for
- *        `SAFETY_POLL_MS` instead — one cache every open tab's own
- *        timer reads, so the route's GitHub calls stay flat whatever
- *        the number of tabs (criterion 6)
+ *        memory (VERSION_CACHE_MS, below) — node P2-N025, C5 removed
+ *        the independent, slower `?poll=safety` request this route
+ *        once also answered, so this is now the one GitHub read an
+ *        open page can still cause, only once the marker's own
+ *        presigned URL has expired or none is configured, capped at
+ *        1,800 an hour by that memory — the safety poll's own GitHub
+ *        reads are gone with it, with no figure to add back (criterion
+ *        18c). Also carries `unexpected` from the configured marker,
+ *        when there is one (criterion 18d), read fresh on every call
+ *        — before that memory is checked, so a cache hit on the SHA
+ *        is still an S3 read — up to POLL_MS's own rate, 1,200 an hour
+ *        per open tab
  *   GET  /view/app.js  the view's one first-party script
  *        (src/view/appScript.ts), served with a script content type
  *   GET  /view/go  the project select's own target (node P5-N048,
@@ -110,7 +116,7 @@
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import { getCookie } from "hono/cookie";
 
-import { SAFETY_POLL_MS, VIEW_APP_SCRIPT } from "./appScript.js";
+import { VIEW_APP_SCRIPT } from "./appScript.js";
 import { changedNodesSince } from "../model/check.js";
 import {
   NODE_ACTIONS,
@@ -152,7 +158,7 @@ import {
   defaultMarkerOrigin,
   getDefaultVersionMarker,
 } from "../marker/default.js";
-import type { VersionMarker } from "../marker/default.js";
+import type { VersionMarker, VersionMarkerData } from "../marker/default.js";
 import { GitConflictError, GitWriteError } from "../planRegister/gitWriter.js";
 import type { CommitReader } from "../planRegister/registerFetcher.js";
 import {
@@ -623,14 +629,6 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   const now = options.now ?? (() => new Date());
   const cache = new ShaPathCache();
   const versionCache = new Map<string, { sha: string; at: number }>();
-  /** The safety poll's own cache (node P2-N025, C3, criterion 6):
-   * keyed by project alone, never by tab or session, and fresh for
-   * `SAFETY_POLL_MS`, not `VERSION_CACHE_MS`. Every open tab runs its
-   * own `SAFETY_POLL_MS` timer (appScript.ts), each on its own clock,
-   * but all of them read this one cache, so the route's own GitHub
-   * reads stay at criterion 8's bound — "120 an hour however many
-   * tabs are open" — rather than scaling with the number of tabs. */
-  const safetyVersionCache = new Map<string, { sha: string; at: number }>();
 
   function projectList(): ReturnType<typeof loadProjectList> {
     return loadProjectList(process.env);
@@ -1210,22 +1208,42 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     return c.redirect(projectPath(parsed.owner, parsed.repo), 302);
   });
 
+  /** The marker's `unexpected` field (node P2-N025, C5), for this
+   * fallback route's own answer — read directly, not through the
+   * presigned URL the browser uses, since this runs with the
+   * function's own credentials already. `undefined` with nothing read
+   * when no marker is configured, and on a read failure: either way
+   * the version answer still carries a `sha`. */
+  async function unexpectedFor(
+    owner: string,
+    repo: string,
+  ): Promise<VersionMarkerData["unexpected"]> {
+    const marker = projectMarkerFn(owner, repo);
+    if (!marker) return undefined;
+    try {
+      return (await marker.read(owner, repo))?.unexpected ?? null;
+    } catch (err) {
+      console.error(
+        "version marker read failed:",
+        err instanceof Error ? err.message : String(err),
+      );
+      return undefined;
+    }
+  }
+
   async function versionResponse(
     c: Context,
     owner: string,
     repo: string,
   ): Promise<Response> {
-    // `?poll=safety` (appScript.ts's `safetyPoll`) reads and writes a
-    // cache of its own, fresh for `SAFETY_POLL_MS` and shared by every
-    // tab, instead of the fast one the main poll's fallback uses: see
-    // `safetyVersionCache` above.
-    const safety = c.req.query("poll") === "safety";
-    const store = safety ? safetyVersionCache : versionCache;
-    const windowMs = safety ? SAFETY_POLL_MS : VERSION_CACHE_MS;
     const key = `${owner}/${repo}`;
-    const cached = store.get(key);
-    if (cached !== undefined && now().getTime() - cached.at < windowMs) {
-      return c.json({ sha: cached.sha });
+    const cached = versionCache.get(key);
+    const unexpected = await unexpectedFor(owner, repo);
+    if (
+      cached !== undefined &&
+      now().getTime() - cached.at < VERSION_CACHE_MS
+    ) {
+      return c.json({ sha: cached.sha, unexpected });
     }
     let source: CommitReader;
     try {
@@ -1238,8 +1256,8 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     }
     try {
       const resolved = await source.resolveRef(undefined);
-      store.set(key, { sha: resolved.sha, at: now().getTime() });
-      return c.json({ sha: resolved.sha });
+      versionCache.set(key, { sha: resolved.sha, at: now().getTime() });
+      return c.json({ sha: resolved.sha, unexpected });
     } catch (err) {
       return c.json(
         { error: err instanceof Error ? err.message : String(err) },

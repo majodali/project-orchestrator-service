@@ -356,8 +356,9 @@ export class StateStore {
    * `appendJournalLine` just made, best-effort: the record (git) is
    * already committed by the time this runs, so a marker failure
    * never undoes or fails the write — it only leaves the marker
-   * stale, caught by the next successful write or by the safety poll
-   * (src/view/appScript.ts). */
+   * stale until the next successful write. Carries no `unexpected`,
+   * so this always clears whatever the webhook route (C5) set
+   * (src/marker/s3Marker.ts). */
   private async writeMarker(sha: string): Promise<void> {
     if (!this.marker) return;
     try {
