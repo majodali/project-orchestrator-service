@@ -140,6 +140,23 @@
  * overwritten it, since `<details>` dispatches `toggle` whether opened
  * by the owner or by this script.
  *
+ * "Collapse all" (`[data-collapse-all]`, node P5-N075, D476,
+ * criterion 1), beside the search box: a click closes every node's
+ * own `<details>` at once, folding every branch to the tree's top
+ * level, and the result is remembered the same way a single toggle
+ * is (D224) — no separate persistence. The row's own shown-of-total
+ * count (`[data-shown-count]`, same node, criterion 2) is kept
+ * current by `updateShownCount`, run after every fold change
+ * ("Collapse all", a single toggle, a restored fold state) and every
+ * search change (typing, clearing): with no search running it is how
+ * many rows the fold state currently shows (no ancestor `<details>`
+ * closed, `isRowVisible`); while one runs (`searchMatchCount`, set by
+ * `applySearch`) it is the matches themselves, not every row a
+ * match's own path forces open too, which would overstate what the
+ * search found. `../view/treePage.ts` only renders the number the
+ * server's own default fold starts from, for a script-less or
+ * first-paint page.
+ *
  * Without this script a node's title is a plain `<a>` and navigates
  * to the node page; the panel itself is never fetched, so it and its
  * dependency links do not appear, `[data-next-attention]` does
@@ -307,7 +324,10 @@ export const VIEW_APP_SCRIPT = `(function () {
   function attachFoldListeners() {
     var all = document.querySelectorAll("li[data-node] > details");
     for (var i = 0; i < all.length; i++) {
-      all[i].addEventListener("toggle", rememberFoldState);
+      all[i].addEventListener("toggle", function () {
+        rememberFoldState();
+        updateShownCount();
+      });
     }
   }
 
@@ -326,6 +346,65 @@ export const VIEW_APP_SCRIPT = `(function () {
     var stored = loadFoldState();
     if (!stored) return;
     restoreDetailsState(stored.folds || {});
+  }
+
+  /** Whether \`li\`'s own row shows with no search running: no ancestor
+   * \`<details>\` closed (treePage.ts's nesting: a row sits inside its
+   * parent's own \`<details>\`, never its own). What the shown-of-total
+   * count (below) answers "what the fold state shows" with. */
+  function isRowVisible(li) {
+    var p = li.parentElement;
+    while (p) {
+      if (p.tagName === "DETAILS" && !p.open) return false;
+      p = p.parentElement;
+    }
+    return true;
+  }
+
+  /** Set by \`applySearch\` below: the count the row above the tree
+   * shows while a search is running is the matches themselves (node
+   * P5-N075, criterion 2, "the matches reachable"), not every row a
+   * match's own path forces open too, which would overstate what the
+   * search actually found. \`null\` once the box is empty, so
+   * \`updateShownCount\` falls back to the fold state. */
+  var searchMatchCount = null;
+
+  /** Recomputes and shows the row above the tree's shown-of-total
+   * count (node P5-N075, criterion 2): the matches themselves while a
+   * search is running (\`searchMatchCount\`), otherwise how many rows
+   * the fold state currently shows (\`isRowVisible\`). Run after every
+   * fold change ("Collapse all", a single toggle, a restored fold
+   * state) and after every search change (typing, clearing). */
+  function updateShownCount() {
+    var el = document.querySelector("[data-shown-count]");
+    if (!el) return;
+    var total = document.querySelectorAll("li[data-node]").length;
+    var shown;
+    if (searchMatchCount !== null) {
+      shown = searchMatchCount;
+    } else {
+      var rows = document.querySelectorAll("li[data-node]");
+      shown = 0;
+      for (var i = 0; i < rows.length; i++) {
+        if (isRowVisible(rows[i])) shown++;
+      }
+    }
+    el.setAttribute("data-count-shown", String(shown));
+    el.setAttribute("data-count-total", String(total));
+    el.textContent = shown + " of " + total + " shown";
+  }
+
+  /** "Collapse all" (D476, node P5-N075, criterion 1): closes every
+   * node's own \`<details>\` at once — what folds every branch to the
+   * tree's top level, since a row's children sit inside that \`<details>\`
+   * and nowhere else (treePage.ts's nesting) — and keeps the result the
+   * same way a single toggle does (D224): no persistence of its own. */
+  function collapseAll() {
+    if (!document.querySelector("[data-tree]")) return;
+    var all = document.querySelectorAll("li[data-node] > details");
+    for (var i = 0; i < all.length; i++) all[i].open = false;
+    rememberFoldState();
+    updateShownCount();
   }
 
   /** A node's own title or identifier element, with the term
@@ -400,6 +479,8 @@ export const VIEW_APP_SCRIPT = `(function () {
         saveFoldState(preSearchFolds);
       }
       preSearchFolds = null;
+      searchMatchCount = null;
+      updateShownCount();
       return;
     }
     if (preSearchFolds === null) preSearchFolds = detailsState();
@@ -407,11 +488,11 @@ export const VIEW_APP_SCRIPT = `(function () {
       document.querySelectorAll("li[data-node]"),
     );
     var selfMatch = {};
+    searchMatchCount = 0;
     for (var i = 0; i < all.length; i++) {
-      selfMatch[all[i].getAttribute("data-node")] = rowMatchesSearch(
-        all[i],
-        term,
-      );
+      var matches = rowMatchesSearch(all[i], term);
+      selfMatch[all[i].getAttribute("data-node")] = matches;
+      if (matches) searchMatchCount++;
     }
     for (var j = 0; j < all.length; j++) {
       var row = all[j];
@@ -456,6 +537,7 @@ export const VIEW_APP_SCRIPT = `(function () {
       var first = li.firstElementChild;
       if (first && first.tagName === "DETAILS") first.open = true;
     }
+    updateShownCount();
   }
 
   function showChangedBanner() {
@@ -755,6 +837,11 @@ export const VIEW_APP_SCRIPT = `(function () {
       goToNextAttention();
       return;
     }
+    if (target.closest("[data-collapse-all]")) {
+      ev.preventDefault();
+      collapseAll();
+      return;
+    }
     var selector = target.closest("[data-select]");
     if (!selector || !panelContainer()) return;
     if (ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) {
@@ -1021,6 +1108,7 @@ export const VIEW_APP_SCRIPT = `(function () {
         document.body.innerHTML = doc.body.innerHTML;
         restoreDetailsState(folds);
         attachFoldListeners();
+        updateShownCount();
         window.scrollTo(scrollX, scrollY);
         if (treeScrollTop !== null) {
           var newTreePane = document.querySelector(".split>section");
@@ -1147,6 +1235,7 @@ export const VIEW_APP_SCRIPT = `(function () {
   checkChangedSince();
   restoreFoldState();
   attachFoldListeners();
+  updateShownCount();
 
   // The owner's actions (criteria 7-10): one click of a decision's or
   // a node's action form takes over the submit, shows at once that it

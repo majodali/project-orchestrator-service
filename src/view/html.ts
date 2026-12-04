@@ -165,6 +165,10 @@ export const PAGE_CSS = [
   "[data-search]{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 10px}",
   "[data-search] [data-attention-control]{margin:0}",
   "[data-search-input]{flex:1 1 180px;min-width:120px;font-size:14px;padding:6px 10px}",
+  // "Collapse all" and the shown-of-total count (node P5-N075, D476),
+  // the same row.
+  "[data-collapse-all]{font-size:14px;padding:6px 12px}",
+  "[data-shown-count]{margin:0;font-size:13px;color:var(--muted)}",
   "li[data-node][data-search-hidden]{display:none}",
   "li[data-node][data-search-dim]>summary,li[data-node][data-search-dim]>.leaf{opacity:.5}",
   "mark{background:color-mix(in srgb,var(--owner) 40%,transparent);color:inherit;border-radius:2px}",
