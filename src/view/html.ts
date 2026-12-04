@@ -36,6 +36,15 @@ export interface PageCommit extends RepoCoordinates {
    * URL to poll" — the live script then polls
    * `data-version-path` as it did before this node. */
   markerUrl?: string;
+  /** The path the live page posts its visible seconds to (P6-N011,
+   * "The time the view was in focus"), set only on a live page whose
+   * project has `measure.focus.enabled` true. Absent otherwise, which
+   * `pageHeader` below reads as "no path to post to" — the script
+   * posts nothing. */
+  focusPostPath?: string;
+  /** The bucket, in minutes, the live page posts at — set together
+   * with `focusPostPath`. */
+  focusBucketMinutes?: number;
 }
 
 /** What the header of an error page knows: the SHA is absent when the
@@ -475,8 +484,16 @@ export function pageHeader(
     markerUrl === undefined
       ? ""
       : ` data-marker-url="${escapeHtml(markerUrl)}"`;
+  const focusPostPath =
+    "focusPostPath" in commit ? commit.focusPostPath : undefined;
+  const focusBucketMinutes =
+    "focusBucketMinutes" in commit ? commit.focusBucketMinutes : undefined;
+  const focusAttr =
+    focusPostPath === undefined
+      ? ""
+      : ` data-focus-post="${escapeHtml(focusPostPath)}" data-focus-bucket-minutes="${escapeHtml(String(focusBucketMinutes ?? 15))}"`;
   return [
-    `<header data-live="${commit.requestedRef === undefined}" data-version-path="${escapeHtml(versionPath(commit))}"${markerAttr}>`,
+    `<header data-live="${commit.requestedRef === undefined}" data-version-path="${escapeHtml(versionPath(commit))}"${markerAttr}${focusAttr}>`,
     `<p>Repository: <code>${escapeHtml(commit.owner)}/${escapeHtml(commit.repo)}</code></p>`,
     refLine(commit.requestedRef, commit.resolvedRef),
     shaLine,

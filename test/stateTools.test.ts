@@ -1081,6 +1081,154 @@ describe("task_close: showcase (P5-N056)", () => {
   });
 });
 
+describe("task_close: findings (P6-N011, child A, criterion 7)", () => {
+  function findingsState(): State {
+    return {
+      schema: 0,
+      project: "majodali/project-orchestrator",
+      nodes: [
+        node({ id: "P1-N001", title: "The root node", stage: "broken-down" }),
+        node({
+          id: "P1-N002",
+          title: "The executing node",
+          stage: "specified",
+          parent: "P1-N001",
+        }),
+        node({
+          id: "P1-N003",
+          title: "The verifying node",
+          stage: "verifying",
+          parent: "P1-N001",
+        }),
+        node({
+          id: "P1-N004",
+          title: "Verification of The verifying node",
+          kind: "check",
+          stage: "specified",
+          parent: "P1-N003",
+          outcome: "P1-N003 is verified against its outcome.",
+        }),
+      ],
+      tasks: [],
+      decisions: [],
+    };
+  }
+
+  it("records findings on a verify close, each a kind and one line, and counts a close with none as none", async () => {
+    const repo = repoWith(findingsState());
+    const app = appOver(repo);
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N004",
+      step: "verify",
+    });
+    expect(opened.isError).toBeFalsy();
+    const taskId = opened.structuredContent!.taskId as string;
+    const closed = await call(app, "task_close", {
+      taskId,
+      status: "closed",
+      summary: "Verified.",
+      findings: [
+        { kind: "defect", text: "A bug." },
+        { kind: "process", text: "A process gap." },
+      ],
+    });
+    expect(closed.isError).toBeUndefined();
+    const t = stateAtHead(repo).tasks.find((x) => x.id === taskId)!;
+    expect(t.findings).toEqual([
+      { kind: "defect", text: "A bug." },
+      { kind: "process", text: "A process gap." },
+    ]);
+  });
+
+  it("refuses a finding kind outside the project's set, naming the kind and the set; nothing is committed", async () => {
+    const repo = repoWith(findingsState());
+    const app = appOver(repo);
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N004",
+      step: "verify",
+    });
+    const taskId = opened.structuredContent!.taskId as string;
+    const closed = await call(app, "task_close", {
+      taskId,
+      status: "blocked",
+      summary: "One criterion unmet.",
+      findings: [{ kind: "not-a-real-kind", text: "Something." }],
+    });
+    expect(closed.isError).toBe(true);
+    expect(closed.content[0]!.text).toContain("not-a-real-kind");
+    expect(closed.content[0]!.text).toContain("defect");
+    expect(stateAtHead(repo).tasks.find((x) => x.id === taskId)!.status).toBe(
+      "open",
+    );
+  });
+
+  it("refuses findings on any step but verify, naming the step", async () => {
+    const repo = repoWith(findingsState());
+    const app = appOver(repo);
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N002",
+      step: "execute",
+      role: "implementer",
+      summary: "Build it.",
+    });
+    expect(opened.isError).toBeFalsy();
+    const taskId = opened.structuredContent!.taskId as string;
+    const closed = await call(app, "task_close", {
+      taskId,
+      status: "needs-judgment",
+      summary: "Cannot continue.",
+      findings: [{ kind: "defect", text: "A bug." }],
+      asks: [{ question: "What now?", default: "Keep going" }],
+    });
+    expect(closed.isError).toBe(true);
+    expect(closed.content[0]!.text).toContain("execute");
+  });
+
+  it("refuses more than 20 findings", async () => {
+    const repo = repoWith(findingsState());
+    const app = appOver(repo);
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N004",
+      step: "verify",
+    });
+    const taskId = opened.structuredContent!.taskId as string;
+    const findings = Array.from({ length: 21 }, (_, i) => ({
+      kind: "defect",
+      text: `Bug ${i}.`,
+    }));
+    const closed = await call(app, "task_close", {
+      taskId,
+      status: "closed",
+      summary: "Verified.",
+      findings,
+    });
+    expect(closed.isError).toBe(true);
+    expect(stateAtHead(repo).tasks.find((x) => x.id === taskId)!.status).toBe(
+      "open",
+    );
+  });
+
+  it("refuses a finding line over 200 characters", async () => {
+    const repo = repoWith(findingsState());
+    const app = appOver(repo);
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N004",
+      step: "verify",
+    });
+    const taskId = opened.structuredContent!.taskId as string;
+    const closed = await call(app, "task_close", {
+      taskId,
+      status: "closed",
+      summary: "Verified.",
+      findings: [{ kind: "defect", text: "x".repeat(201) }],
+    });
+    expect(closed.isError).toBe(true);
+    expect(stateAtHead(repo).tasks.find((x) => x.id === taskId)!.status).toBe(
+      "open",
+    );
+  });
+});
+
 describe("the store", () => {
   it("retries once when the branch moved, then exhausts its attempts once it keeps moving", async () => {
     const repo = repoWith(sampleState());

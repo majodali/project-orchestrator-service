@@ -24,6 +24,26 @@ export function taskPagePath(owner: string, repo: string, id: string): string {
   return `${projectPath(owner, repo)}/task/${encodeURIComponent(id)}`;
 }
 
+export function focusPostPath(owner: string, repo: string): string {
+  return `${projectPath(owner, repo)}/focus`;
+}
+
+export function nodeAttentionPath(
+  owner: string,
+  repo: string,
+  id: string,
+): string {
+  return `${projectPath(owner, repo)}/node/${encodeURIComponent(id)}/attention`;
+}
+
+export function nodeRevertedPath(
+  owner: string,
+  repo: string,
+  id: string,
+): string {
+  return `${projectPath(owner, repo)}/node/${encodeURIComponent(id)}/reverted`;
+}
+
 export function nodeHref(
   owner: string,
   repo: string,
