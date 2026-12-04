@@ -78,6 +78,7 @@ import {
   ResetStateInvalidError,
   StateStore,
   StateUnreadableError,
+  WriteAttemptsExhaustedError,
   WriteRefusedError,
   type WriteEvent,
   type WriteResult,
@@ -309,8 +310,11 @@ export function describeError(err: unknown): string {
     return `refused: ${err.message}; nothing was committed.\n${findingsText(err.findings)}`;
   }
   if (err instanceof NotFoundError) return err.message;
+  if (err instanceof WriteAttemptsExhaustedError) {
+    return `refused: ${err.message}`;
+  }
   if (err instanceof GitConflictError) {
-    return `${err.message}; the write was retried once and the branch moved again. Read and try again.`;
+    return `${err.message}; the write was retried and the branch kept moving. Read and try again.`;
   }
   if (err instanceof GithubAppNotConfiguredError) return err.message;
   if (err instanceof GithubRateLimitExceededError) return err.message;
@@ -540,6 +544,7 @@ export function registerStateTools(
         writer: getDefaultGitWriter(owner, repo),
         now,
         marker: getDefaultVersionMarker(),
+        getRemainingTimeMs: options.getRemainingTimeMs,
       });
     })();
 
