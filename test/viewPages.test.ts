@@ -275,7 +275,14 @@ describe("the tree page", () => {
 
   it("shows every node in its tree with its mark and identifier, one line each (node P5-N063, C1, criterion 4; node P5-N064, C2, criterion 3)", async () => {
     const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
-    const tree = html.slice(html.indexOf("data-tree"));
+    // Bounded at the panel (node P5-N068, C6): with nothing selected
+    // it now carries the owner's queue, which badges its own nodes
+    // the same way a tree row does, and would otherwise be counted
+    // twice by the open-ended match below.
+    const tree = html.slice(
+      html.indexOf("data-tree"),
+      html.indexOf("<aside data-node-panel"),
+    );
     const ids = [
       "P1-N001",
       "P1-N002",

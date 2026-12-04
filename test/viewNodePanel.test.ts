@@ -77,11 +77,12 @@ function all(html: string, attribute: string): string[] {
 }
 
 describe("the tree page's panel container", () => {
-  it("carries a hidden panel, its fetch base under the path scheme, and a select hook on every title", async () => {
+  it("carries the owner's queue, the panel's fetch base under the path scheme, and a select hook on every title", async () => {
     const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
     expect(html).toContain(
-      `<aside data-node-panel hidden data-panel-base="/view/${OWNER}/${REPO}/api/node/" data-changed-since-base="/view/${OWNER}/${REPO}/api/changed-since/">`,
+      `<aside data-node-panel data-panel-base="/view/${OWNER}/${REPO}/api/node/" data-changed-since-base="/view/${OWNER}/${REPO}/api/changed-since/">`,
     );
+    expect(html).toContain("data-owner-queue");
     expect(html).toContain(`data-select="P1-N001"`);
     // The split layout holds the tree and the panel beside each other.
     expect(html.indexOf('<div class="split">')).toBeLessThan(
@@ -90,6 +91,56 @@ describe("the tree page's panel container", () => {
     expect(html.indexOf("data-plan")).toBeLessThan(
       html.indexOf("<aside data-node-panel"),
     );
+  });
+});
+
+describe("the owner's queue in the empty panel (node P5-N068, C6)", () => {
+  it("lists every open decision, every start waiting on approval and every held node, each a link that selects its node", async () => {
+    const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
+    const queueAt = html.indexOf("data-owner-queue");
+    const queue = html.slice(queueAt, html.indexOf("</aside>", queueAt));
+    // D001 is the only open decision on a node (D002 names none, RU-001
+    // is already closed): the panel's own section counts it, naming
+    // its node, P1-N003.
+    expect(queue).toContain('data-queue-count="decisions">1<');
+    expect(queue.slice(queue.indexOf('data-queue-list="decisions"'))).toContain(
+      'data-select="P1-N003"',
+    );
+    // P1-N008 is the only node ready but waiting on the owner's
+    // go-ahead (`start: "approve"`, no hold of its own).
+    expect(queue).toContain('data-queue-count="approval">1<');
+    expect(queue.slice(queue.indexOf('data-queue-list="approval"'))).toContain(
+      'data-select="P1-N008"',
+    );
+    // P1-N003 (held gated) and P1-N007 (held blocked) are the two
+    // held nodes; P2-N001 is parked, not held, and stays out.
+    expect(queue).toContain('data-queue-count="held">2<');
+    const held = queue.slice(queue.indexOf('data-queue-list="held"'));
+    expect(held).toContain('data-select="P1-N003"');
+    expect(held).toContain('data-select="P1-N007"');
+    expect(held).not.toContain('data-select="P2-N001"');
+  });
+
+  it("counts held and waiting-on-approval over work nodes only, like the status chips (a check node counts in no total)", async () => {
+    const state = sampleState();
+    state.nodes.push(
+      node({
+        id: "P1-N009",
+        title: "A check node also held, for this test alone",
+        kind: "check",
+        stage: "specified",
+        parent: "P1-N001",
+        hold: { kind: "gated", reason: "a question raised at verification" },
+      }),
+    );
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), `/view/${OWNER}/${REPO}`);
+    const queueAt = html.indexOf("data-owner-queue");
+    const queue = html.slice(queueAt, html.indexOf("</aside>", queueAt));
+    expect(queue).toContain('data-queue-count="held">2<');
+    expect(queue).not.toContain('data-select="P1-N009"');
   });
 });
 

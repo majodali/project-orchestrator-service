@@ -536,6 +536,64 @@ export function renderNodePanel(
   ].join("\n");
 }
 
+/** The panel's content with nothing selected (node P5-N068, C6, "The
+ * owner's queue in the empty panel"): every open decision, every
+ * start waiting on approval and every held node, each a link that
+ * selects its node — "what the owner has to act on" (the plan and the
+ * specification, "The panel"). One row per decision, even when two
+ * name the same node: the counts are over decisions and nodes, not
+ * over distinct nodes. A decision on no node has no node to link, so
+ * it is left to the tree's own project-decisions section
+ * (../view/treePage.ts); a decision on a hidden check node still
+ * links to it, since the panel opens any node's id regardless of
+ * whether the tree shows its row. "Waiting on approval" and "held"
+ * are counted over work nodes only, the convention the status chips
+ * and the index page's own counts already use (a check node counts
+ * in no total): a check node's own hold is either an owner's question
+ * (gated, left to the node it verifies, which is itself not held) or
+ * a failed verification handed back for automatic rework (blocked),
+ * neither of which is this queue's business. */
+export function renderOwnerQueue(state: State): string {
+  const byId = nodesById(state);
+  const classes = classifyAll(state);
+
+  const decisionRows = state.decisions
+    .filter((d) => d.chosen === null && d.node !== null)
+    .map((d) => byId.get(d.node!))
+    .filter((n): n is Node => n !== undefined)
+    .map((n) => nodeSelectLink(n, classes.get(n.id)!));
+
+  const approvalRows = state.nodes
+    .filter(
+      (n) =>
+        n.kind !== "check" && n.hold === null && classes.get(n.id) === "gated",
+    )
+    .map((n) => nodeSelectLink(n, classes.get(n.id)!));
+
+  const heldRows = state.nodes
+    .filter((n) => n.kind !== "check" && n.hold !== null)
+    .map((n) => nodeSelectLink(n, classes.get(n.id)!));
+
+  const group = (label: string, key: string, rows: string[]): string =>
+    [
+      `<section data-queue-group="${key}">`,
+      `<h2>${escapeHtml(label)} <span class="dcount" data-queue-count="${key}">${rows.length}</span></h2>`,
+      rows.length > 0
+        ? `<ul class="plain" data-queue-list="${key}">${rows.join("")}</ul>`
+        : `<p class="note" data-empty>None.</p>`,
+      "</section>",
+    ].join("\n");
+
+  return [
+    '<div class="panel" data-node-panel-content data-owner-queue>',
+    "<h1>The owner's queue</h1>",
+    group("Open decisions", "decisions", decisionRows),
+    group("Starts waiting on approval", "approval", approvalRows),
+    group("Held", "held", heldRows),
+    "</div>",
+  ].join("\n");
+}
+
 /** The panel's answer for an ID the state at this commit does not
  * name, or a project outside this deployment: a short fragment the
  * script shows in place of the panel (V9's node-page rule, carried to

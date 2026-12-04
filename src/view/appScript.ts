@@ -65,8 +65,11 @@
  * the tree in place of a navigation to the node page. A modified
  * click (a modifier key, a non-primary button) is left alone, so
  * opening a node in a new tab still works. `[data-panel-close]`
- * clears the panel. A poll's `replacePage` keeps the open panel
- * across the swap by re-fetching it once the new body is in.
+ * restores the panel's own starting content, the owner's queue (node
+ * P5-N068, C6), kept from the page's own load and refreshed whenever
+ * a poll replaces the whole page with nothing selected. A poll's
+ * `replacePage` keeps the open panel across the swap by re-fetching
+ * it once the new body is in.
  *
  * The project select at the top of every project-scoped page
  * (`[data-project-select]`, ../html.ts, node P5-N048, criterion 3):
@@ -564,6 +567,16 @@ export const VIEW_APP_SCRIPT = `(function () {
     return document.querySelector("[data-node-panel]");
   }
 
+  /** The owner's queue (node P5-N068, C6), as the server rendered it
+   * with nothing selected: captured once, here, before anything else
+   * on the page runs, and refreshed by \`replaceWholePage\` whenever a
+   * poll swaps in a fresh one with nothing selected, so
+   * \`closePanel\`'s restore stays no staler than the last such swap. */
+  var ownerQueueHtml = (function () {
+    var panel = panelContainer();
+    return panel ? panel.innerHTML : "";
+  })();
+
   function markSelected(id) {
     var rows = document.querySelectorAll("li[data-node].selected");
     for (var i = 0; i < rows.length; i++) rows[i].classList.remove("selected");
@@ -678,7 +691,6 @@ export const VIEW_APP_SCRIPT = `(function () {
     var panel = panelContainer();
     var base = panel && panel.getAttribute("data-panel-base");
     if (!panel || !base) return;
-    panel.removeAttribute("hidden");
     panel.setAttribute("data-selected", id);
     markSelected(id);
     highlightDependencies(id);
@@ -779,9 +791,8 @@ export const VIEW_APP_SCRIPT = `(function () {
   function closePanel() {
     var panel = panelContainer();
     if (!panel) return;
-    panel.setAttribute("hidden", "");
     panel.removeAttribute("data-selected");
-    panel.innerHTML = "";
+    panel.innerHTML = ownerQueueHtml;
     markSelected(null);
     clearDependencyHighlight();
   }
@@ -1114,7 +1125,16 @@ export const VIEW_APP_SCRIPT = `(function () {
           var newTreePane = document.querySelector(".split>section");
           if (newTreePane) newTreePane.scrollTop = treeScrollTop;
         }
-        if (selected) selectNode(selected);
+        if (selected) {
+          selectNode(selected);
+        } else {
+          // Nothing was selected: the fresh body's own panel already
+          // holds a current owner's queue, kept here for the next
+          // close (criterion 16's outcome stays true after a swap,
+          // not only at first load).
+          var freshPanel = panelContainer();
+          if (freshPanel) ownerQueueHtml = freshPanel.innerHTML;
+        }
         checkChangedSince();
       })
       .catch(function () {
