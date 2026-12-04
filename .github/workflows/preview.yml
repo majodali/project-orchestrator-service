@@ -187,6 +187,10 @@ jobs:
           GITHUB_APP_PRIVATE_KEY_SECRET_NAME: ${{ vars.PREVIEW_SERVICE_GITHUB_APP_PRIVATE_KEY_SECRET_NAME }}
           VIEW_TOKEN_SECRET_NAME: ${{ vars.PREVIEW_VIEW_TOKEN_SECRET_NAME }}
           MCP_PROJECTS: ${{ vars.PREVIEW_MCP_PROJECTS }}
+          # node P2-N196 — the preview's own fixture project (D150) is
+          # the one project this stack may reset; production's own
+          # deploy.yml sets this nowhere (criterion 11).
+          RESETTABLE_PROJECTS: ${{ vars.PREVIEW_MCP_PROJECTS }}
         run: ./scripts/deploy.sh
 
       - name: Read stack outputs
@@ -299,3 +303,18 @@ jobs:
           AUTH_TOKEN_SECRET_NAME: ${{ vars.PREVIEW_AUTH_TOKEN_SECRET_NAME }}
           MCP_PROJECT: ${{ vars.PREVIEW_MCP_PROJECTS }}
         run: ./scripts/preview-firedfor-check.sh
+
+      # ---- Criterion 12 of node P2-N196 (docs/specs/p2-n121-preview-
+      # reservation.md): after `live` is promoted and after the
+      # endpoint and firedFor checks above (F7), resets the fixture
+      # project to scripts/preview-reset-state.json, so every preview
+      # deploy — dispatched or scheduled — leaves it there for the
+      # next exercise, D293's repair by hand not needed again.
+      - name: Reset the fixture project to its reset state
+        if: steps.gate.outputs.skip != 'true'
+        env:
+          ENDPOINT: ${{ steps.stack-outputs.outputs.endpoint }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          AUTH_TOKEN_SECRET_NAME: ${{ vars.PREVIEW_AUTH_TOKEN_SECRET_NAME }}
+          MCP_PROJECT: ${{ vars.PREVIEW_MCP_PROJECTS }}
+        run: ./scripts/preview-reset.sh

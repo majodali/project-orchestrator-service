@@ -1,0 +1,103 @@
+{
+  "schema": 0,
+  "project": "majodali/orchestrator-preview",
+  "nodes": [
+    {
+      "id": "P1-N001",
+      "kind": "work",
+      "title": "The fixture plan this preview exercises",
+      "outcome": "The fixture carries one leaf offering each step a preview exercise needs, reset by every preview deploy (P2-N196).",
+      "stage": "broken-down",
+      "parent": null,
+      "repository": null,
+      "after": [],
+      "hold": null,
+      "start": "auto",
+      "nextStep": "execute",
+      "docs": {
+        "plan": null,
+        "spec": null
+      },
+      "done": null,
+      "note": "The fixture's own root (D293's reset state)."
+    },
+    {
+      "id": "P1-N002",
+      "kind": "work",
+      "title": "Fixture leaf for a write",
+      "outcome": null,
+      "stage": "identified",
+      "parent": "P1-N001",
+      "repository": null,
+      "after": [],
+      "hold": null,
+      "start": "auto",
+      "nextStep": "execute",
+      "docs": {
+        "plan": null,
+        "spec": null
+      },
+      "done": null,
+      "note": "Offers plan, to a planner exercise (docs/runbook.md, O-prev-7)."
+    },
+    {
+      "id": "P1-N003",
+      "kind": "work",
+      "title": "Fixture leaf offering break down",
+      "outcome": "A fixture leaf a planner takes break down on.",
+      "stage": "specified",
+      "parent": "P1-N001",
+      "repository": null,
+      "after": [],
+      "hold": null,
+      "start": "auto",
+      "nextStep": "break down",
+      "docs": {
+        "plan": null,
+        "spec": null
+      },
+      "done": null,
+      "note": null
+    },
+    {
+      "id": "P1-N004",
+      "kind": "work",
+      "title": "Fixture leaf claimed in another repository",
+      "outcome": null,
+      "stage": "identified",
+      "parent": "P1-N001",
+      "repository": "majodali/project-orchestrator-service",
+      "after": [],
+      "hold": null,
+      "start": "auto",
+      "nextStep": "execute",
+      "docs": {
+        "plan": null,
+        "spec": null
+      },
+      "done": null,
+      "note": null
+    },
+    {
+      "id": "P1-N005",
+      "kind": "work",
+      "title": "Fixture leaf offering execute",
+      "outcome": "A fixture leaf an implementer takes execute on.",
+      "stage": "specified",
+      "parent": "P1-N001",
+      "repository": null,
+      "after": [],
+      "hold": null,
+      "start": "auto",
+      "nextStep": "execute",
+      "docs": {
+        "plan": null,
+        "spec": null
+      },
+      "done": null,
+      "note": null
+    }
+  ],
+  "tasks": [],
+  "decisions": []
+}

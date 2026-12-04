@@ -1160,6 +1160,107 @@ describe("the store", () => {
   });
 });
 
+describe("project_reset (P2-N196)", () => {
+  const RESET_PROJECT = "majodali/project-orchestrator";
+
+  function resetDocument(): string {
+    return stateJson({
+      schema: 0,
+      project: RESET_PROJECT,
+      nodes: [
+        node({
+          id: "P1-N900",
+          title: "A freshly reset fixture leaf",
+          stage: "specified",
+          outcome: "What a reset document puts back.",
+        }),
+      ],
+      tasks: [],
+      decisions: [],
+    });
+  }
+
+  it("refuses when RESETTABLE_PROJECTS is unset, naming it, nothing committed (criterion 10/11)", async () => {
+    const repo = repoWith(sampleState());
+    const app = appOver(repo);
+    const result = await call(app, "project_reset", {
+      repository: RESET_PROJECT,
+      state: resetDocument(),
+      session: "session_reset",
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content[0]!.text).toContain("RESETTABLE_PROJECTS");
+    expect(repo.commits).toHaveLength(0);
+  });
+
+  it("refuses a project not on RESETTABLE_PROJECTS, naming it, nothing committed", async () => {
+    process.env.RESETTABLE_PROJECTS = "majodali/some-other-project";
+    const repo = repoWith(sampleState());
+    const app = appOver(repo);
+    const result = await call(app, "project_reset", {
+      repository: RESET_PROJECT,
+      state: resetDocument(),
+      session: "session_reset",
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content[0]!.text).toContain(RESET_PROJECT);
+    expect(repo.commits).toHaveLength(0);
+  });
+
+  it("refuses a repository other than this endpoint's own, naming both, nothing committed", async () => {
+    process.env.RESETTABLE_PROJECTS = RESET_PROJECT;
+    const repo = repoWith(sampleState());
+    const app = appOver(repo);
+    const result = await call(app, "project_reset", {
+      repository: "majodali/a-different-project",
+      state: resetDocument(),
+      session: "session_reset",
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content[0]!.text).toContain(RESET_PROJECT);
+    expect(result.content[0]!.text).toContain("majodali/a-different-project");
+    expect(repo.commits).toHaveLength(0);
+  });
+
+  it("refuses a document that does not validate, naming the findings, nothing committed", async () => {
+    process.env.RESETTABLE_PROJECTS = RESET_PROJECT;
+    const repo = repoWith(sampleState());
+    const app = appOver(repo);
+    const result = await call(app, "project_reset", {
+      repository: RESET_PROJECT,
+      state: "not json",
+      session: "session_reset",
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content[0]!.text).toContain("does not validate");
+    expect(repo.commits).toHaveLength(0);
+  });
+
+  it("commits the given document over a base state that does not validate, with a fresh current-month journal line (criterion 9)", async () => {
+    process.env.RESETTABLE_PROJECTS = RESET_PROJECT;
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", "not json at all");
+    const app = appOver(repo);
+
+    const result = await call(app, "project_reset", {
+      repository: RESET_PROJECT,
+      state: resetDocument(),
+      session: "session_reset",
+    });
+
+    expect(result.isError).toBeUndefined();
+    expect(repo.commits).toHaveLength(1);
+    const written = stateAtHead(repo);
+    expect(written.nodes[0]!.id).toBe("P1-N900");
+    const journalLines = repo.commits[0]!.files.get(journalPathFor(NOW))!
+      .trim()
+      .split("\n");
+    expect(journalLines).toHaveLength(1);
+    expect(JSON.parse(journalLines[0]!).session).toBe("session_reset");
+  });
+});
+
 /** `task_next`'s `firedFor` (P2-N122): the node and step a fired
  * session was fired for, matched on its own session identifier
  * against the journal's `fired-session` lines, answered first while
