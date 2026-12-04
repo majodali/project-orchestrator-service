@@ -28,13 +28,24 @@
  *   POST /view/<owner>/<repo>/decision/<decision ID>/close  the
  *        owner's answer to an open decision, committed through that
  *        project's store alone (milestone 4; P2-N057, criterion 5)
+ *   POST /view/<owner>/<repo>/decision/<decision ID>/discuss  "Discuss
+ *        with the assistant" (node P5-N051): posts one wake comment
+ *        naming the decision to the mailbox a session has registered,
+ *        and records the call in the journal alone — never a write of
+ *        orchestration/state.json, and never closes, changes or gates
+ *        the decision
  *   POST /view/<owner>/<repo>/node/<node ID>/action  one lifecycle
  *        action on a node (approve its start, lift its hold, accept
  *        its review), committed through that project's store alone
  *   GET  /view/<owner>/<repo>/version  that project's default branch's
  *        SHA, for a live page's script to poll (P2-N057; the interval,
  *        P5-N002, criterion 1); answered from a short per-project
- *        memory (VERSION_CACHE_MS, below)
+ *        memory (VERSION_CACHE_MS, below), or, for the safety poll's
+ *        own slower and independent `?poll=safety` request (node
+ *        P2-N025, C3), from a separate per-project memory fresh for
+ *        `SAFETY_POLL_MS` instead — one cache every open tab's own
+ *        timer reads, so the route's GitHub calls stay flat whatever
+ *        the number of tabs (criterion 6)
  *   GET  /view/app.js  the view's one first-party script
  *        (src/view/appScript.ts), served with a script content type
  *   GET  /view/go  the project select's own target (node P5-N048,
@@ -99,7 +110,7 @@
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import { getCookie } from "hono/cookie";
 
-import { VIEW_APP_SCRIPT } from "./appScript.js";
+import { SAFETY_POLL_MS, VIEW_APP_SCRIPT } from "./appScript.js";
 import { changedNodesSince } from "../model/check.js";
 import {
   NODE_ACTIONS,
@@ -126,15 +137,27 @@ import {
   getDefaultGitWriter,
   getDefaultPullRequestDetails,
   getDefaultPullRequests,
+  getDefaultShowcaseFiles,
+  isGithubAllowanceLow,
 } from "../planRegister/defaultFetcher.js";
+import {
+  flushPendingCheckSkips,
+  recordSkippedCheck,
+} from "../fire/checkSkip.js";
 import { findProject, loadProjectList, parseProjectId } from "../projects.js";
 import type { Project } from "../projects.js";
+import {
+  defaultMarkerOrigin,
+  getDefaultVersionMarker,
+} from "../marker/default.js";
+import type { VersionMarker } from "../marker/default.js";
 import { GitConflictError, GitWriteError } from "../planRegister/gitWriter.js";
 import type { CommitReader } from "../planRegister/registerFetcher.js";
 import {
   FileTooLargeError,
   GithubFetchError,
 } from "../planRegister/registerFetcher.js";
+import { GithubRateLimitExceededError } from "../planRegister/githubRateLimit.js";
 import type { CommitChecks } from "../planRegister/commitChecks.js";
 import {
   NotMergeableError,
@@ -143,8 +166,16 @@ import {
   ensureMerged,
   mergeableStateReason,
   mergeRefusalRawText,
+  parsePullRequestRef,
   type PullRequests,
 } from "../planRegister/pullRequests.js";
+import {
+  ShowcaseFileNotFoundError,
+  ShowcaseFileTooLargeError,
+  SHOWCASE_MAX_BYTES,
+  type ShowcaseFileReader,
+} from "../planRegister/showcaseFiles.js";
+import { showcasePathProblem, type ShowcaseEntry } from "../model/schema.js";
 import type {
   PullRequestDetails,
   PullRequestDetailsAnswer,
@@ -164,6 +195,7 @@ import {
   appendMergeWatchLines,
   runFireCheck,
   runMergeWatchCheck,
+  type FireCheckPreRead,
   type FireRuntime,
 } from "../fire/run.js";
 import { renderIndexPage, type ProjectRow } from "./indexPage.js";
@@ -182,20 +214,24 @@ import {
   type FailedWatch,
 } from "./mergeWatchFailures.js";
 import {
+  latestRegisteredMailbox,
   liveWatchesForNode,
   parseWatchJournal,
   type LiveWatch,
 } from "../watch/ledger.js";
+import { discussDecision } from "../wake/decisionDiscuss.js";
+import { getDefaultMailboxComments } from "../wake/default.js";
+import type { MailboxComments } from "../wake/mailboxComment.js";
 import {
   PROJECT_GO_PATH,
   VIEW_APP_SCRIPT_PATH,
-  VIEW_SECURITY_HEADERS,
   escapeHtml,
   pageHeader,
   pageShell,
   projectSelect,
   sourceLine,
   viewLink,
+  viewSecurityHeaders,
 } from "./html.js";
 import { renderNodeMain, renderNodePage } from "./nodePage.js";
 import {
@@ -207,6 +243,7 @@ import {
   nodePagePath,
   projectPath,
   taskPagePath,
+  VIEW_SESSION,
   type PullRequestPanelInfo,
 } from "./parts.js";
 import { STATE_PATH, stateAtPage } from "./stateRead.js";
@@ -216,6 +253,8 @@ import { buildSkeleton } from "./treeSkeleton.js";
 import {
   VIEW_COOKIE_NAME,
   loadViewTokenConfig,
+  signShowcaseToken,
+  verifyShowcaseToken,
   verifyViewCookie,
   viewCookieHeader,
   viewTokenMatches,
@@ -234,6 +273,15 @@ export interface ProjectOverride {
   pullRequestDetails?: PullRequestDetails;
   checks?: CommitChecks;
   fire?: FireRuntime;
+  /** Test-only: the mailbox comment client (P5-N051, "Discuss with
+   * the assistant"). Production uses the App. */
+  mailboxComments?: MailboxComments;
+  /** Test-only: the version marker (node P2-N025, C3). Production
+   * builds one over the configured bucket, or serves no marker URL
+   * and writes none when `STATE_BUCKET_NAME` is unset
+   * (src/marker/default.ts). */
+  marker?: VersionMarker;
+  showcaseFiles?: ShowcaseFileReader;
 }
 
 export interface ViewOptions {
@@ -261,22 +309,43 @@ export interface ViewOptions {
    * from the written-to project. A test that gives neither this nor a
    * working project skips it, firing nothing. */
   fire?: FireRuntime;
+  /** Test-only: the mailbox comment client (P5-N051), for a project
+   * no `projects` entry overrides. Production uses the App, keyed by
+   * the mailbox's own repository (never necessarily this view's own
+   * project). */
+  mailboxComments?: (owner: string, repo: string) => MailboxComments;
   /** Test-only: per-project overrides, for a test over more than one
    * project (P2-N057). */
   projects?: ProjectOverride[];
+  /** Test-only: the version marker (node P2-N025, C3). Serves every
+   * project a `projects` entry does not name, the same way `store`
+   * above does. Production builds one over the configured bucket. */
+  marker?: VersionMarker;
+  /** Test-only: the showcase file reader (P5-N056). Production uses
+   * the App. Not per-project: it takes `owner`/`repo` on each call. */
+  showcaseFiles?: ShowcaseFileReader;
 }
 
 const SIGN_IN_PATH = "/view/sign-in";
-/** The journal's `session` for a write made in the view. */
-const VIEW_SESSION = "the owner, in the view";
 const DECISION_CLOSE = /^\/view\/[^/]+\/[^/]+\/decision\/[^/]+\/close$/;
+const DECISION_DISCUSS = /^\/view\/[^/]+\/[^/]+\/decision\/[^/]+\/discuss$/;
 const NODE_ACTION = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/action$/;
 const SHA = /^[0-9a-f]{40}$/;
+/** A showcase content path (P5-N056, criterion 3): authenticated by
+ * its own signed token, never the view cookie, so a sandboxed entry's
+ * own requests — which a sandboxed document's opaque origin keeps the
+ * cookie off (viewAuth.ts's `signShowcaseToken` doc comment) — still
+ * reach it; excluded from `cookieGuard` and from `securityHeaders`'s
+ * fixed policy, which the route sets its own narrower one instead of. */
+const SHOWCASE_FILE = /^\/view\/[^/]+\/[^/]+\/showcase\//;
 
 /** The paths that accept `POST`. */
 function acceptsPost(path: string): boolean {
   return (
-    path === SIGN_IN_PATH || DECISION_CLOSE.test(path) || NODE_ACTION.test(path)
+    path === SIGN_IN_PATH ||
+    DECISION_CLOSE.test(path) ||
+    DECISION_DISCUSS.test(path) ||
+    NODE_ACTION.test(path)
   );
 }
 
@@ -300,7 +369,7 @@ function nowSeconds(now: () => Date): number {
 function htmlResponse(
   c: Context,
   html: string,
-  status: 200 | 400 | 401 | 403 | 404 | 405 | 409 | 422 | 500 | 502,
+  status: 200 | 400 | 401 | 403 | 404 | 405 | 409 | 422 | 429 | 500 | 502,
 ): Response {
   return c.html(html, status);
 }
@@ -403,9 +472,11 @@ function errorPage(
   const pageStatus =
     underlying instanceof GithubAppNotConfiguredError
       ? 500
-      : status === 404 || status === 422
-        ? 404
-        : 502;
+      : underlying instanceof GithubRateLimitExceededError
+        ? 429
+        : status === 404 || status === 422
+          ? 404
+          : 502;
   return htmlResponse(c, pageShell("Read failed", body), pageStatus);
 }
 
@@ -450,6 +521,65 @@ function notFoundPage(
   return htmlResponse(c, pageShell("Not found", body), 404);
 }
 
+/** The content type a showcase entry's extension gives (P5-N056,
+ * criterion 2); an extension not named here is served generically,
+ * never guessed from its bytes. */
+const SHOWCASE_CONTENT_TYPES: Readonly<Record<string, string>> = {
+  html: "text/html; charset=utf-8",
+  htm: "text/html; charset=utf-8",
+  svg: "image/svg+xml",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  pdf: "application/pdf",
+  txt: "text/plain; charset=utf-8",
+  md: "text/markdown; charset=utf-8",
+  json: "application/json; charset=utf-8",
+  css: "text/css; charset=utf-8",
+  csv: "text/csv; charset=utf-8",
+  log: "text/plain; charset=utf-8",
+};
+
+/** The extensions criterion 3 sandboxes: a script in either can run in
+ * a browser that opens it, html as itself and svg embedded as an
+ * image or opened directly (both can carry `<script>`). */
+const SHOWCASE_SANDBOXED_EXTENSIONS: ReadonlySet<string> = new Set([
+  "html",
+  "htm",
+  "svg",
+]);
+
+function showcaseExtension(path: string): string {
+  const i = path.lastIndexOf(".");
+  return i === -1 ? "" : path.slice(i + 1).toLowerCase();
+}
+
+function showcaseContentType(path: string): string {
+  return (
+    SHOWCASE_CONTENT_TYPES[showcaseExtension(path)] ??
+    "application/octet-stream"
+  );
+}
+
+function showcaseDirOf(path: string): string {
+  const i = path.lastIndexOf("/");
+  return i === -1 ? "" : path.slice(0, i);
+}
+
+/** Whether `path` is one this task's showcase may serve (P5-N056,
+ * criteria 2 and 4): one of its own entries, or a sibling in the same
+ * folder as one of them, so a report may show its own pictures. */
+function showcasePathServable(
+  entries: readonly ShowcaseEntry[],
+  path: string,
+): boolean {
+  return entries.some(
+    (e) => e.path === path || showcaseDirOf(e.path) === showcaseDirOf(path),
+  );
+}
+
 /** How long a project's version answers from memory before it reads
  * the repository again (section 3: several tabs cost one read).
  * Paired with `appScript.ts`'s `POLL_MS` so a commit shows within
@@ -468,6 +598,14 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   const now = options.now ?? (() => new Date());
   const cache = new ShaPathCache();
   const versionCache = new Map<string, { sha: string; at: number }>();
+  /** The safety poll's own cache (node P2-N025, C3, criterion 6):
+   * keyed by project alone, never by tab or session, and fresh for
+   * `SAFETY_POLL_MS`, not `VERSION_CACHE_MS`. Every open tab runs its
+   * own `SAFETY_POLL_MS` timer (appScript.ts), each on its own clock,
+   * but all of them read this one cache, so the route's own GitHub
+   * reads stay at criterion 8's bound — "120 an hour however many
+   * tabs are open" — rather than scaling with the number of tabs. */
+  const safetyVersionCache = new Map<string, { sha: string; at: number }>();
 
   function projectList(): ReturnType<typeof loadProjectList> {
     return loadProjectList(process.env);
@@ -519,6 +657,18 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     options.reader ??
     getDefaultCommitReader(owner, repo);
 
+  /** The version marker (node P2-N025, C3): `undefined` for an
+   * unconfigured deployment, same as `getDefaultVersionMarker` itself
+   * (src/marker/default.ts) — every caller here already treats
+   * `undefined` as "serve/write no marker". */
+  const projectMarkerFn = (
+    owner: string,
+    repo: string,
+  ): VersionMarker | undefined =>
+    overrideFor(owner, repo)?.marker ??
+    options.marker ??
+    getDefaultVersionMarker();
+
   const projectStoreFn = (owner: string, repo: string): StateStore =>
     overrideFor(owner, repo)?.store ??
     options.store ??
@@ -526,6 +676,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       reader: projectReader(owner, repo),
       writer: getDefaultGitWriter(owner, repo),
       now,
+      marker: projectMarkerFn(owner, repo),
     });
 
   /** The project's merge rule setting at a commit, for rendering only
@@ -548,6 +699,29 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     }
   };
 
+  /** The marker's presigned URL for a live page (node P2-N025, C3),
+   * or `undefined` with nothing read or written: no marker configured
+   * for this project, or minting the URL failed — either way the
+   * page still renders, and its script polls
+   * `/view/<owner>/<repo>/version` instead (src/view/appScript.ts),
+   * exactly as every page did before this node. */
+  async function markerUrlFor(
+    owner: string,
+    repo: string,
+  ): Promise<string | undefined> {
+    const marker = projectMarkerFn(owner, repo);
+    if (!marker) return undefined;
+    try {
+      return await marker.presignedUrl(owner, repo);
+    } catch (err) {
+      console.error(
+        "version marker presign failed:",
+        err instanceof Error ? err.message : String(err),
+      );
+      return undefined;
+    }
+  }
+
   const projectPullRequestsFn = (owner: string, repo: string): PullRequests =>
     overrideFor(owner, repo)?.pullRequests ??
     options.pullRequests ??
@@ -560,6 +734,36 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     overrideFor(owner, repo)?.pullRequestDetails ??
     options.pullRequestDetails ??
     getDefaultPullRequestDetails(owner, repo);
+
+  /** The showcase file reader (P5-N056): not keyed by the project's
+   * own `owner`/`repo` the way the functions above are — a showcase's
+   * files live wherever its task's pull request opened, read by
+   * `owner`/`repo` on each call instead (showcaseFiles.ts). */
+  const showcaseFilesFn = (owner: string, repo: string): ShowcaseFileReader =>
+    overrideFor(owner, repo)?.showcaseFiles ??
+    options.showcaseFiles ??
+    getDefaultShowcaseFiles();
+
+  /** The node panel's link for one showcase entry (P5-N056): `undefined`
+   * when the view token itself is unreadable, which `configGuard`
+   * already refused the whole request over before any page runs this
+   * far, so that is only ever defence in depth here. */
+  function showcaseLinkFor(
+    owner: string,
+    repo: string,
+  ): ((taskId: string, path: string) => string) | undefined {
+    const config = loadViewTokenConfig();
+    if (!config.ok) return undefined;
+    return (taskId: string, path: string): string =>
+      showcaseLinkPath(
+        config.viewToken,
+        owner,
+        repo,
+        taskId,
+        path,
+        nowSeconds(now),
+      );
+  }
 
   /** A node's own pull requests, read the same way a verify claim's
    * answer reads them (P2-N087), for the node panel's tasks section
@@ -632,6 +836,20 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   // a test with neither `fire` nor a working project, must still serve
   // every other route rather than throw out of a write that already
   // committed.
+  /** The mailbox comment client for one repository (P5-N051): a
+   * project's own override first, then the deployment-wide test
+   * override, then the App — the same fallback order `fireRuntimeFn`
+   * gives its own runtime. The mailbox named by a "Discuss with the
+   * assistant" click can be in any repository, not necessarily this
+   * view's own project, so this is keyed by the mailbox's own
+   * `owner`/`repo`, read off the registered ref, not the page's. */
+  function mailboxCommentsFn(owner: string, repo: string): MailboxComments {
+    const override = overrideFor(owner, repo)?.mailboxComments;
+    if (override) return override;
+    if (options.mailboxComments) return options.mailboxComments(owner, repo);
+    return getDefaultMailboxComments(owner, repo);
+  }
+
   function fireRuntimeFn(owner: string, repo: string): FireRuntime | undefined {
     const override = overrideFor(owner, repo)?.fire;
     if (override) return override;
@@ -647,13 +865,24 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
    * `src/stateTools.ts`'s `checkFire` does after a session's tool
    * call (design 1: these are writes too), against the one project the
    * write landed in (P2-N057, criterion 5). Never lets a fire-check
-   * failure affect the write that already committed. */
+   * failure affect the write that already committed.
+   *
+   * Skipped first when GitHub's allowance is low (node P2-N179,
+   * criterion 3, "the view's background reads are skipped first"): no
+   * GitHub call of its own, the skip is only noted in memory and
+   * journalled on a later write (`checkSkip.ts`). */
   const checkFire = async (owner: string, repo: string): Promise<void> => {
     const runtime = fireRuntimeFn(owner, repo);
     if (!runtime) return;
     const store = projectStoreFn(owner, repo);
+    if (isGithubAllowanceLow()) {
+      recordSkippedCheck("fire", "github-rate-limit-low", runtime.now());
+      return;
+    }
+    await flushPendingCheckSkips(store);
+    let preRead: FireCheckPreRead | null = null;
     try {
-      await runFireCheck(store, runtime, { session: VIEW_SESSION });
+      preRead = await runFireCheck(store, runtime, { session: VIEW_SESSION });
     } catch (err) {
       console.error(
         "fire check failed:",
@@ -662,9 +891,17 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     }
     // The merge watch (P2-N080): its own export, run at this same
     // place, guarded on its own and never behind the fire settings'
-    // `enabled` (F7).
+    // `enabled` (F7). `preRead` saves this check its own head
+    // resolution and state read when the fire check above left one
+    // (P2-N179, criterion 2).
     try {
-      await runMergeWatchCheck(store, runtime, { session: VIEW_SESSION });
+      await runMergeWatchCheck(
+        store,
+        runtime,
+        { session: VIEW_SESSION },
+        undefined,
+        preRead ?? undefined,
+      );
     } catch (err) {
       console.error(
         "merge watch check failed:",
@@ -760,11 +997,20 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   }
 
   // Headers first, so every `/view` response carries them, refusals
-  // and errors included (V11).
+  // and errors included (V11). `connect-src` widens by one origin
+  // (node P2-N025, C3) only when a marker bucket is configured: the
+  // live script's own fetch of the presigned marker URL names that
+  // bucket's host, not this response's own origin.
   const securityHeaders: MiddlewareHandler = async (c, next) => {
-    if (!isViewPath(c.req.path)) return next();
+    if (!isViewPath(c.req.path) || SHOWCASE_FILE.test(c.req.path)) {
+      return next();
+    }
     await next();
-    for (const [name, value] of Object.entries(VIEW_SECURITY_HEADERS)) {
+    const markerOrigin = defaultMarkerOrigin();
+    const headers = viewSecurityHeaders(
+      markerOrigin === undefined ? [] : [markerOrigin],
+    );
+    for (const [name, value] of Object.entries(headers)) {
       c.res.headers.set(name, value);
     }
   };
@@ -836,7 +1082,11 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
 
   // Every route but sign-in requires a valid view cookie (V15).
   const cookieGuard: MiddlewareHandler = async (c, next) => {
-    if (!isViewPath(c.req.path) || c.req.path === SIGN_IN_PATH) {
+    if (
+      !isViewPath(c.req.path) ||
+      c.req.path === SIGN_IN_PATH ||
+      SHOWCASE_FILE.test(c.req.path)
+    ) {
       return next();
     }
     const config = loadViewTokenConfig();
@@ -922,12 +1172,16 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     owner: string,
     repo: string,
   ): Promise<Response> {
+    // `?poll=safety` (appScript.ts's `safetyPoll`) reads and writes a
+    // cache of its own, fresh for `SAFETY_POLL_MS` and shared by every
+    // tab, instead of the fast one the main poll's fallback uses: see
+    // `safetyVersionCache` above.
+    const safety = c.req.query("poll") === "safety";
+    const store = safety ? safetyVersionCache : versionCache;
+    const windowMs = safety ? SAFETY_POLL_MS : VERSION_CACHE_MS;
     const key = `${owner}/${repo}`;
-    const cached = versionCache.get(key);
-    if (
-      cached !== undefined &&
-      now().getTime() - cached.at < VERSION_CACHE_MS
-    ) {
+    const cached = store.get(key);
+    if (cached !== undefined && now().getTime() - cached.at < windowMs) {
       return c.json({ sha: cached.sha });
     }
     let source: CommitReader;
@@ -941,7 +1195,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     }
     try {
       const resolved = await source.resolveRef(undefined);
-      versionCache.set(key, { sha: resolved.sha, at: now().getTime() });
+      store.set(key, { sha: resolved.sha, at: now().getTime() });
       return c.json({ sha: resolved.sha });
     } catch (err) {
       return c.json(
@@ -1011,6 +1265,13 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       const commit = pageCommit(source, requestedRef, page);
       const checks = await checksOf(source, page.sha);
       if (checks !== undefined) commit.checks = checks;
+      // The marker URL (node P2-N025, C3) only on a live page: a page
+      // pinned to a named ref never polls (data-live="false"), so it
+      // needs no URL to poll with.
+      if (requestedRef === undefined) {
+        const markerUrl = await markerUrlFor(owner, repo);
+        if (markerUrl !== undefined) commit.markerUrl = markerUrl;
+      }
       return { ok: true, source, page, commit };
     } catch (err) {
       return {
@@ -1280,9 +1541,26 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       node.id,
     );
     const setting = await bestEffortMergeRuleSetting(owner, repo, page.sha);
+    // The journal is read only for "the task that asked" (item 2):
+    // skipped, with no extra round trip, when the node carries no
+    // open decision to show context for.
+    const hasOpenDecisions = state.decisions.some(
+      (d) => d.node === node.id && d.chosen === null,
+    );
+    const journalText = hasOpenDecisions
+      ? await readJournalTextOf(source, page)
+      : null;
     return htmlResponse(
       c,
-      renderNodePanel(state, node, commit, pullRequests, setting),
+      renderNodePanel(
+        state,
+        node,
+        commit,
+        pullRequests,
+        journalText,
+        showcaseLinkFor(owner, repo),
+        setting,
+      ),
       200,
     );
   });
@@ -1523,12 +1801,38 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     const pullRequests = node
       ? await pullRequestPanelInfo(source.owner, source.repo, state, node.id)
       : undefined;
+    // Same skip as the panel's own GET route above: the journal is
+    // read only when the changed node still carries an open decision
+    // to show "the task that asked" for.
+    const hasOpenDecisions =
+      node !== undefined &&
+      state.decisions.some((d) => d.node === node.id && d.chosen === null);
+    const journalText = hasOpenDecisions
+      ? await (async () => {
+          try {
+            return await projectStoreFn(
+              source.owner,
+              source.repo,
+            ).readJournalAt(result.sha);
+          } catch {
+            return null;
+          }
+        })()
+      : null;
     return c.json({
       sha: result.sha,
       node: node ? node.id : null,
       decisionClosed,
       panel: node
-        ? renderNodePanel(state, node, commit, pullRequests, setting)
+        ? renderNodePanel(
+            state,
+            node,
+            commit,
+            pullRequests,
+            journalText,
+            showcaseLinkFor(source.owner, source.repo),
+            setting,
+          )
         : null,
       main: node
         ? renderNodeMain(state, node, commit, result.sha, [], setting)
@@ -1593,6 +1897,66 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       return writeAnswer(c, source, result, written!, node, id);
     } catch (err) {
       return writeFailed(c, err, back);
+    }
+  });
+
+  // "Discuss with the assistant" (node P5-N051): never a write of
+  // orchestration/state.json — the call is recorded in the journal
+  // alone, through `discussDecision`, which never closes, changes or
+  // gates the decision. Answers `discuss` always, whether or not it
+  // actually posted, so the script can show the owner why not; every
+  // other field `writeAnswer` would carry is simply absent, and
+  // `applyWriteAnswer` (../view/appScript.ts) no-ops on each of them.
+  app.post("/view/:owner/:repo/decision/:id/discuss", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) {
+      return c.json({ error: resolved.message }, resolved.status);
+    }
+    const id = c.req.param("id");
+    const store = projectStoreFn(owner, repo);
+    try {
+      const read = await store.read();
+      if (read.state === null) {
+        return c.json({
+          discuss: {
+            posted: false,
+            message: `${STATE_PATH} at ${read.sha} does not validate.`,
+          },
+        });
+      }
+      const decision = read.state.decisions.find((d) => d.id === id);
+      if (!decision) {
+        return c.json({
+          discuss: { posted: false, message: `No decision ${id}.` },
+        });
+      }
+      if (decision.chosen !== null) {
+        return c.json({
+          discuss: { posted: false, message: `${id} is already closed.` },
+        });
+      }
+      const journalText = await store.readJournalAt(read.sha);
+      const mailbox = latestRegisteredMailbox(
+        parseWatchJournal(journalText).mailboxRegistered,
+      );
+      const result = await discussDecision(
+        store,
+        mailboxCommentsFn,
+        id,
+        mailbox,
+        journalText,
+        now(),
+      );
+      return c.json({ discuss: result });
+    } catch (err) {
+      return c.json({
+        discuss: {
+          posted: false,
+          message: err instanceof Error ? err.message : String(err),
+        },
+      });
     }
   });
 
@@ -1796,6 +2160,158 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     );
   });
 
+  // A showcase entry's own bytes (P5-N056, criteria 2 to 4):
+  // authenticated by `:token` alone, never the view cookie
+  // (`SHOWCASE_FILE`'s doc comment, above). `:path` covers the whole
+  // remainder, slashes included, so a relative reference from inside
+  // a served HTML or SVG entry resolves to this same route, one
+  // directory level at a time, and `:token` sits ahead of it, so it
+  // survives that resolution (viewAuth.ts's `signShowcaseToken`).
+  app.get("/view/:owner/:repo/showcase/:taskId/:token/:path{.+}", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) {
+      return simplePage(
+        c,
+        resolved.status === 500 ? "The view is not configured" : "Not found",
+        resolved.message,
+        resolved.status,
+      );
+    }
+    const config = loadViewTokenConfig();
+    if (!config.ok) {
+      return simplePage(c, "The view is not configured", config.reason, 500);
+    }
+    const taskId = c.req.param("taskId");
+    const token = c.req.param("token");
+    if (
+      !verifyShowcaseToken(
+        config.viewToken,
+        token,
+        owner,
+        repo,
+        taskId,
+        nowSeconds(now),
+      )
+    ) {
+      return simplePage(
+        c,
+        "Not found",
+        "This showcase link has expired or is not valid. Open the node panel again for a fresh one.",
+        404,
+      );
+    }
+    const path = c.req.param("path");
+    const pathProblem = showcasePathProblem(path);
+    if (pathProblem !== null) {
+      return simplePage(c, "Not found", pathProblem, 404);
+    }
+    // Read-only, like every other page (statePage): no `GitWriter` is
+    // built just to read a task, unlike `projectStoreFn`'s store.
+    const read = await statePage(
+      c,
+      owner,
+      repo,
+      undefined,
+      `/view/${owner}/${repo}/showcase/${taskId}`,
+      resolved.projects,
+    );
+    if (!read.ok) return read.response;
+    const { state } = stateAtPage(read.page.files.get(STATE_PATH)!);
+    const task = state?.tasks.find((t) => t.id === taskId);
+    const entries = task?.showcase ?? [];
+    if (
+      state === null ||
+      task === undefined ||
+      task.pr === null ||
+      !showcasePathServable(entries, path)
+    ) {
+      return simplePage(
+        c,
+        "Not found",
+        `No showcase file at ${JSON.stringify(path)} for ${taskId} in ${owner}/${repo}.`,
+        404,
+      );
+    }
+    const parsedRef = parsePullRequestRef(task.pr);
+    if (parsedRef === null) {
+      return simplePage(
+        c,
+        "Not found",
+        `${task.pr} is not owner/repo#number`,
+        404,
+      );
+    }
+    let sha: string;
+    try {
+      const prState = await projectPullRequestsFn(
+        parsedRef.owner,
+        parsedRef.repo,
+      ).get(task.pr);
+      sha = prState.merged
+        ? (prState.mergeCommitSha ?? prState.headSha)
+        : prState.headSha;
+    } catch (err) {
+      return simplePage(
+        c,
+        "Read failed",
+        `Could not read ${task.pr}'s state: ${err instanceof Error ? err.message : String(err)}.`,
+        502,
+      );
+    }
+    let bytes: Buffer;
+    try {
+      bytes = await showcaseFilesFn(parsedRef.owner, parsedRef.repo).readFile(
+        parsedRef.owner,
+        parsedRef.repo,
+        sha,
+        path,
+        SHOWCASE_MAX_BYTES,
+      );
+    } catch (err) {
+      if (err instanceof ShowcaseFileNotFoundError) {
+        return simplePage(
+          c,
+          "Not found",
+          `${path} is not in ${task.pr}'s tree at ${sha.slice(0, 7)}.`,
+          404,
+        );
+      }
+      if (err instanceof ShowcaseFileTooLargeError) {
+        return simplePage(
+          c,
+          "Too large",
+          `${path} is ${err.size} bytes, over the ${err.maxBytes}-byte showcase bound.`,
+          404,
+        );
+      }
+      return simplePage(
+        c,
+        "Read failed",
+        `Could not read ${path} at ${sha.slice(0, 7)} from ${parsedRef.owner}/${parsedRef.repo}: ${err instanceof Error ? err.message : String(err)}.`,
+        502,
+      );
+    }
+    const headers: Record<string, string> = {
+      "Content-Type": showcaseContentType(path),
+      "Cache-Control": "private, no-store",
+      "Referrer-Policy": "no-referrer",
+      "X-Content-Type-Options": "nosniff",
+      "X-Frame-Options": "SAMEORIGIN",
+    };
+    if (SHOWCASE_SANDBOXED_EXTENSIONS.has(showcaseExtension(path))) {
+      // The sandbox directive, on the response itself, gives this
+      // document an opaque origin — whether it is navigated to
+      // directly or shown in a frame — so a script in it has no
+      // access to the view's cookie or session, and no request it
+      // makes can carry either (criterion 3; viewAuth.ts's
+      // `signShowcaseToken` doc comment).
+      headers["Content-Security-Policy"] = "sandbox allow-scripts";
+    }
+    return c.body(new Uint8Array(bytes), 200, headers);
+  });
+
   // A signed-in request for any other `/view` path answers this page.
   app.get("/view/*", (c) =>
     simplePage(
@@ -1805,4 +2321,27 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       404,
     ),
   );
+}
+
+/** The showcase link the node panel renders for one task's entry
+ * (P5-N056): signed and scoped to the task and repository, with the
+ * entry's own repo-relative path appended after the token so a
+ * relative reference from inside it still resolves through this same
+ * route (`SHOWCASE_FILE`'s doc comment). */
+export function showcaseLinkPath(
+  viewToken: string,
+  owner: string,
+  repo: string,
+  taskId: string,
+  path: string,
+  nowSecondsValue: number,
+): string {
+  const token = signShowcaseToken(
+    viewToken,
+    owner,
+    repo,
+    taskId,
+    nowSecondsValue,
+  );
+  return `/view/${owner}/${repo}/showcase/${taskId}/${token}/${path}`;
 }

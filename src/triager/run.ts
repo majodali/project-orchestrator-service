@@ -12,6 +12,7 @@
  * fails leaves the plan correct and the triager merely unfired.
  */
 
+import { changedNodesSince } from "../model/check.js";
 import type { State } from "../model/schema.js";
 import type { StateStore } from "../model/store.js";
 import type { CommitReader } from "../planRegister/registerFetcher.js";
@@ -104,7 +105,30 @@ export async function runTriagerCheck(
   const journalText = await store.readJournalAt(read.sha);
   const { fired, fire429 } = parseTriagerJournal(journalText);
 
-  const plan = decideTriagerFire(state, settings, fired, fire429, now);
+  // Criterion 4's "the plan has changed since": read back the state as
+  // it stood when the highlights were written (`setHighlights` names
+  // that commit `sha`, never its own resulting one, so this reads the
+  // plan's content unchanged by the highlights write itself) and diff
+  // it against now. The one piece of I/O `highlightsStale` needs,
+  // which `src/triager/decide.ts` stays pure without (mirrors
+  // `checkWatches`'s own before/after read in src/stateTools.ts).
+  let planChangedSinceHighlights: boolean | undefined;
+  if (state.highlights !== undefined) {
+    const before = await store.readStateAt(state.highlights.sha);
+    if (before.state !== null) {
+      planChangedSinceHighlights =
+        changedNodesSince(before.state, state).length > 0;
+    }
+  }
+
+  const plan = decideTriagerFire(
+    state,
+    settings,
+    fired,
+    fire429,
+    now,
+    planChangedSinceHighlights,
+  );
   if (!plan.fire) {
     if (plan.reason === "no-task-configured" && settings.enabled) {
       // The ordinary case before the owner's O1: logged, never a

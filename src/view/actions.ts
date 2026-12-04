@@ -49,6 +49,35 @@ export function nodeActionPath(
   return `${projectPath(owner, repo)}/node/${encodeURIComponent(id)}/action`;
 }
 
+export function decisionDiscussPath(
+  owner: string,
+  repo: string,
+  id: string,
+): string {
+  return `${projectPath(owner, repo)}/decision/${encodeURIComponent(id)}/discuss`;
+}
+
+/**
+ * "Discuss with the assistant" (P5-N051, criterion 3): posts, with no
+ * other field, to the decision's own discuss route — never one of the
+ * answer radios, so pressing it names no `chosen` and settles
+ * nothing. The server names whether it actually posted (no mailbox
+ * registered, or a repeat within ten minutes, both say so instead),
+ * and the script shows that answer beside this form.
+ */
+export function decisionDiscussForm(
+  d: Decision,
+  owner: string,
+  repo: string,
+): string {
+  if (d.chosen !== null) return "";
+  return [
+    `<form class="discuss" method="post" action="${decisionDiscussPath(owner, repo, d.id)}" data-decision-discuss="${escapeHtml(d.id)}">`,
+    `<button type="submit">Discuss with the assistant</button>`,
+    "</form>",
+  ].join("");
+}
+
 function radio(
   name: string,
   value: string,

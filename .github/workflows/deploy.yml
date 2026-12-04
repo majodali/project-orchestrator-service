@@ -225,6 +225,9 @@ jobs:
       - name: Smoke test — preprod Function URL
         env:
           SERVICE_URL: ${{ steps.stack-outputs.outputs.preprod-endpoint }}
+          # node P2-N059 — the bare /mcp path is retired; this
+          # deployment's coordinating project.
+          MCP_PROJECT: majodali/project-orchestrator
         run: ./scripts/smoke-test.sh
 
       # ---- Promote (G4) — an alias repoint and nothing else, and

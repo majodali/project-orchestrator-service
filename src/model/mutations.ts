@@ -7,6 +7,7 @@
  * event's fields; a mutation that names nothing throws `NotFoundError`.
  */
 
+import { assertFenceAssignable } from "./fences.js";
 import {
   budgetedNeighbor,
   completeNode,
@@ -37,6 +38,11 @@ export interface NodeUpdateInput {
   /** The repository the node's work is claimed from, `owner/name`, or
    * null for the project's coordinating repository (P2-N065). */
   repository?: string | null;
+  /** The fence this node's work is checked against, by name, or null
+   * to clear it (P6-N005, child A2). Counts as the node's scope.
+   * Refused, naming the task, while an open execute task stands on
+   * this node: the fence is not the worker's to widen. */
+  fence?: string | null;
   note?: string | null;
   /** The full list of nodes this one waits for. */
   after?: string[];
@@ -194,6 +200,19 @@ export function updateNode(
   if (input.repository !== undefined && input.repository !== n.repository) {
     changes.push(`repository ${input.repository ?? "none"}`);
     n.repository = input.repository;
+  }
+  if (input.fence !== undefined && input.fence !== (n.fence ?? null)) {
+    const openExecute = state.tasks.find(
+      (t) => t.node === n.id && t.status === "open" && t.step === "execute",
+    );
+    if (openExecute) {
+      throw new NotFoundError(
+        `refused: ${openExecute.id} is an open execute task on ${n.id}; its fence is not the worker's to widen. Nothing was committed.`,
+      );
+    }
+    assertFenceAssignable(state, input.fence);
+    changes.push(`fence ${input.fence ?? "none"}`);
+    n.fence = input.fence;
   }
   if (input.note !== undefined) {
     changes.push("note");

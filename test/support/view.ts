@@ -21,6 +21,8 @@ import type {
 import { GithubFetchError } from "../../src/planRegister/registerFetcher.js";
 import {
   MergeCallRefused,
+  PullRequestError,
+  type ChangedFile,
   type PullRequestState,
   type PullRequests,
   type RulesEvaluation,
@@ -33,6 +35,16 @@ import type {
 } from "../../src/planRegister/pullRequestDetails.js";
 import { PreviewDispatchError } from "../../src/planRegister/previewDispatch.js";
 import type { PreviewDispatch } from "../../src/planRegister/previewDispatch.js";
+import type {
+  VersionMarker,
+  VersionMarkerData,
+} from "../../src/marker/s3Marker.js";
+import {
+  ShowcaseFileNotFoundError,
+  ShowcaseFileTooLargeError,
+  type ShowcaseFileReader,
+  type ShowcaseFileStat,
+} from "../../src/planRegister/showcaseFiles.js";
 import { signViewCookie } from "../../src/view/viewAuth.js";
 import { VIEW_COOKIE_NAME } from "../../src/view/viewAuth.js";
 
@@ -199,6 +211,7 @@ export class FakePullRequests implements PullRequests {
       mergeableState: "clean",
       headSha: "e".repeat(40),
       baseRef: "main",
+      mergeCommitSha: null,
       ...this.states.get(ref),
     };
   }
@@ -213,6 +226,7 @@ export class FakePullRequests implements PullRequests {
       ...this.states.get(ref),
       open: false,
       merged: true,
+      mergeCommitSha: "m".repeat(40),
     });
     return { sha: "m".repeat(40) };
   }
@@ -245,6 +259,49 @@ export class FakePullRequests implements PullRequests {
       title: request.title,
     });
     return `${request.repo}#${900 + this.created.length}`;
+  }
+
+  /** `defaultBranch`'s answer for a repository not named here is
+   * `"main"`, matching `get`'s own default `baseRef` (P6-N005, child
+   * A2). */
+  readonly defaultBranches = new Map<string, string>();
+
+  setDefaultBranch(repo: string, branch: string): void {
+    this.defaultBranches.set(repo, branch);
+  }
+
+  /** `changedFiles`'s answer for a `ref` not named here is `[]`. */
+  readonly changedFilesByRef = new Map<string, ChangedFile[]>();
+
+  setChangedFiles(ref: string, files: ChangedFile[]): void {
+    this.changedFilesByRef.set(ref, files);
+  }
+
+  /** A `ref` or `repo` named here fails its next `changedFiles` or
+   * `defaultBranch` call, as GitHub unreadable (P6-N005, child A2,
+   * criterion 14). */
+  readonly unreadable = new Set<string>();
+
+  failRead(refOrRepo: string): void {
+    this.unreadable.add(refOrRepo);
+  }
+
+  async changedFiles(ref: string): Promise<ChangedFile[]> {
+    if (this.unreadable.has(ref)) {
+      throw new PullRequestError(
+        `could not read ${ref}'s changed files`,
+        500,
+        "",
+      );
+    }
+    return this.changedFilesByRef.get(ref) ?? [];
+  }
+
+  async defaultBranch(repo: string): Promise<string> {
+    if (this.unreadable.has(repo)) {
+      throw new PullRequestError(`could not read ${repo}`, 500, "");
+    }
+    return this.defaultBranches.get(repo) ?? "main";
   }
 }
 
@@ -287,6 +344,7 @@ export class FakePullRequestDetails implements PullRequestDetails {
         merged: false,
         mergeable: true,
         mergeableState: "clean",
+        mergeCommitSha: null,
         checks: [],
         ...this.details.get(ref),
       });
@@ -324,6 +382,107 @@ export class FakePreviewDispatch implements PreviewDispatch {
       this.nextFailure = undefined;
       throw new PreviewDispatchError(reason, 403, "fake failure");
     }
+  }
+}
+
+/**
+ * A fake version marker (node P2-N025, C3): records every write and
+ * every presigned-URL request, in memory, with no AWS SDK call.
+ * `presignedUrl` answers a deterministic, inspectable URL, not a real
+ * signature — a test checks the page carries it, not that S3 would
+ * accept it.
+ */
+export class FakeVersionMarker implements VersionMarker {
+  readonly writes: Array<{
+    owner: string;
+    repo: string;
+    data: VersionMarkerData;
+  }> = [];
+  readonly presignCalls: Array<{ owner: string; repo: string }> = [];
+  /** Set to make the next `write` or `presignedUrl` call throw, as a
+   * real AWS failure would — cleared after it throws once. */
+  failNextWrite: string | undefined;
+  failNextPresign: string | undefined;
+
+  async write(
+    owner: string,
+    repo: string,
+    data: VersionMarkerData,
+  ): Promise<void> {
+    if (this.failNextWrite !== undefined) {
+      const reason = this.failNextWrite;
+      this.failNextWrite = undefined;
+      throw new Error(reason);
+    }
+    this.writes.push({ owner, repo, data });
+  }
+
+  async presignedUrl(owner: string, repo: string): Promise<string> {
+    this.presignCalls.push({ owner, repo });
+    if (this.failNextPresign !== undefined) {
+      const reason = this.failNextPresign;
+      this.failNextPresign = undefined;
+      throw new Error(reason);
+    }
+    return `https://fake-bucket.s3.fake-region.amazonaws.com/version/${owner}/${repo}.json?X-Amz-Signature=fake`;
+  }
+}
+
+/**
+ * A fake showcase file reader (P5-N056): `set` names one file at one
+ * `owner/repo@sha:path`; a path never set is not found, as GitHub
+ * would answer for a path outside the pull request's tree.
+ */
+export class FakeShowcaseFiles implements ShowcaseFileReader {
+  readonly files = new Map<string, Buffer>();
+  readonly statCalls: Array<{
+    owner: string;
+    repo: string;
+    sha: string;
+    path: string;
+  }> = [];
+
+  private key(owner: string, repo: string, sha: string, path: string): string {
+    return `${owner}/${repo}@${sha}:${path}`;
+  }
+
+  set(
+    owner: string,
+    repo: string,
+    sha: string,
+    path: string,
+    content: string | Buffer,
+  ): void {
+    this.files.set(
+      this.key(owner, repo, sha, path),
+      typeof content === "string" ? Buffer.from(content) : content,
+    );
+  }
+
+  async statFile(
+    owner: string,
+    repo: string,
+    sha: string,
+    path: string,
+  ): Promise<ShowcaseFileStat> {
+    this.statCalls.push({ owner, repo, sha, path });
+    const buf = this.files.get(this.key(owner, repo, sha, path));
+    if (!buf) throw new ShowcaseFileNotFoundError(owner, repo, path, sha);
+    return { size: buf.length };
+  }
+
+  async readFile(
+    owner: string,
+    repo: string,
+    sha: string,
+    path: string,
+    maxBytes: number,
+  ): Promise<Buffer> {
+    const stat = await this.statFile(owner, repo, sha, path);
+    if (stat.size > maxBytes) {
+      throw new ShowcaseFileTooLargeError(path, stat.size, maxBytes);
+    }
+    return this.files.get(this.key(owner, repo, sha, path))!;
   }
 }
 
