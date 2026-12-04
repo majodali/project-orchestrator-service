@@ -22,7 +22,7 @@ import {
 import { StateStore, journalPathFor } from "../src/model/store.js";
 import type { State } from "../src/model/schema.js";
 import { ANSWER_BUDGETS, answerBytes } from "../src/model/answerBudgets.js";
-import { decision, node, stateJson } from "./support/states.js";
+import { decision, node, stateJson, task } from "./support/states.js";
 import {
   FAKE_MCP_TOKEN,
   FakePullRequests,
@@ -849,6 +849,105 @@ describe("merge_rule_check, the notice of a hand merge (criterion 7)", () => {
     expect(checked.isError).toBeUndefined();
     expect(checked.structuredContent!.finished).toEqual([]);
     expect(checked.structuredContent!.stillHeld).toEqual([]);
+  });
+
+  /** A node held gated for the merge rule, with its check child. The
+   * caller pushes the check's own closed verify task(s). */
+  function heldNode(nodeId: string, checkId: string) {
+    return [
+      node({
+        id: nodeId,
+        title: `Held part ${nodeId}`,
+        stage: "verifying",
+        parent: "P1-N001",
+        mergeRule: "owner-approves",
+      }),
+      node({
+        id: checkId,
+        kind: "check",
+        title: `Verification of held part ${nodeId}`,
+        stage: "specified",
+        parent: nodeId,
+        hold: {
+          kind: "gated",
+          reason: `held for: the merge rule owner-approves on ${nodeId}`,
+        },
+      }),
+    ];
+  }
+
+  it("orders held nodes oldest hold first, by the check node's last closed task, not its first (T780)", async () => {
+    const state = plan();
+    state.nodes = [state.nodes[0]!, ...heldNode("P1-N010", "P1-N910")];
+    state.nodes.push(...heldNode("P1-N020", "P1-N920"));
+    state.tasks.push(
+      // P1-N910 (P1-N010's check) failed verification twice: an early
+      // round and a later one. Reading the first closed task, as the
+      // bug did, reads this node as held since the early round, long
+      // before P1-N020 ever held; reading the last reads it as held
+      // since the later round, after P1-N020.
+      task({
+        id: "T200",
+        node: "P1-N910",
+        step: "verify",
+        closed: "2026-10-30T10:00:00Z",
+      }),
+      task({
+        id: "T201",
+        node: "P1-N910",
+        step: "verify",
+        closed: "2026-11-05T10:00:00Z",
+      }),
+      task({
+        id: "T210",
+        node: "P1-N920",
+        step: "verify",
+        closed: "2026-11-01T10:00:00Z",
+      }),
+    );
+    const repo = repoWith(state);
+    const app = appOver(repo);
+
+    const checked = await call(app, "merge_rule_check");
+    expect(checked.isError).toBeUndefined();
+    expect(checked.structuredContent!.finished).toEqual([]);
+    // P1-N020 (held since 2026-11-01) is older than P1-N010's real
+    // hold (since its last closed verify, 2026-11-05), so it sorts
+    // first.
+    expect(checked.structuredContent!.stillHeld).toEqual([
+      "P1-N020",
+      "P1-N010",
+    ]);
+  });
+
+  it("examines at most ten held nodes a pass, oldest first, leaving the newest for the next (criterion 7)", async () => {
+    const state = plan();
+    state.nodes = [state.nodes[0]!];
+    state.tasks = [];
+    const ids: string[] = [];
+    for (let i = 0; i < 11; i++) {
+      const nodeId = `P1-N0${10 + i}`;
+      const checkId = `P1-N9${10 + i}`;
+      ids.push(nodeId);
+      state.nodes.push(...heldNode(nodeId, checkId));
+      state.tasks.push(
+        task({
+          id: `T3${String(i).padStart(2, "0")}`,
+          node: checkId,
+          step: "verify",
+          closed: `2026-11-${String(i + 1).padStart(2, "0")}T10:00:00Z`,
+        }),
+      );
+    }
+    const repo = repoWith(state);
+    const app = appOver(repo);
+
+    const checked = await call(app, "merge_rule_check");
+    expect(checked.isError).toBeUndefined();
+    expect(checked.structuredContent!.finished).toEqual([]);
+    // The ten oldest holds (ids[0..9]) are examined; the newest
+    // (ids[10], held since 2026-11-11) is left for the next pass.
+    expect(checked.structuredContent!.stillHeld).toEqual(ids.slice(0, 10));
   });
 });
 

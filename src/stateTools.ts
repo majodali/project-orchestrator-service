@@ -2933,7 +2933,10 @@ export function registerStateTools(
           .filter((t) => t.node === check.id && t.closed !== null)
           .map((t) => t.closed!)
           .sort();
-        return { node: n, heldSince: closedTimes[0] ?? "" };
+        return {
+          node: n,
+          heldSince: closedTimes[closedTimes.length - 1] ?? "",
+        };
       })
       .sort((a, b) => (a.heldSince < b.heldSince ? -1 : 1))
       .map((x) => x.node);
