@@ -8,7 +8,7 @@ import {
 } from "../src/model/store.js";
 import type { State } from "../src/model/schema.js";
 import { nodeActionSentence } from "../src/view/actions.js";
-import { sampleState, stateJson } from "./support/states.js";
+import { sampleState, stateJson, task } from "./support/states.js";
 import type { CommitChecks } from "../src/planRegister/commitChecks.js";
 import {
   FakePullRequests,
@@ -594,5 +594,238 @@ describe("what a write route refuses before reading anything", () => {
     });
     expect(write.status).toBe(405);
     expect(write.headers.get("Allow")).toBe("GET");
+  });
+});
+
+describe("POST /view/:owner/:repo/focus (P6-N011, child A)", () => {
+  function repoWithFocus(
+    enabled: boolean,
+    overrides: { bucketMinutes?: number; perDayCap?: number } = {},
+  ): FakeRepository {
+    const repo = repoWith();
+    repo.setFile(
+      SHA_A,
+      "orchestration/orchestrator.json",
+      JSON.stringify({
+        measure: {
+          focus: {
+            enabled,
+            bucketMinutes: overrides.bucketMinutes ?? 15,
+            perDayCap: overrides.perDayCap ?? 40,
+          },
+        },
+      }),
+    );
+    repo.setFile(SHA_A, journalPathFor(NOW), "");
+    return repo;
+  }
+
+  it("refuses when the focus tier is off (measure.focus.enabled is not true)", async () => {
+    const repo = repoWith();
+    const app = appOver(repo);
+    const { res } = await post(app, `/view/${OWNER}/${REPO}/focus`, {
+      seconds: "60",
+    });
+    expect(res.status).toBe(403);
+    expect(repo.commits).toHaveLength(0);
+  });
+
+  it("accepts a valid post and appends one view-focus line with the project, the seconds and the time", async () => {
+    const repo = repoWithFocus(true);
+    const app = appOver(repo);
+    const { res } = await post(app, `/view/${OWNER}/${REPO}/focus`, {
+      seconds: "120",
+    });
+    expect(res.status).toBe(204);
+    expect(journalAtHead(repo)).toEqual([
+      expect.objectContaining({
+        event: "view-focus",
+        project: `${OWNER}/${REPO}`,
+        seconds: 120,
+      }),
+    ]);
+  });
+
+  it("refuses a figure that is not positive and finite, nothing committed", async () => {
+    const repo = repoWithFocus(true);
+    const app = appOver(repo);
+    const { res } = await post(app, `/view/${OWNER}/${REPO}/focus`, {
+      seconds: "-5",
+    });
+    expect(res.status).toBe(400);
+    expect(repo.commits).toHaveLength(0);
+  });
+
+  it("refuses more than twice the bucket in one post — a clock jump, not attention", async () => {
+    const repo = repoWithFocus(true, { bucketMinutes: 1 });
+    const app = appOver(repo);
+    const { res } = await post(app, `/view/${OWNER}/${REPO}/focus`, {
+      seconds: "200",
+    });
+    expect(res.status).toBe(400);
+    expect(repo.commits).toHaveLength(0);
+  });
+
+  it("answers capped, and commits nothing, once the daily post cap is already reached", async () => {
+    const repo = repoWithFocus(true, { perDayCap: 1 });
+    repo.setFile(
+      SHA_A,
+      journalPathFor(NOW),
+      JSON.stringify({
+        ts: NOW.toISOString(),
+        event: "view-focus",
+        project: `${OWNER}/${REPO}`,
+        seconds: 10,
+      }) + "\n",
+    );
+    const app = appOver(repo);
+    const { res } = await post(app, `/view/${OWNER}/${REPO}/focus`, {
+      seconds: "30",
+    });
+    expect(res.status).toBe(429);
+    expect(repo.commits).toHaveLength(0);
+  });
+});
+
+describe("POST /view/:owner/:repo/node/:id/attention (P6-N011, child A)", () => {
+  function repoWithRunStarted(nodeId: string, number = 1): FakeRepository {
+    const repo = repoWith();
+    repo.setFile(
+      SHA_A,
+      journalPathFor(NOW),
+      JSON.stringify({
+        ts: "2026-10-30T09:00:00Z",
+        event: "run-started",
+        node: nodeId,
+        number,
+        budget: { pullRequests: 5, until: null },
+      }) + "\n",
+    );
+    return repo;
+  }
+
+  it("refuses a node with no run-started line; the form is offered once a run starts", async () => {
+    const repo = repoWith();
+    repo.setFile(SHA_A, journalPathFor(NOW), "");
+    const app = appOver(repo);
+    const { res, html } = await post(
+      app,
+      `/view/${OWNER}/${REPO}/node/P1-N003/attention`,
+      { minutes: "30" },
+    );
+    expect(res.status).toBe(409);
+    expect(textOf(html)).toContain("Nothing was recorded");
+    expect(repo.commits).toHaveLength(0);
+  });
+
+  it("refuses a figure that is not a positive integer", async () => {
+    const repo = repoWithRunStarted("P1-N003");
+    const app = appOver(repo);
+    const { res } = await post(
+      app,
+      `/view/${OWNER}/${REPO}/node/P1-N003/attention`,
+      { minutes: "-1" },
+    );
+    expect(res.status).toBe(400);
+    expect(repo.commits).toHaveLength(0);
+  });
+
+  it("refuses a figure above the settings' bound", async () => {
+    const repo = repoWithRunStarted("P1-N003");
+    repo.setFile(
+      SHA_A,
+      "orchestration/orchestrator.json",
+      JSON.stringify({ measure: { attention: { maxMinutes: 10 } } }),
+    );
+    const app = appOver(repo);
+    const { res } = await post(
+      app,
+      `/view/${OWNER}/${REPO}/node/P1-N003/attention`,
+      { minutes: "11" },
+    );
+    expect(res.status).toBe(400);
+    expect(repo.commits).toHaveLength(0);
+  });
+
+  it("accepts a valid figure and appends one run-attention line naming the node, the run's own number, the minutes and the time", async () => {
+    const repo = repoWithRunStarted("P1-N003", 2);
+    const app = appOver(repo);
+    const { res } = await postJson(
+      app,
+      `/view/${OWNER}/${REPO}/node/P1-N003/attention`,
+      { minutes: "45" },
+    );
+    expect(res.status).toBe(200);
+    expect(journalAtHead(repo)).toEqual([
+      expect.objectContaining({ event: "run-started" }),
+      expect.objectContaining({
+        event: "run-attention",
+        node: "P1-N003",
+        number: 2,
+        minutes: 45,
+      }),
+    ]);
+  });
+});
+
+describe("POST /view/:owner/:repo/node/:id/reverted (P6-N011, child A)", () => {
+  const PR = "majodali/project-orchestrator-service#42";
+
+  function repoWithTaskPr(): FakeRepository {
+    const state = sampleState();
+    const withTask: State = {
+      ...state,
+      tasks: [...state.tasks, task({ id: "T900", node: "P1-N003", pr: PR })],
+    };
+    const repo = repoWith(withTask);
+    repo.setFile(SHA_A, journalPathFor(NOW), "");
+    return repo;
+  }
+
+  it("refuses a pull request no task of the node names", async () => {
+    const repo = repoWithTaskPr();
+    const app = appOver(repo);
+    const { res, html } = await post(
+      app,
+      `/view/${OWNER}/${REPO}/node/P1-N003/reverted`,
+      { pr: "majodali/project-orchestrator-service#999" },
+    );
+    expect(res.status).toBe(400);
+    expect(textOf(html)).toContain("Nothing was recorded");
+    expect(repo.commits).toHaveLength(0);
+  });
+
+  it("refuses a value that is not owner/repo#number", async () => {
+    const repo = repoWithTaskPr();
+    const app = appOver(repo);
+    const { res } = await post(
+      app,
+      `/view/${OWNER}/${REPO}/node/P1-N003/reverted`,
+      { pr: "not-a-pr" },
+    );
+    expect(res.status).toBe(400);
+    expect(repo.commits).toHaveLength(0);
+  });
+
+  it("accepts a named pull request and appends a pr-reverted line, a second mark counted once at read time but still each appended", async () => {
+    const repo = repoWithTaskPr();
+    const app = appOver(repo);
+    const first = await postJson(
+      app,
+      `/view/${OWNER}/${REPO}/node/P1-N003/reverted`,
+      { pr: PR },
+    );
+    expect(first.res.status).toBe(200);
+    const second = await postJson(
+      app,
+      `/view/${OWNER}/${REPO}/node/P1-N003/reverted`,
+      { pr: PR },
+    );
+    expect(second.res.status).toBe(200);
+    const lines = journalAtHead(repo).filter((l) => l.event === "pr-reverted");
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toEqual(
+      expect.objectContaining({ node: "P1-N003", pr: PR }),
+    );
   });
 });

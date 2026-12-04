@@ -13,16 +13,17 @@
  *   behind a `<details>` (`data-provenance`) — the repository, the
  *   full commit, the requested ref, the fetch time and the source
  *   line's authority sentence appear only once it is opened;
- * - band 2 (`data-band="progress"`): the highlights panel (P5-N052),
- *   which merged ahead of this child onto the place the specification
- *   names for it; its own per-line progress, velocity figures and
- *   14-day chart wait for a later child (P5-N064, C4) — this child
- *   leaves that part empty rather than build it (D439);
+ * - band 2 (`data-band="progress"`): the left and middle are the
+ *   progress and velocity strip (P5-N066, C4) — the done-against-total
+ *   count and the per-line figures, and the velocity text and 14-day
+ *   chart; the right is the highlights panel (P5-N052), which merged
+ *   ahead of both children onto the place the specification names for
+ *   it;
  * - band 3 (`data-band="work"`): the tree left, the panel right, each
  *   its own scroll container, filling what bands 1 and 2 leave.
  *
  * A tree row is one line: the status mark in the gutter
- * (./parts.ts's `classBadge`), the fold triangle (CSS, `summary::before`),
+ * (./parts.ts's `gutterMark`, node P5-N064, C2), the fold triangle (CSS, `summary::before`),
  * the title and its identifier, and, when the node has open decisions,
  * their count — nothing else. The stage word, the outcome sentence,
  * the "N … below" flags, a hold's reason, a "paused by" note and
@@ -35,15 +36,21 @@
  * `data-paused-by` is kept as an attribute with no text, for a later
  * child to read.
  *
+ * The children's bar (C3, ./parts.ts's `childrenBar`) sits on a
+ * parent row that has at least one descendant: one row of segments,
+ * the six marks' colours in `GUTTER_MARK_ORDER`, each width
+ * proportional to that status's count over the node's descendants —
+ * `descendantMarkCounts` below. No descendants, no bar.
+ *
  * What this child does NOT build, per D439 (each child is independent
- * and takes whatever has merged): the children's bar (C3), the six
- * gutter marks with their own glyphs (C2, D438 — the row still uses
- * the nine-class badge `classBadge` carries today), the search box and
- * "Collapse all" (C5), the progress strip's content (C4), the owner's
- * queue in the empty panel (C6) and the panel's reordering (C7). The
- * four fold-preset links this page used to show above the tree go with
- * no replacement yet (the specification: "replaced by search and
- * Collapse all"); the "Next needing you" control stays, since the
+ * and takes whatever has merged): the progress strip's content (C4)
+ * and the panel's reordering (C7). C2 (the six gutter marks with their
+ * own glyphs, D438) is built below, in `gutterMark`. The owner's queue
+ * in the empty panel (C6, ./nodePanel.ts's `renderOwnerQueue`) fills
+ * the aside this child leaves empty when nothing is selected. The
+ * search box above the tree (C5, node P5-N067) now replaces the four
+ * fold-preset links this page used to show there; the "Next needing
+ * you" control stays beside it, since the
  * specification's own proposed layout keeps it and no child retires
  * it. The per-node fold state still survives a reload (D224): without
  * a mode switcher to read as "active", `./appScript.ts` simply always
@@ -53,6 +60,19 @@
  * coverage is lost, only the visible "active mode" indicator, which
  * had no criterion of its own.
  *
+ * "Collapse all" and the row's shown-of-total count (D476, node
+ * P5-N075) now join the search box above the tree too:
+ * `collapseAllControl` renders the button, `./appScript.ts` closes
+ * every node's own `<details>` on a click of it, the same one toggle
+ * already saves and restores (D224) — no new persistence of its own.
+ * `shownCountControl` renders the count from this page's own default
+ * fold (`defaultShownCount`, below, sharing `isDefaultOpen` with
+ * `renderTree` so the two never disagree); once the script runs it
+ * keeps the number current from the rendered rows' own visibility on
+ * every fold or search change, so it reads "the matches reachable"
+ * while a search is active and "what the fold state shows" once it is
+ * cleared, with no branch of its own either here or there.
+ *
  * The four counts "needs you", "blocked", "running" and "ready" move
  * from the old counts line into band 1's chips, under the same
  * `data-count-owner` / `data-count-blocked` / `data-count-flight` /
@@ -61,7 +81,7 @@
  * analogy). The other three the old line carried — open decisions,
  * waiting on a dependency, done of total — have no home on this page
  * until a later child gives them one (band 2's "done against total",
- * C4): dropped for now, not carried over, per D439.
+ * C4, built by P5-N066): dropped for now, not carried over, per D439.
  */
 
 import {
@@ -80,6 +100,8 @@ import type { Project } from "../projects.js";
 import { committedLine, decisionForm } from "./actions.js";
 import { renderHighlightsPanel } from "./highlightsPanel.js";
 import type { PageCommit } from "./html.js";
+import { renderOwnerQueue } from "./nodePanel.js";
+import { renderProgressStrip } from "./progressStrip.js";
 import {
   escapeHtml,
   pageHeader,
@@ -90,12 +112,16 @@ import {
 } from "./html.js";
 import {
   changedSinceBasePath,
-  classBadge,
+  childrenBar,
   failedWatchesSection,
+  GUTTER_MARK_ORDER,
+  gutterMark,
+  markForClass,
   nodeHref,
   nodePanelBasePath,
   projectPath,
   treeSkeletonPath,
+  type GutterMark,
 } from "./parts.js";
 import type { FailedWatch } from "./mergeWatchFailures.js";
 import type { StateAtPage } from "./stateRead.js";
@@ -216,6 +242,87 @@ export function needsAttention(b: Below): boolean {
   return b.owner > 0 || b.decisions > 0;
 }
 
+/** Whether a node opens by the server's own default fold, before the
+ * owner's own fold state (kept in `localStorage`) overlays it: every
+ * node in `all` mode, depth 0 only in `roots` mode, a node that needs
+ * the owner, or, in `active` mode, one with work in flight below it.
+ * Shared by `renderTree`'s own `open` attribute and `defaultShownCount`
+ * below (node P5-N075), so the two can never disagree about what the
+ * default fold shows. */
+export function isDefaultOpen(
+  n: Node,
+  depth: number,
+  mode: OpenMode,
+  below: Map<string, Below>,
+): boolean {
+  if (mode === "all") return true;
+  if (mode === "roots") return depth === 0;
+  const b = below.get(n.id)!;
+  if (needsAttention(b)) return true;
+  return mode === "active" && b.inFlight > 0;
+}
+
+/** How many of `state`'s nodes show at that same default fold, before
+ * the owner's own `localStorage` state or a search overlays it (the
+ * row above the tree's shown-of-total count, node P5-N075, criterion
+ * 2): a node shows when every one of its ancestors opens by
+ * `isDefaultOpen`, the same test that decides each ancestor's own
+ * `<details>` in `renderTree`. */
+export function defaultShownCount(
+  state: State,
+  classes: Map<string, NodeClass>,
+  openDecisions: Map<string, Decision[]>,
+  quasi: Set<string>,
+  mode: OpenMode,
+): number {
+  const children = childrenOf(state);
+  const below = countBelow(state, classes, openDecisions, quasi);
+  let count = 0;
+  const visit = (n: Node, depth: number, ancestorsOpen: boolean): void => {
+    if (ancestorsOpen) count++;
+    const kids = children.get(n.id) ?? [];
+    if (kids.length === 0) return;
+    const open = ancestorsOpen && isDefaultOpen(n, depth, mode, below);
+    for (const k of kids) visit(k, depth + 1, open);
+  };
+  for (const n of state.nodes) if (n.parent === null) visit(n, 0, true);
+  return count;
+}
+
+function emptyMarkCounts(): Record<GutterMark, number> {
+  const out = {} as Record<GutterMark, number>;
+  for (const mark of GUTTER_MARK_ORDER) out[mark] = 0;
+  return out;
+}
+
+/** A node's descendants, counted into the six marks (node P5-N065,
+ * C3): the bar counts the whole subtree below a node, not its
+ * immediate children — "a parent whose one child is itself the parent
+ * of thirty says nothing" — so an in-progress (or parked) descendant
+ * contributes nothing of its own and recursion carries on into its
+ * children instead. The node itself is never counted into its own
+ * bar. */
+export function descendantMarkCounts(
+  state: State,
+  classes: Map<string, NodeClass>,
+): Map<string, Readonly<Record<GutterMark, number>>> {
+  const children = childrenOf(state);
+  const out = new Map<string, Readonly<Record<GutterMark, number>>>();
+  const visit = (n: Node): Record<GutterMark, number> => {
+    const own = emptyMarkCounts();
+    for (const c of children.get(n.id) ?? []) {
+      const mark = markForClass(classes.get(c.id)!);
+      if (mark !== null) own[mark] += 1;
+      const sub = visit(c);
+      for (const m of GUTTER_MARK_ORDER) own[m] += sub[m];
+    }
+    out.set(n.id, own);
+    return own;
+  };
+  for (const n of state.nodes) if (n.parent === null) visit(n);
+  return out;
+}
+
 /** The open decisions keyed to the node whose row carries them: a
  * decision on a hidden check node has no row of its own, so it is
  * keyed to the node the check verifies instead, among `shownIds`.
@@ -251,9 +358,11 @@ function treeRow(
   n: Node,
   cls: NodeClass,
   decisionCount: number,
+  bar: Readonly<Record<GutterMark, number>> | undefined,
   commit: PageCommit,
 ): string {
-  return `${classBadge(cls)}${titleLink(n, commit)}${decisionCountBadge(n, decisionCount)}`;
+  const barHtml = bar ? childrenBar(bar) : "";
+  return `${gutterMark(cls)}${titleLink(n, commit)}${decisionCountBadge(n, decisionCount)}${barHtml}`;
 }
 
 /** The ids of `n.after` that have a row of their own in this tree
@@ -275,13 +384,9 @@ function renderTree(
   const children = childrenOf(state);
   const byId = nodesById(state);
   const below = countBelow(state, classes, openDecisions, quasi);
-  const isOpen = (n: Node, depth: number): boolean => {
-    if (mode === "all") return true;
-    if (mode === "roots") return depth === 0;
-    const b = below.get(n.id)!;
-    if (needsAttention(b)) return true;
-    return mode === "active" && b.inFlight > 0;
-  };
+  const bars = descendantMarkCounts(state, classes);
+  const isOpen = (n: Node, depth: number): boolean =>
+    isDefaultOpen(n, depth, mode, below);
   const visit = (n: Node, depth: number): string => {
     const kids = children.get(n.id) ?? [];
     const cls = classes.get(n.id)!;
@@ -305,7 +410,14 @@ function renderTree(
     const pausedAttr = paused
       ? ` data-paused-by="${escapeHtml(paused.id)}"`
       : "";
-    const row = treeRow(n, cls, openDecisions.get(n.id)?.length ?? 0, commit);
+    const hasDescendants = kids.length > 0;
+    const row = treeRow(
+      n,
+      cls,
+      openDecisions.get(n.id)?.length ?? 0,
+      hasDescendants ? bars.get(n.id) : undefined,
+      commit,
+    );
     // What this node waits for, among the shown nodes: the script
     // reads this to highlight, on selection, what a node requires and
     // what requires it (P5-N023, X6). Today that is `after`; once C2
@@ -315,12 +427,19 @@ function renderTree(
       after.length > 0
         ? ` data-after="${after.map(escapeHtml).join(" ")}"`
         : "";
+    // Not shown as text (criterion 4 keeps the row to the title, the
+    // identifier and the decision count): read only by the search box
+    // (../view/appScript.ts, C5) so a term matching the outcome, not
+    // the title, still finds the node.
+    const outcomeAttr = n.outcome
+      ? ` data-outcome="${escapeHtml(n.outcome)}"`
+      : "";
     if (kids.length === 0) {
-      return `<li data-node="${escapeHtml(n.id)}"${attentionAttr}${quasiAttr}${pausedAttr}${afterAttr}><div class="leaf${attention}">${row}</div></li>`;
+      return `<li data-node="${escapeHtml(n.id)}"${attentionAttr}${quasiAttr}${pausedAttr}${afterAttr}${outcomeAttr}><div class="leaf${attention}">${row}</div></li>`;
     }
     const open = isOpen(n, depth) ? " open" : "";
     return [
-      `<li data-node="${escapeHtml(n.id)}"${attentionAttr}${quasiAttr}${pausedAttr}${afterAttr}><details${open}><summary class="${attention.trim()}">${row}</summary>`,
+      `<li data-node="${escapeHtml(n.id)}"${attentionAttr}${quasiAttr}${pausedAttr}${afterAttr}${outcomeAttr}><details${open}><summary class="${attention.trim()}">${row}</summary>`,
       "<ul>",
       ...kids.map((k) => visit(k, depth + 1)),
       "</ul>",
@@ -405,13 +524,12 @@ function bandOne(
   ].join("\n");
 }
 
-/** Band 2: the progress strip's own figures (per-line done/total, the
- * velocity figures, the 14-day chart) wait for a later child
- * (P5-N064, C4; D439: this child leaves that part empty rather than
- * build it). The highlights panel (P5-N052) merged ahead of this
- * child, onto the band 2 the specification names for it ("Right: the
- * highlights panel, its latest account in two lines"): it takes that
- * place now rather than being dropped, nothing shown before the
+/** Band 2: left and middle are the progress and velocity strip
+ * (P5-N066, C4, ./progressStrip.ts) — the done-against-total count,
+ * the per-line figures, the velocity text and the 14-day chart. The
+ * highlights panel (P5-N052) merged ahead of this child, onto the
+ * band 2 the specification names for it ("Right: the highlights
+ * panel, its latest account in two lines"); nothing shown before the
  * first `highlights_set` (`renderHighlightsPanel`'s own rule). */
 function bandTwo(
   state: State,
@@ -420,7 +538,10 @@ function bandTwo(
 ): string {
   return [
     '<div class="band2" data-band="progress">',
+    renderProgressStrip(state, classes, nowMs),
+    '<div class="progress-right">',
     renderHighlightsPanel(state, classes, nowMs),
+    "</div>",
     "</div>",
   ].join("");
 }
@@ -461,6 +582,44 @@ function nextAttentionControl(total: number): string {
     `<button type="button" data-next-attention${total === 0 ? " disabled" : ""}>${escapeHtml(label)}</button>`,
     "</p>",
   ].join("");
+}
+
+/** "Collapse all" (D476, node P5-N075, criterion 1): folds every
+ * branch to the tree's top level in one click. `../view/appScript.ts`
+ * closes every node's own `<details>` — the same thing a single
+ * toggle does to its own children — and the next reload keeps that
+ * fold the same way any other toggle does (D224), with no persistence
+ * of its own here. Inert without the script, like every other control
+ * in this row (D223). */
+function collapseAllControl(): string {
+  return '<button type="button" data-collapse-all>Collapse all</button>';
+}
+
+/** The row's own shown-of-total count (D476, node P5-N075, criterion
+ * 2): rendered here from the page's own default fold
+ * (`defaultShownCount`) so a script-less or first-paint page already
+ * shows a number consistent with what is open; `../view/appScript.ts`
+ * then keeps both figures current from the rendered rows' own
+ * visibility on every fold, "Collapse all" and search change. */
+function shownCountControl(shown: number, total: number): string {
+  return `<p class="note" data-shown-count data-count-shown="${shown}" data-count-total="${total}">${shown} of ${total} shown</p>`;
+}
+
+/** The row above the tree (C5, "Search, and reach in two actions"):
+ * the search box, filtering the tree as the owner types over a node's
+ * title, identifier and outcome (../view/appScript.ts), beside the
+ * "Next needing you" control this child keeps in place, "Collapse
+ * all" and the shown-of-total count (both node P5-N075). */
+function searchRow(total: number, shown: number, totalNodes: number): string {
+  return [
+    '<div class="search-row" data-search>',
+    '<label class="visually-hidden" for="node-search-input">Search nodes by title, identifier or outcome</label>',
+    '<input type="search" id="node-search-input" data-search-input placeholder="Search" aria-label="Search nodes by title, identifier or outcome">',
+    nextAttentionControl(total),
+    collapseAllControl(),
+    shownCountControl(shown, totalNodes),
+    "</div>",
+  ].join("\n");
 }
 
 export function renderTreePage(
@@ -508,6 +667,13 @@ export function renderTreePage(
   const totalAttention = state.nodes.filter((n) =>
     needsAttention(ownBelow(n, classes, openDecisions, quasi)),
   ).length;
+  const shownDefault = defaultShownCount(
+    state,
+    classes,
+    openDecisions,
+    quasi,
+    mode,
+  );
   const body: string[] = [
     bandOne(state, classes, commit, projects, selfPath),
     bandTwo(state, classes, nowMs),
@@ -518,16 +684,20 @@ export function renderTreePage(
     projectDecisionsSection(openDecisions, commit.owner, commit.repo),
     '<div class="split">',
     "<section data-plan>",
-    nextAttentionControl(totalAttention),
+    searchRow(totalAttention, shownDefault, state.nodes.length),
     renderTree(state, classes, openDecisions, quasi, questioned, mode, commit),
     problemsSection(read.findings),
     "</section>",
-    // The node panel (P5-N017, X1): empty and hidden until a node is
-    // selected, then filled by the script from `data-panel-base` plus
-    // the selected id, in place of the navigation `data-select` would
-    // otherwise follow. `data-changed-since-base` is the same scheme
-    // (X2) for the SHA the script keeps in `localStorage` (D224).
-    `<aside data-node-panel hidden data-panel-base="${escapeHtml(nodePanelBasePath(commit.owner, commit.repo))}" data-changed-since-base="${escapeHtml(changedSinceBasePath(commit.owner, commit.repo))}"></aside>`,
+    // The node panel (P5-N017, X1): the owner's queue (node P5-N068,
+    // C6) until a node is selected, then filled by the script from
+    // `data-panel-base` plus the selected id, in place of the
+    // navigation `data-select` would otherwise follow; closing it
+    // restores the queue (./appScript.ts's `closePanel`). The full
+    // state, not the shown-only `state` above: a decision on a hidden
+    // check node still names a real node to link to. `data-changed-
+    // since-base` is the same scheme (X2) for the SHA the script
+    // keeps in `localStorage` (D224).
+    `<aside data-node-panel data-panel-base="${escapeHtml(nodePanelBasePath(commit.owner, commit.repo))}" data-changed-since-base="${escapeHtml(changedSinceBasePath(commit.owner, commit.repo))}">${renderOwnerQueue(read.state)}</aside>`,
     "</div>",
     "</main>",
   ];

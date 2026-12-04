@@ -35,6 +35,7 @@ import {
   type WatchCondition,
 } from "./schema.js";
 import { parseWatchSettings } from "./settings.js";
+import { readSettingsText } from "../settingsFile.js";
 import { defaultWatchRuntime } from "./default.js";
 import { runQuietWatchCheck, type WatchRuntime } from "./run.js";
 
@@ -190,17 +191,9 @@ export function registerWatchTools(
           return toolError(`no node ${input.node}`);
         }
 
-        const settings = await (async () => {
-          try {
-            const text = await runtime().settingsReader.readFileAtSha(
-              read.sha,
-              "orchestration/orchestrator.json",
-            );
-            return parseWatchSettings(text);
-          } catch {
-            return parseWatchSettings(null);
-          }
-        })();
+        const settings = parseWatchSettings(
+          await readSettingsText(runtime().settingsReader, read.sha),
+        );
         if (!settings.enabled) {
           return toolError(
             "refused: the watch tier is off (watch.enabled is false). Nothing was recorded.",

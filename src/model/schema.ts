@@ -74,6 +74,11 @@ export const OUTCOME_MAX_WORDS = 40;
 /** A task summary is at most this many words. Imported narrative goes
  * in `notes`, which is unbounded and null for tool-written tasks. */
 export const SUMMARY_MAX_WORDS = 60;
+/** A decision's own summary (P5-N051, criterion 1) is at most this
+ * many characters: a plain sentence for the node panel's open-
+ * decisions list, in place of the question's own first sentence cut
+ * at the same bound when none is given. */
+export const DECISION_SUMMARY_MAX_CHARS = 200;
 /** A title has at least this many words (invariant 4). Titles are read
  * in their tree, so two words can be enough: "Sequence mode". */
 export const TITLE_MIN_WORDS = 2;
@@ -108,6 +113,17 @@ export type Hold = z.infer<typeof holdSchema>;
 export const NODE_KINDS = ["work", "check"] as const;
 export type NodeKind = (typeof NODE_KINDS)[number];
 
+/** A fence's name (P6-N005, Named fences: the registry). */
+export const FENCE_NAME = /^[a-z0-9][a-z0-9-]{1,47}$/;
+const fenceName = z
+  .string()
+  .regex(FENCE_NAME, "a fence name, ^[a-z0-9][a-z0-9-]{1,47}$");
+
+/** The three roles a fence's `roles` may name (docs/specs/
+ * p6-n005-fence-in-the-service.md, Role names). */
+export const FENCE_ROLES = ["planner", "implementer", "reviewer"] as const;
+export type FenceRole = (typeof FENCE_ROLES)[number];
+
 export const nodeSchema = z.object({
   id: nodeId,
   kind: z.enum(NODE_KINDS).default("work"),
@@ -126,6 +142,12 @@ export const nodeSchema = z.object({
     .regex(/^[\w.-]+\/[\w.-]+$/, "owner/name")
     .nullable()
     .default(null),
+  /** The fence this node's work is checked against at an execute
+   * close (P6-N005, child A2): null, or the name of a fence in
+   * `fences`. Written at the specify close, and by `node_add` and
+   * `node_update`; counts as the node's scope. Absent reads as null,
+   * and nothing migrates the file (`.optional()` with no default). */
+  fence: fenceName.nullable().optional(),
   /** Nodes this one waits for. Sibling order implies nothing. */
   after: z.array(nodeId),
   hold: holdSchema.nullable(),
@@ -166,6 +188,14 @@ export const nodeSchema = z.object({
       message: "a budget needs pullRequests, until, or both, not neither",
     })
     .optional(),
+  /** Raises the bar a `verify` close's done move and merge wait on,
+   * past the project's own setting (docs/process/merging.md):
+   * `on-green`, the ordinary automatic finish, or `owner-approves`,
+   * which defers both until the owner accepts the review, a noticed
+   * hand merge, or the owner's instruction. `.optional()` with no
+   * default, so it materialises on no existing record (P6-N008,
+   * criterion 1). Not part of the node's scope (`scopeOf`). */
+  mergeRule: z.enum(["on-green", "owner-approves"]).optional(),
 });
 export type Node = z.infer<typeof nodeSchema>;
 
@@ -236,6 +266,12 @@ export const taskSchema = z.object({
    * `task_close`: titles and paths only, never a file's content.
    * Absent on a task with no showcase. */
   showcase: z.lazy(() => showcaseSchema).optional(),
+  /** What a verify close found (P6-N011, criterion 7): each a kind
+   * from the project's settings-fixed set and one line of text.
+   * Written only by `task_close` on a `verify` step; absent on a task
+   * with none, or on any other step. Neither passes nor fails the
+   * verification. */
+  findings: z.lazy(() => findingsSchema).optional(),
 });
 export type Task = z.infer<typeof taskSchema>;
 
@@ -286,11 +322,41 @@ export const showcaseSchema = z
     }
   });
 
+/** At most this many finding entries on one task's verify close
+ * (P6-N011, criterion 7). */
+export const FINDING_MAX_ENTRIES = 20;
+
+/** At most this many characters in one finding's line of text. */
+export const FINDING_TEXT_MAX_CHARS = 200;
+
+/** One finding a verify close carries: a kind from the project's
+ * settings-fixed set (checked against that set by the caller, not
+ * here — this schema takes any non-empty string) and one line of
+ * text. */
+export const findingEntrySchema = z.object({
+  kind: z.string().min(1),
+  text: z.string().min(1).max(FINDING_TEXT_MAX_CHARS),
+});
+export type FindingEntry = z.infer<typeof findingEntrySchema>;
+
+/** A verify close's findings (P6-N011, criterion 7): at most
+ * `FINDING_MAX_ENTRIES` entries. A close with none is accepted and
+ * counted as none, on every status. */
+export const findingsSchema = z
+  .array(findingEntrySchema)
+  .max(FINDING_MAX_ENTRIES);
+
 export const decisionSchema = z.object({
   id: decisionId,
   /** The node the decision belongs to, or null for a project decision. */
   node: nodeId.nullable(),
   question: z.string().min(1),
+  /** A plain sentence of what is being asked, for the node panel's
+   * open-decisions list (P5-N051, criterion 1): without one, the
+   * panel shows the question's own first sentence, cut at the same
+   * bound. Written only by `decision_open`; absent on a decision
+   * opened before this field existed. */
+  summary: z.string().min(1).max(DECISION_SUMMARY_MAX_CHARS).optional(),
   options: z.array(z.string().min(1)),
   default: z.string().min(1).nullable(),
   chosen: z.string().min(1).nullable(),
@@ -326,17 +392,6 @@ export const decisionSchema = z.object({
   parked: z.boolean().optional(),
 });
 export type Decision = z.infer<typeof decisionSchema>;
-
-/** A fence's name (P6-N005, Named fences: the registry). */
-export const FENCE_NAME = /^[a-z0-9][a-z0-9-]{1,47}$/;
-const fenceName = z
-  .string()
-  .regex(FENCE_NAME, "a fence name, ^[a-z0-9][a-z0-9-]{1,47}$");
-
-/** The three roles a fence's `roles` may name (docs/specs/
- * p6-n005-fence-in-the-service.md, Role names). */
-export const FENCE_ROLES = ["planner", "implementer", "reviewer"] as const;
-export type FenceRole = (typeof FENCE_ROLES)[number];
 
 /** Why a pattern is refused (the specification, The syntax the schema
  * admits): no leading `/`, no `\`, no `..` segment, non-empty, none of

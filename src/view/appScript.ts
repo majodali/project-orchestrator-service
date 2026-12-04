@@ -26,10 +26,11 @@
  *   left until a later poll answers a different one or none.
  * - When the answered SHA differs from the page's own `data-sha`, it
  *   fetches the skeleton (`data-tree-base`, node P5-N020, X3) rather
- *   than the whole page and patches each existing row's badge, title,
- *   attention mark, decision count, and D222's own quasi-status (now
- *   a visual edge, not a flag, node P5-N063, C1), from it in place
- *   (node P5-N037). When a node was added or removed since the rows
+ *   than the whole page and patches each existing row's gutter mark
+ *   (node P5-N064, C2), title, attention mark, decision count, and
+ *   D222's own quasi-status (now a visual edge, not a flag, node
+ *   P5-N063, C1), from it in place (node P5-N037). When a node was
+ *   added or removed since the rows
  *   were rendered — the one case a patch cannot do —
  *   it falls back to re-fetching the current page (same path and
  *   query) and replacing `<body>`'s content with the fetched page's,
@@ -69,8 +70,11 @@
  * the tree in place of a navigation to the node page. A modified
  * click (a modifier key, a non-primary button) is left alone, so
  * opening a node in a new tab still works. `[data-panel-close]`
- * clears the panel. A poll's `replacePage` keeps the open panel
- * across the swap by re-fetching it once the new body is in.
+ * restores the panel's own starting content, the owner's queue (node
+ * P5-N068, C6), kept from the page's own load and refreshed whenever
+ * a poll replaces the whole page with nothing selected. A poll's
+ * `replacePage` keeps the open panel across the swap by re-fetching
+ * it once the new body is in.
  *
  * The project select at the top of every project-scoped page
  * (`[data-project-select]`, ../html.ts, node P5-N048, criterion 3):
@@ -123,6 +127,44 @@
  * page's visible fold-mode links; what is remembered and restored is
  * each node's own open/closed state, never a named mode.
  *
+ * The search box (`[data-search-input]`, node P5-N067, C5, "Search,
+ * and reach in two actions"): as the owner types, over each shown
+ * row's title, identifier and outcome (the last carried only as
+ * `data-outcome`, ../treePage.ts, since the row itself never shows it,
+ * node P5-N063, C1, criterion 4) — case-insensitively. A row shows
+ * when it matches itself, when an ancestor matches, or when a
+ * descendant matches, so a match is always reachable through a
+ * visible path and no branch shows whose subtree holds none; a
+ * matching row's own title and identifier mark the matched text, and a
+ * row shown only for an ancestor's or a descendant's sake is dimmed
+ * (`data-search-dim`). Every row left visible has its own `<details>`
+ * opened, so the path to a match needs no fold of the owner's own —
+ * two actions reach any node the search finds: type the term, click
+ * the row (`[data-select]`, below, now also unfolding what it selects
+ * so this holds whether or not the search opened it). The fold state
+ * the owner had before typing is captured on the first character and
+ * restored, including in `localStorage`, when the box is cleared
+ * (criterion 3): the forced opens above would otherwise have
+ * overwritten it, since `<details>` dispatches `toggle` whether opened
+ * by the owner or by this script.
+ *
+ * "Collapse all" (`[data-collapse-all]`, node P5-N075, D476,
+ * criterion 1), beside the search box: a click closes every node's
+ * own `<details>` at once, folding every branch to the tree's top
+ * level, and the result is remembered the same way a single toggle
+ * is (D224) — no separate persistence. The row's own shown-of-total
+ * count (`[data-shown-count]`, same node, criterion 2) is kept
+ * current by `updateShownCount`, run after every fold change
+ * ("Collapse all", a single toggle, a restored fold state) and every
+ * search change (typing, clearing): with no search running it is how
+ * many rows the fold state currently shows (no ancestor `<details>`
+ * closed, `isRowVisible`); while one runs (`searchMatchCount`, set by
+ * `applySearch`) it is the matches themselves, not every row a
+ * match's own path forces open too, which would overstate what the
+ * search found. `../view/treePage.ts` only renders the number the
+ * server's own default fold starts from, for a script-less or
+ * first-paint page.
+ *
  * Without this script a node's title is a plain `<a>` and navigates
  * to the node page; the panel itself is never fetched, so it and its
  * dependency links do not appear, `[data-next-attention]` does
@@ -149,7 +191,7 @@ export const VIEW_APP_SCRIPT = `(function () {
   var POLL_MS = ${POLL_MS};
   var ACTION_TIMEOUT_MS = ${ACTION_TIMEOUT_MS};
   var TEXT_FIELDS = 'input[type="text"], input:not([type]), textarea';
-  var ACTION_FORMS = "form.decide, form.act";
+  var ACTION_FORMS = "form.decide, form.act, form.discuss";
 
   function isLive() {
     var header = document.querySelector("header[data-live]");
@@ -187,6 +229,25 @@ export const VIEW_APP_SCRIPT = `(function () {
    * \`versionPath()\` for the rest of its life — there is no second
    * mechanism to mint it a fresh one without a reload (ask A7). */
   var markerExpired = false;
+
+  /** The path the live page posts its visible seconds to (P6-N011,
+   * "The time the view was in focus"), or null when the header
+   * carries none — absent on a page read at a named ref, and on a
+   * live one whose project has not turned the focus tier on. */
+  function focusPostPath() {
+    var header = document.querySelector("header[data-focus-post]");
+    return header ? header.getAttribute("data-focus-post") : null;
+  }
+
+  /** The bucket, in minutes, the live page posts at (P6-N011), 15
+   * when the header carries none or an unusable figure. */
+  function focusBucketMinutes() {
+    var header = document.querySelector("header[data-focus-bucket-minutes]");
+    var value = header
+      ? Number(header.getAttribute("data-focus-bucket-minutes"))
+      : NaN;
+    return isFinite(value) && value > 0 ? value : 15;
+  }
 
   function currentSha() {
     var el = document.querySelector("[data-sha]");
@@ -277,7 +338,10 @@ export const VIEW_APP_SCRIPT = `(function () {
   function attachFoldListeners() {
     var all = document.querySelectorAll("li[data-node] > details");
     for (var i = 0; i < all.length; i++) {
-      all[i].addEventListener("toggle", rememberFoldState);
+      all[i].addEventListener("toggle", function () {
+        rememberFoldState();
+        updateShownCount();
+      });
     }
   }
 
@@ -296,6 +360,198 @@ export const VIEW_APP_SCRIPT = `(function () {
     var stored = loadFoldState();
     if (!stored) return;
     restoreDetailsState(stored.folds || {});
+  }
+
+  /** Whether \`li\`'s own row shows with no search running: no ancestor
+   * \`<details>\` closed (treePage.ts's nesting: a row sits inside its
+   * parent's own \`<details>\`, never its own). What the shown-of-total
+   * count (below) answers "what the fold state shows" with. */
+  function isRowVisible(li) {
+    var p = li.parentElement;
+    while (p) {
+      if (p.tagName === "DETAILS" && !p.open) return false;
+      p = p.parentElement;
+    }
+    return true;
+  }
+
+  /** Set by \`applySearch\` below: the count the row above the tree
+   * shows while a search is running is the matches themselves (node
+   * P5-N075, criterion 2, "the matches reachable"), not every row a
+   * match's own path forces open too, which would overstate what the
+   * search actually found. \`null\` once the box is empty, so
+   * \`updateShownCount\` falls back to the fold state. */
+  var searchMatchCount = null;
+
+  /** Recomputes and shows the row above the tree's shown-of-total
+   * count (node P5-N075, criterion 2): the matches themselves while a
+   * search is running (\`searchMatchCount\`), otherwise how many rows
+   * the fold state currently shows (\`isRowVisible\`). Run after every
+   * fold change ("Collapse all", a single toggle, a restored fold
+   * state) and after every search change (typing, clearing). */
+  function updateShownCount() {
+    var el = document.querySelector("[data-shown-count]");
+    if (!el) return;
+    var total = document.querySelectorAll("li[data-node]").length;
+    var shown;
+    if (searchMatchCount !== null) {
+      shown = searchMatchCount;
+    } else {
+      var rows = document.querySelectorAll("li[data-node]");
+      shown = 0;
+      for (var i = 0; i < rows.length; i++) {
+        if (isRowVisible(rows[i])) shown++;
+      }
+    }
+    el.setAttribute("data-count-shown", String(shown));
+    el.setAttribute("data-count-total", String(total));
+    el.textContent = shown + " of " + total + " shown";
+  }
+
+  /** "Collapse all" (D476, node P5-N075, criterion 1): closes every
+   * node's own \`<details>\` at once — what folds every branch to the
+   * tree's top level, since a row's children sit inside that \`<details>\`
+   * and nowhere else (treePage.ts's nesting) — and keeps the result the
+   * same way a single toggle does (D224): no persistence of its own. */
+  function collapseAll() {
+    if (!document.querySelector("[data-tree]")) return;
+    var all = document.querySelectorAll("li[data-node] > details");
+    for (var i = 0; i < all.length; i++) all[i].open = false;
+    rememberFoldState();
+    updateShownCount();
+  }
+
+  /** A node's own title or identifier element, with the term
+   * case-insensitively marked (\`<mark>\`) when it occurs, or restored
+   * to its plain text otherwise. Wrapping part of the text in
+   * \`<mark>\` does not change \`el.textContent\`'s concatenation, so
+   * re-reading it here on every keystroke always answers the original
+   * text, never an already-marked fragment. */
+  function setHighlighted(el, term) {
+    var original = el.textContent || "";
+    if (!term) {
+      el.textContent = original;
+      return;
+    }
+    var idx = original.toLowerCase().indexOf(term);
+    if (idx === -1) {
+      el.textContent = original;
+      return;
+    }
+    el.textContent = "";
+    if (idx > 0) {
+      el.appendChild(document.createTextNode(original.slice(0, idx)));
+    }
+    var mark = document.createElement("mark");
+    mark.textContent = original.slice(idx, idx + term.length);
+    el.appendChild(mark);
+    var rest = original.slice(idx + term.length);
+    if (rest) el.appendChild(document.createTextNode(rest));
+  }
+
+  /** Whether \`row\` itself matches \`term\`, over its title, identifier
+   * and outcome (the search box's own fields, C5.1) — the outcome read
+   * from \`data-outcome\` (../treePage.ts), never shown as text. */
+  function rowMatchesSearch(row, term) {
+    var title = row.querySelector(".row-title");
+    var hay =
+      (title ? title.textContent : "") +
+      " " +
+      (row.getAttribute("data-node") || "") +
+      " " +
+      (row.getAttribute("data-outcome") || "");
+    return hay.toLowerCase().indexOf(term) !== -1;
+  }
+
+  /** The fold state the owner had just before the search box's first
+   * character, restored when it is cleared again (criterion 3); null
+   * while the box is empty. */
+  var preSearchFolds = null;
+
+  /** Reverts every row's hidden, dimmed and marked state to plain
+   * (the search box cleared). */
+  function clearSearchMarks() {
+    var rows = document.querySelectorAll("li[data-node]");
+    for (var i = 0; i < rows.length; i++) {
+      rows[i].removeAttribute("data-search-hidden");
+      rows[i].removeAttribute("data-search-dim");
+      var title = rows[i].querySelector(".row-title");
+      if (title) setHighlighted(title, "");
+      var idEl = rows[i].querySelector("[data-node-id]");
+      if (idEl) setHighlighted(idEl, "");
+    }
+  }
+
+  /** Filters the tree over \`term\` (already trimmed and lower-cased),
+   * or restores it when \`term\` is empty (node P5-N067, C5). */
+  function applySearch(term) {
+    if (!document.querySelector("[data-tree]")) return;
+    if (!term) {
+      clearSearchMarks();
+      if (preSearchFolds) {
+        restoreDetailsState(preSearchFolds);
+        saveFoldState(preSearchFolds);
+      }
+      preSearchFolds = null;
+      searchMatchCount = null;
+      updateShownCount();
+      return;
+    }
+    if (preSearchFolds === null) preSearchFolds = detailsState();
+    var all = Array.prototype.slice.call(
+      document.querySelectorAll("li[data-node]"),
+    );
+    var selfMatch = {};
+    searchMatchCount = 0;
+    for (var i = 0; i < all.length; i++) {
+      var matches = rowMatchesSearch(all[i], term);
+      selfMatch[all[i].getAttribute("data-node")] = matches;
+      if (matches) searchMatchCount++;
+    }
+    for (var j = 0; j < all.length; j++) {
+      var row = all[j];
+      var isSelf = selfMatch[row.getAttribute("data-node")];
+      var hasDescendant = false;
+      var inner = row.querySelectorAll("li[data-node]");
+      for (var k = 0; k < inner.length; k++) {
+        if (selfMatch[inner[k].getAttribute("data-node")]) {
+          hasDescendant = true;
+          break;
+        }
+      }
+      var hasAncestor = false;
+      var p = row.parentElement;
+      while (p) {
+        if (
+          p.tagName === "LI" &&
+          p.hasAttribute("data-node") &&
+          selfMatch[p.getAttribute("data-node")]
+        ) {
+          hasAncestor = true;
+          break;
+        }
+        p = p.parentElement;
+      }
+      var show = isSelf || hasDescendant || hasAncestor;
+      if (show) row.removeAttribute("data-search-hidden");
+      else row.setAttribute("data-search-hidden", "");
+      if (show && !isSelf) row.setAttribute("data-search-dim", "");
+      else row.removeAttribute("data-search-dim");
+      var title = row.querySelector(".row-title");
+      if (title) setHighlighted(title, isSelf ? term : "");
+      var idEl = row.querySelector("[data-node-id]");
+      if (idEl) setHighlighted(idEl, isSelf ? term : "");
+    }
+    // Every row left visible has its own \`<details>\` opened, so the
+    // path to any match needs no fold of the owner's own (criteria 1
+    // and 2); a hidden row's fold does not matter, left as it is.
+    for (var m = 0; m < all.length; m++) {
+      var li = all[m];
+      if (li.hasAttribute("data-search-hidden")) continue;
+      var first = li.firstElementChild;
+      if (first && first.tagName === "DETAILS") first.open = true;
+    }
+    updateShownCount();
   }
 
   function showChangedBanner() {
@@ -321,6 +577,16 @@ export const VIEW_APP_SCRIPT = `(function () {
   function panelContainer() {
     return document.querySelector("[data-node-panel]");
   }
+
+  /** The owner's queue (node P5-N068, C6), as the server rendered it
+   * with nothing selected: captured once, here, before anything else
+   * on the page runs, and refreshed by \`replaceWholePage\` whenever a
+   * poll swaps in a fresh one with nothing selected, so
+   * \`closePanel\`'s restore stays no staler than the last such swap. */
+  var ownerQueueHtml = (function () {
+    var panel = panelContainer();
+    return panel ? panel.innerHTML : "";
+  })();
 
   function markSelected(id) {
     var rows = document.querySelectorAll("li[data-node].selected");
@@ -436,7 +702,6 @@ export const VIEW_APP_SCRIPT = `(function () {
     var panel = panelContainer();
     var base = panel && panel.getAttribute("data-panel-base");
     if (!panel || !base) return;
-    panel.removeAttribute("hidden");
     panel.setAttribute("data-selected", id);
     markSelected(id);
     highlightDependencies(id);
@@ -537,9 +802,8 @@ export const VIEW_APP_SCRIPT = `(function () {
   function closePanel() {
     var panel = panelContainer();
     if (!panel) return;
-    panel.setAttribute("hidden", "");
     panel.removeAttribute("data-selected");
-    panel.innerHTML = "";
+    panel.innerHTML = ownerQueueHtml;
     markSelected(null);
     clearDependencyHighlight();
   }
@@ -595,13 +859,33 @@ export const VIEW_APP_SCRIPT = `(function () {
       goToNextAttention();
       return;
     }
+    if (target.closest("[data-collapse-all]")) {
+      ev.preventDefault();
+      collapseAll();
+      return;
+    }
     var selector = target.closest("[data-select]");
     if (!selector || !panelContainer()) return;
     if (ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) {
       return; // a modified click opens the full page instead
     }
     ev.preventDefault();
+    // Unfolds the clicked row's own path too (node P5-N067, C5,
+    // criterion 2): already open on most clicks, since a hidden row
+    // cannot be clicked, but the search's own forced opens are undone
+    // by a later clear, so this keeps the click's own two actions
+    // sound regardless of what the search box did first.
+    unfoldTo(selector);
     selectNode(selector.getAttribute("data-select"));
+  });
+
+  // The search box (node P5-N067, C5): filters as the owner types,
+  // restores as it is cleared.
+  document.addEventListener("input", function (ev) {
+    var target = ev.target;
+    if (!target || typeof target.matches !== "function") return;
+    if (!target.matches("[data-search-input]")) return;
+    applySearch(target.value.trim().toLowerCase());
   });
 
 /** The tree's own \`[data-tree-base]\` (node P5-N020, X3): the
@@ -612,27 +896,27 @@ export const VIEW_APP_SCRIPT = `(function () {
     return el ? el.getAttribute("data-tree-base") : null;
   }
 
-  var BADGE_TEXT = {
-    gated: "waiting on the owner",
+  // The page's one status vocabulary (node P5-N064, C2; the
+  // specification's "Nine classes, six marks", D438), mirroring
+  // ./parts.ts's \`markForClass\` and \`GUTTER_MARK_GLYPH\`: \`in-progress\`
+  // and \`parked\` carry no mark, read instead from the absence of a
+  // key here.
+  var MARK_FOR_CLASS = {
+    gated: "needs you",
     blocked: "blocked",
-    "in-flight": "in flight",
-    "in-progress": "in progress",
-    waiting: "waiting on a dependency",
+    "in-flight": "running",
     actionable: "ready",
-    paused: "paused above",
+    waiting: "waiting",
+    paused: "waiting",
     done: "done",
-    parked: "parked",
   };
-  var CLASS_LABEL = {
-    gated: "waiting on the owner",
-    blocked: "blocked",
-    "in-flight": "in flight",
-    "in-progress": "in progress, its children carry the work",
-    waiting: "waiting on a dependency",
-    actionable: "ready, starts automatically",
-    paused: "paused by a hold or a park above",
-    done: "done",
-    parked: "parked",
+  var MARK_GLYPH = {
+    "needs you": "■",
+    blocked: "✕",
+    running: "●",
+    ready: "○",
+    waiting: "–",
+    done: "✓",
   };
 
   /** The element the "needs the owner" highlight is painted on: the
@@ -716,7 +1000,32 @@ export const VIEW_APP_SCRIPT = `(function () {
     button.disabled = total === 0;
   }
 
-  /** Patches one row's always-present fields (badge, title) from its
+  /** Creates, updates or removes this row's own gutter mark
+   * (./parts.ts's \`gutterMark\`, node P5-N064, C2): a glyph only, its
+   * accessible name the mark's own word, first among the row's own
+   * elements, as a fresh render places it. */
+  function patchMark(row, n) {
+    var body = ownRowBody(row);
+    if (!body) return;
+    var mark = MARK_FOR_CLASS[n.status] || null;
+    var existing = body.querySelector("[data-mark]");
+    if (mark) {
+      if (!existing) {
+        existing = document.createElement("span");
+        body.insertBefore(existing, body.firstChild);
+      }
+      existing.setAttribute("data-mark", mark);
+      existing.setAttribute("class", "mark m-" + mark.replace(" ", "-"));
+      existing.setAttribute("role", "img");
+      existing.setAttribute("aria-label", mark);
+      existing.setAttribute("title", mark);
+      existing.textContent = MARK_GLYPH[mark];
+    } else if (existing) {
+      existing.parentNode.removeChild(existing);
+    }
+  }
+
+  /** Patches one row's always-present fields (mark, title) from its
    * skeleton entry, together with the marks the owner's attention and
    * D222's quasi-status depend on, and its own decision count
    * (node P5-N037; node P5-N063, C1, which turned the row's open
@@ -727,13 +1036,7 @@ export const VIEW_APP_SCRIPT = `(function () {
   function patchRow(row, n) {
     var title = row.querySelector(".row-title");
     if (title) title.textContent = n.title;
-    var badge = row.querySelector("[data-class]");
-    if (badge) {
-      badge.setAttribute("data-class", n.status);
-      badge.setAttribute("class", "badge c-" + n.status);
-      badge.setAttribute("title", CLASS_LABEL[n.status] || n.status);
-      badge.textContent = BADGE_TEXT[n.status] || n.status;
-    }
+    patchMark(row, n);
     patchOwnQuasi(row, n);
     patchDecisionCount(row, n);
     patchAttention(row, n);
@@ -827,12 +1130,22 @@ export const VIEW_APP_SCRIPT = `(function () {
         document.body.innerHTML = doc.body.innerHTML;
         restoreDetailsState(folds);
         attachFoldListeners();
+        updateShownCount();
         window.scrollTo(scrollX, scrollY);
         if (treeScrollTop !== null) {
           var newTreePane = document.querySelector(".split>section");
           if (newTreePane) newTreePane.scrollTop = treeScrollTop;
         }
-        if (selected) selectNode(selected);
+        if (selected) {
+          selectNode(selected);
+        } else {
+          // Nothing was selected: the fresh body's own panel already
+          // holds a current owner's queue, kept here for the next
+          // close (criterion 16's outcome stays true after a swap,
+          // not only at first load).
+          var freshPanel = panelContainer();
+          if (freshPanel) ownerQueueHtml = freshPanel.innerHTML;
+        }
         checkChangedSince();
       })
       .catch(function () {
@@ -959,9 +1272,65 @@ export const VIEW_APP_SCRIPT = `(function () {
     });
   }
 
+  // The time the view was in focus (P6-N011): accumulates the seconds
+  // \`document.visibilityState\` holds "visible" and posts them at the
+  // settings' bucket and again on hide, by \`navigator.sendBeacon\` —
+  // a \`fetch\` begun in a hidden page's handler is routinely
+  // cancelled (F3). Absent \`focusPostPath()\`, nothing here runs: a
+  // page read at a named ref, or whose project has the tier off,
+  // posts nothing.
+  if (isLive() && focusPostPath()) {
+    var focusVisibleSince =
+      document.visibilityState === "visible" ? Date.now() : null;
+    var focusAccumulatedSeconds = 0;
+    var focusBucketSeconds = focusBucketMinutes() * 60;
+
+    var focusTick = function () {
+      if (focusVisibleSince === null) return;
+      var now = Date.now();
+      focusAccumulatedSeconds += (now - focusVisibleSince) / 1000;
+      focusVisibleSince = now;
+    };
+
+    var postFocus = function () {
+      focusTick();
+      var path = focusPostPath();
+      if (!path || focusAccumulatedSeconds <= 0) return;
+      var seconds = Math.round(focusAccumulatedSeconds);
+      var body = "seconds=" + encodeURIComponent(String(seconds));
+      try {
+        navigator.sendBeacon(
+          path,
+          new Blob([body], { type: "application/x-www-form-urlencoded" }),
+        );
+      } catch (err) {
+        // A dropped beacon is a lost post either way (F3); nothing
+        // here can retry it without a page to run on.
+      }
+      focusAccumulatedSeconds = 0;
+    };
+
+    window.setInterval(function () {
+      focusTick();
+      if (focusAccumulatedSeconds >= focusBucketSeconds) postFocus();
+    }, POLL_MS);
+
+    document.addEventListener("visibilitychange", function () {
+      if (document.visibilityState === "visible") {
+        focusVisibleSince = Date.now();
+      } else {
+        postFocus();
+        focusVisibleSince = null;
+      }
+    });
+
+    window.addEventListener("pagehide", postFocus);
+  }
+
   checkChangedSince();
   restoreFoldState();
   attachFoldListeners();
+  updateShownCount();
 
   // The owner's actions (criteria 7-10): one click of a decision's or
   // a node's action form takes over the submit, shows at once that it
@@ -1065,7 +1434,7 @@ export const VIEW_APP_SCRIPT = `(function () {
    * P5-N003): the changed node's panel and page, and the tree's
    * counts, patched in place wherever this page carries them. No
    * whole page is fetched for a write that succeeds. */
-  function applyWriteAnswer(data) {
+  function applyWriteAnswer(data, form, label) {
     patchRowsFrom(data.tree);
     if (data.decisionClosed) removeOpenDecision(data.decisionClosed);
     var panel = panelContainer();
@@ -1080,6 +1449,14 @@ export const VIEW_APP_SCRIPT = `(function () {
     if (data.node && data.main) {
       var main = nodeMainFor(data.node);
       if (main) main.innerHTML = data.main;
+    }
+    // "Discuss with the assistant" (P5-N051): never a page or a panel
+    // to replace, so the message is shown beside the form itself, and
+    // the button's own label is restored either way.
+    if (data.discuss && form) {
+      var button = form.querySelector('button[type="submit"]');
+      if (button && label) button.textContent = label;
+      showActionStatus(form, data.discuss.message, !data.discuss.posted);
     }
   }
 
@@ -1122,7 +1499,7 @@ export const VIEW_APP_SCRIPT = `(function () {
       .then(function (data) {
         pending = false;
         setFormsDisabled(false);
-        applyWriteAnswer(data);
+        applyWriteAnswer(data, form, label);
       })
       .catch(function (err) {
         window.clearTimeout(timer);

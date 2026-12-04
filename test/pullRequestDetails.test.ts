@@ -60,12 +60,36 @@ describe("GithubAppPullRequestDetails", () => {
         merged: false,
         mergeable: true,
         mergeableState: "clean",
+        mergeCommitSha: null,
         checks: [
           { name: "build", conclusion: "success" },
           { name: "lint", conclusion: "failure" },
         ],
       },
     ]);
+  });
+
+  it("reads the merge commit (P2-N127, F2), or null while GitHub has not computed one", async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/repos/majodali/project-orchestrator/pulls/40") {
+        return Response.json({
+          title: "A",
+          body: "a",
+          state: "open",
+          mergeable: true,
+          merge_commit_sha: "f".repeat(40),
+          head: { sha: "a".repeat(40) },
+        });
+      }
+      return Response.json({ check_runs: [] });
+    });
+    const client = new GithubAppPullRequestDetails(
+      async () => "fake-token",
+      fetchImpl,
+    );
+    const answer = await client.describe([PR_A]);
+    expect(answer.readable[0]!.mergeCommitSha).toBe("f".repeat(40));
   });
 
   it("reads each of several pull requests in whichever repository it is in", async () => {

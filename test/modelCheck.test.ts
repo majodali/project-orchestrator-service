@@ -6,9 +6,12 @@ import {
   checkRepository,
   checkState,
   classifyAll,
+  nodesDoneByLine,
+  nodesDonePerDay,
   nodesFinishedWithinDays,
   recentlyFinished,
   recentlyFinishedKind,
+  tasksClosedWithinDays,
   type Finding,
 } from "../src/model/check.js";
 import { decision, task } from "./support/states.js";
@@ -601,6 +604,153 @@ describe("nodesFinishedWithinDays (the highlights panel's figures, P5-N052)", ()
     const n = s.nodes.find((x) => x.id === "P1-N003")!;
     expect(n.done).toBeNull();
     expect(nodesFinishedWithinDays(s, NOW, 365)).toBe(1); // P1-N002 alone
+  });
+});
+
+describe("tasksClosedWithinDays (the progress strip, P5-N066, criterion 2)", () => {
+  const NOW = Date.parse("2026-11-10T12:00:00Z");
+
+  it("counts a task closed within the window", () => {
+    const s = state();
+    s.tasks.push(
+      task({ id: "T001", node: "P1-N003", closed: "2026-11-10T06:00:00Z" }),
+    );
+    expect(tasksClosedWithinDays(s, NOW, 1)).toBe(1);
+  });
+
+  it("does not count a task closed outside the window", () => {
+    const s = state();
+    s.tasks.push(
+      task({ id: "T001", node: "P1-N003", closed: "2026-11-08T06:00:00Z" }),
+    );
+    expect(tasksClosedWithinDays(s, NOW, 1)).toBe(0);
+  });
+
+  it("does not count an open task, with no closed timestamp", () => {
+    const s = state();
+    s.tasks.push(
+      task({
+        id: "T001",
+        node: "P1-N003",
+        status: "open",
+        closed: null,
+        ref: null,
+        summary: null,
+      }),
+    );
+    expect(tasksClosedWithinDays(s, NOW, 1)).toBe(0);
+  });
+
+  it("counts a task closed as blocked or needs-judgment, not only closed", () => {
+    const s = state();
+    s.tasks.push(
+      task({
+        id: "T001",
+        node: "P1-N003",
+        status: "blocked",
+        closed: "2026-11-10T06:00:00Z",
+      }),
+    );
+    expect(tasksClosedWithinDays(s, NOW, 1)).toBe(1);
+  });
+});
+
+describe("nodesDoneByLine (the progress strip, P5-N066, criterion 1)", () => {
+  function twoLineState(): State {
+    return {
+      schema: 0,
+      project: "majodali/example",
+      nodes: [
+        node({ id: "P1-N001", title: "Done", stage: "done" }),
+        node({ id: "P1-N002", title: "Not done", stage: "specified" }),
+        node({ id: "P2-N001", title: "Done", stage: "done" }),
+        node({ id: "P2-N002", title: "Done", stage: "done" }),
+        node({ id: "P2-N003", title: "Not done", stage: "specified" }),
+      ],
+      tasks: [],
+      decisions: [],
+    };
+  }
+
+  it("groups by the P<n> prefix, counting each line's done against its total", () => {
+    const s = twoLineState();
+    const classes = classifyAll(s);
+    expect(nodesDoneByLine(s, classes)).toEqual([
+      { line: "P1", done: 1, total: 2 },
+      { line: "P2", done: 2, total: 3 },
+    ]);
+  });
+
+  it("orders lines numerically, not lexicographically (P2 before P10)", () => {
+    const s: State = {
+      schema: 0,
+      project: "majodali/example",
+      nodes: [
+        node({ id: "P10-N001", title: "Done", stage: "done" }),
+        node({ id: "P2-N001", title: "Done", stage: "done" }),
+      ],
+      tasks: [],
+      decisions: [],
+    };
+    const classes = classifyAll(s);
+    expect(nodesDoneByLine(s, classes).map((l) => l.line)).toEqual([
+      "P2",
+      "P10",
+    ]);
+  });
+
+  it("counts a check node in no line's total", () => {
+    const s = twoLineState();
+    s.nodes.push(
+      node({
+        id: "P1-N001-CHECK",
+        kind: "check",
+        title: "Verification",
+        stage: "done",
+        parent: "P1-N001",
+      }),
+    );
+    const classes = classifyAll(s);
+    expect(nodesDoneByLine(s, classes).find((l) => l.line === "P1")).toEqual({
+      line: "P1",
+      done: 1,
+      total: 2,
+    });
+  });
+});
+
+describe("nodesDonePerDay (the progress strip's chart, P5-N066, criterion 3)", () => {
+  const NOW = Date.parse("2026-11-10T12:00:00Z");
+
+  it("answers one bucket per day, oldest first, ending today", () => {
+    const s = state();
+    const n = s.nodes.find((x) => x.id === "P1-N002")!;
+    n.done = "2026-11-10"; // today
+    expect(nodesDonePerDay(s, NOW, 14)).toHaveLength(14);
+    expect(nodesDonePerDay(s, NOW, 14).at(-1)).toBe(1);
+  });
+
+  it("buckets a node at the oldest day the window carries", () => {
+    const s = state();
+    const n = s.nodes.find((x) => x.id === "P1-N002")!;
+    n.done = "2026-10-28"; // 13 days before NOW: the oldest bucket of 14
+    const counts = nodesDonePerDay(s, NOW, 14);
+    expect(counts[0]).toBe(1);
+    expect(counts.slice(1)).toEqual(new Array(13).fill(0));
+  });
+
+  it("drops a node done before the window, however wide the done total is", () => {
+    const s = state();
+    const n = s.nodes.find((x) => x.id === "P1-N002")!;
+    n.done = "2026-10-27"; // 14 days before NOW: one day too old for 14
+    expect(nodesDonePerDay(s, NOW, 14)).toEqual(new Array(14).fill(0));
+  });
+
+  it("counts no node with no done date", () => {
+    const s = state();
+    const n = s.nodes.find((x) => x.id === "P1-N003")!;
+    expect(n.done).toBeNull();
+    expect(nodesDonePerDay(s, NOW, 14).reduce((a, b) => a + b, 0)).toBe(1); // P1-N002 alone, from the base fixture
   });
 });
 

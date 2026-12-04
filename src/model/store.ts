@@ -23,6 +23,7 @@ import { GitConflictError, type GitWriter } from "../planRegister/gitWriter.js";
 import type { VersionMarkerWriter } from "../marker/s3Marker.js";
 
 export const STATE_PATH = "orchestration/state.json";
+export const SETTINGS_PATH = "orchestration/orchestrator.json";
 /** The journal before P2-N133's rotation: frozen in place as the
  * record up to the cutover commit, readable but never written again
  * (`commitFiles` has no delete). */
@@ -63,11 +64,19 @@ export function isWritablePath(path: string): boolean {
 /** The journal event a write appends. `ref` is the commit the write
  * was based on: the new commit's parent. The new commit is the one
  * that carries the line. */
+/** The owner's own action, as the view's routes name it (P6-N011,
+ * criterion 1): carried onto the `state-written` line only when set,
+ * and onto no line written any other way. The decision route sets
+ * `decision-close`; the node-action route the action's own name. */
+export type WriteEventKind =
+  "decision-close" | "approve-start" | "lift-hold" | "accept-review";
+
 export interface WriteEvent {
   task: string | null;
   node: string | null;
   session: string | null;
   note: string;
+  kind?: WriteEventKind;
 }
 
 export interface ReadResult {
@@ -164,6 +173,89 @@ export class NotFoundError extends Error {
   }
 }
 
+/** The most a compare-and-set write retries a lost race before giving
+ * up and saying attempts are spent (P2-N176, criterion 1). */
+export const MAX_CONFLICT_RETRIES = 6;
+
+/** The total wall-clock time a write spends retrying a lost
+ * compare-and-set, across every attempt — GitHub's own round trips
+ * count against it, not only the wait between attempts — before it
+ * gives up and says attempts are spent, even if `MAX_CONFLICT_RETRIES`
+ * has not yet been reached. */
+export const RETRY_BUDGET_MS = 15000;
+
+/** Left free, below the caller's own remaining time
+ * (`StateStoreOptions.getRemainingTimeMs`), for the commit this
+ * attempt is mid-way through and the post-commit checks' own margin
+ * (`CHECK_TIME_MARGIN_MS`, src/model/checkBudget.ts) — so the retry
+ * loop stops short of the gateway's own time limit (template.yaml's
+ * 29s Lambda timeout) rather than being killed by it with no answer
+ * at all (P2-N171's answer-first behaviour). `Infinity` in, `Infinity`
+ * out: unbounded outside Lambda, the same convention
+ * `remainingBudgetMs` (checkBudget.ts) uses. */
+const RETRY_TIME_MARGIN_MS = 8000;
+
+const RETRY_WAIT_MIN_MS = 150;
+const RETRY_WAIT_MAX_MS = 900;
+
+function randomRetryWaitMs(): number {
+  return (
+    RETRY_WAIT_MIN_MS + Math.random() * (RETRY_WAIT_MAX_MS - RETRY_WAIT_MIN_MS)
+  );
+}
+
+async function realWait(ms: number): Promise<void> {
+  await new Promise<void>((resolve) => setTimeout(resolve, ms));
+}
+
+/** The branch kept moving: `MAX_CONFLICT_RETRIES` attempts, or
+ * `RETRY_BUDGET_MS` of wall-clock time, or the caller's own remaining
+ * time, was spent and the compare-and-set still lost (P2-N176,
+ * criterion 2). Safe to try again — nothing from any attempt was
+ * committed — but a person or a session has to do it; `attempts` and
+ * `elapsedMs` say how much was already spent trying.
+ *
+ * Extends `GitConflictError` so that every existing caller matching
+ * `instanceof GitConflictError` — a single lost compare-and-set — still
+ * matches this, the only shape `write`, `resetState` and
+ * `appendJournalLine` ever actually throw for a conflict now that they
+ * retry more than once. */
+export class WriteAttemptsExhaustedError extends GitConflictError {
+  readonly attempts: number;
+  readonly elapsedMs: number;
+  readonly lastConflict: GitConflictError;
+
+  constructor(
+    attempts: number,
+    elapsedMs: number,
+    lastConflict: GitConflictError,
+  ) {
+    super(
+      lastConflict.branch,
+      lastConflict.expectedHeadSha,
+      lastConflict.actualHeadSha,
+    );
+    this.name = "WriteAttemptsExhaustedError";
+    this.message = `${lastConflict.message}; ${attempts} attempts over ${Math.round(elapsedMs)}ms, the branch kept moving. Nothing was committed; try again.`;
+    this.attempts = attempts;
+    this.elapsedMs = elapsedMs;
+    this.lastConflict = lastConflict;
+  }
+}
+
+/** `resetState`'s own document does not parse or validate (P2-N196,
+ * specification criterion 10): nothing is committed. Distinct from
+ * `StateUnreadableError`, which is about the base state already at
+ * the branch head — `resetState` never reads that one at all (F5). */
+export class ResetStateInvalidError extends Error {
+  readonly findings: Finding[];
+  constructor(findings: Finding[]) {
+    super(`the state document given does not validate`);
+    this.name = "ResetStateInvalidError";
+    this.findings = findings;
+  }
+}
+
 export interface StateStoreOptions {
   reader: CommitReader;
   writer: GitWriter;
@@ -175,6 +267,20 @@ export interface StateStoreOptions {
    * no marker configured (src/marker/default.ts): every write
    * proceeds exactly as it did before this node. */
   marker?: VersionMarkerWriter;
+  /** The caller's own remaining time (P2-N171, criterion 1; P2-N176,
+   * criterion 1): production wraps the Lambda context's
+   * `getRemainingTimeInMillis` (src/lambdaRemainingTime.ts); a test
+   * that gives its own answers the budget it wants to force. Absent —
+   * every existing test, and any run outside Lambda — means no
+   * deadline: a lost compare-and-set retries up to
+   * `MAX_CONFLICT_RETRIES` attempts or `RETRY_BUDGET_MS`, exactly as
+   * it does in production under Lambda once that budget, too, is
+   * spent. */
+  getRemainingTimeMs?: () => number;
+  /** Test-only: the wait between one losing attempt and the next.
+   * Production waits for real (`setTimeout`); a test gives a fast or
+   * instrumented one so a retry sequence does not cost real seconds. */
+  wait?: (ms: number) => Promise<void>;
 }
 
 export class StateStore {
@@ -182,12 +288,56 @@ export class StateStore {
   private readonly writer: GitWriter;
   private readonly now: () => Date;
   private readonly marker: VersionMarkerWriter | undefined;
+  private readonly getRemainingTimeMs: () => number;
+  private readonly wait: (ms: number) => Promise<void>;
 
   constructor(options: StateStoreOptions) {
     this.reader = options.reader;
     this.writer = options.writer;
     this.now = options.now ?? (() => new Date());
     this.marker = options.marker;
+    this.getRemainingTimeMs =
+      options.getRemainingTimeMs ?? (() => Number.POSITIVE_INFINITY);
+    this.wait = options.wait ?? realWait;
+  }
+
+  /**
+   * Retries `attempt` against a lost compare-and-set (P2-N176,
+   * criteria 1 and 2): `attempt` reads the branch's current head,
+   * validates and re-applies its change against it, and commits —
+   * exactly what each of `write`, `resetState` and `appendJournalLine`
+   * already did on their own single retry, now run again, with a
+   * random wait first, as long as none of three budgets is spent:
+   * `MAX_CONFLICT_RETRIES` attempts, `RETRY_BUDGET_MS` of wall-clock
+   * time across every attempt, and the caller's own remaining time
+   * less `RETRY_TIME_MARGIN_MS`. A rejection that is not a
+   * `GitConflictError` — the change no longer validates, or anything
+   * else — propagates at once; re-reading and re-validating against
+   * the new head is `attempt`'s own job, so a change to a different
+   * node or decision than the one that landed first never reaches
+   * this loop at all. Once a budget is spent, `WriteAttemptsExhaustedError`
+   * says so, wrapping the last conflict seen. */
+  private async retryOnConflict<T>(attempt: () => Promise<T>): Promise<T> {
+    const startedAt = Date.now();
+    for (let attemptNumber = 1; ; attemptNumber += 1) {
+      try {
+        return await attempt();
+      } catch (err) {
+        if (!(err instanceof GitConflictError)) throw err;
+        const elapsedMs = Date.now() - startedAt;
+        const remaining = this.getRemainingTimeMs();
+        const remainingOk =
+          !Number.isFinite(remaining) || remaining > RETRY_TIME_MARGIN_MS;
+        if (
+          attemptNumber >= MAX_CONFLICT_RETRIES ||
+          elapsedMs >= RETRY_BUDGET_MS ||
+          !remainingOk
+        ) {
+          throw new WriteAttemptsExhaustedError(attemptNumber, elapsedMs, err);
+        }
+        await this.wait(randomRetryWaitMs());
+      }
+    }
   }
 
   /** Writes the version marker for the commit `write` or
@@ -231,6 +381,17 @@ export class StateStore {
     return (await this.reader.resolveRef()).sha;
   }
 
+  /** `orchestration/orchestrator.json`'s raw text at one commit, or
+   * null when the file does not exist there — `fenceRequired`'s
+   * default (P6-N005, child A2) and every other setting's. */
+  async readOrchestratorSettingsAt(sha: string): Promise<string | null> {
+    const text = await this.readOptional(
+      sha,
+      "orchestration/orchestrator.json",
+    );
+    return text === "" ? null : text;
+  }
+
   /** Whether the repository has a file at `path` at one commit. */
   async fileExistsAt(sha: string, path: string): Promise<boolean> {
     try {
@@ -239,6 +400,20 @@ export class StateStore {
     } catch (err) {
       if (err instanceof FileTooLargeError) return true;
       if (err instanceof GithubFetchError && err.status === 404) return false;
+      throw err;
+    }
+  }
+
+  /** `orchestration/orchestrator.json`'s text at one commit, or null
+   * when it does not exist there (a 404) — the one case a settings
+   * read falls back rather than refuses (P6-N008, "The setting"):
+   * every other failure to read is thrown, never swallowed into a
+   * default. */
+  async readSettingsAt(sha: string): Promise<string | null> {
+    try {
+      return await this.reader.readFileAtSha(sha, SETTINGS_PATH);
+    } catch (err) {
+      if (err instanceof GithubFetchError && err.status === 404) return null;
       throw err;
     }
   }
@@ -267,18 +442,17 @@ export class StateStore {
    * (and raised none of `mutate`'s own refusals), and before `mutate`
    * runs again for real on a fresh copy that is committed. So nothing
    * irreversible happens for a close the invariants would refuse. A
-   * `GitConflictError` retries both the read and the trial against the
-   * branch's new head, but reuses `step`'s result rather than running
-   * it again.
+   * lost compare-and-set retries both the read and the trial against
+   * the branch's new head, up to `retryOnConflict`'s own budget, but
+   * reuses `step`'s result rather than running it again.
    */
   async write(
     message: string,
     mutate: (state: State, context: { baseSha: string }) => WriteEvent,
     step?: (state: State, context: { baseSha: string }) => Promise<void> | void,
   ): Promise<WriteResult> {
-    let lastConflict: GitConflictError | null = null;
     let stepRan = false;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    return this.retryOnConflict(async () => {
       const resolved = await this.reader.resolveRef();
       const branch = resolved.ref;
       const baseSha = resolved.sha;
@@ -326,6 +500,7 @@ export class StateStore {
         session: event.session,
         ref: baseSha,
         note: event.note,
+        kind: event.kind,
       });
       const files = new Map<string, string>([
         [STATE_PATH, formatState(next)],
@@ -339,41 +514,121 @@ export class StateStore {
           throw new Error(`refusing to write ${path}: not on the allowlist`);
         }
       }
-      try {
-        const result = await this.writer.commitFiles({
-          branch,
-          expectedHeadSha: baseSha,
-          message,
-          files,
-        });
-        await this.writeMarker(result.sha);
-        const warningFindings = findings.filter(
-          (f) => f.severity === "warning",
-        );
-        const scope =
-          event.node === null
-            ? new Set<string>()
-            : descendantIds(next, event.node);
-        return {
-          sha: result.sha,
-          parentSha: baseSha,
-          branch,
-          warnings: warningFindings.filter((f) =>
-            subjectInScope(next, scope, f.subject),
-          ),
-          warningsElsewhere: warningFindings.filter(
-            (f) => !subjectInScope(next, scope, f.subject),
-          ),
-        };
-      } catch (err) {
-        if (err instanceof GitConflictError) {
-          lastConflict = err;
-          continue;
-        }
-        throw err;
-      }
+      const result = await this.writer.commitFiles({
+        branch,
+        expectedHeadSha: baseSha,
+        message,
+        files,
+      });
+      await this.writeMarker(result.sha);
+      const warningFindings = findings.filter((f) => f.severity === "warning");
+      const scope =
+        event.node === null
+          ? new Set<string>()
+          : descendantIds(next, event.node);
+      return {
+        sha: result.sha,
+        parentSha: baseSha,
+        branch,
+        warnings: warningFindings.filter((f) =>
+          subjectInScope(next, scope, f.subject),
+        ),
+        warningsElsewhere: warningFindings.filter(
+          (f) => !subjectInScope(next, scope, f.subject),
+        ),
+      };
+    });
+  }
+
+  /**
+   * `project_reset`'s own entry point (P2-N196, specification §4):
+   * overwrites this project's state file, its three renderings and
+   * the journal in one commit, from a complete document given here —
+   * never a mutation of what is already there. Unlike `write`, this
+   * never reads or parses the base state at the branch head (F5), so
+   * it succeeds even when that document does not validate (D293's
+   * case): `baseSha` is read only to resolve the branch and to decide
+   * whether the previous month's journal file exists there.
+   *
+   * `stateText` is parsed and checked by `parseState` (which calls
+   * `checkState`); a document that fails either, or that checks out
+   * with a violation, is refused as `ResetStateInvalidError`, nothing
+   * committed. What commits: the state file formatted as a write
+   * formats it, the three renderings rendered from it, the current
+   * month's journal file replaced outright with the reset's own
+   * single `state-written` line (never appended to), and the
+   * previous month's file emptied when it exists at `baseSha` —
+   * `write` can do neither (F5). One conditional commit on the branch
+   * head, retried on a moved head as `write` does (`retryOnConflict`).
+   */
+  async resetState(
+    message: string,
+    stateText: string,
+    event: { session: string | null; note: string },
+  ): Promise<WriteResult> {
+    const parsed = parseState(stateText);
+    const violations = parsed.findings.filter(
+      (f) => f.severity === "violation",
+    );
+    if (parsed.state === null || violations.length > 0) {
+      throw new ResetStateInvalidError(parsed.findings);
     }
-    throw lastConflict!;
+    const state = parsed.state;
+
+    return this.retryOnConflict(async () => {
+      const resolved = await this.reader.resolveRef();
+      const branch = resolved.ref;
+      const baseSha = resolved.sha;
+      const currentMonthPath = journalPathFor(this.now());
+      const previousMonthPath = journalPathFor(previousMonth(this.now()));
+      const previousMonthExists = await this.fileExistsAt(
+        baseSha,
+        previousMonthPath,
+      );
+
+      const line = JSON.stringify({
+        ts: this.now()
+          .toISOString()
+          .replace(/\.\d{3}Z$/, "Z"),
+        event: "state-written",
+        task: null,
+        node: null,
+        stage: null,
+        role: null,
+        model: null,
+        session: event.session,
+        ref: baseSha,
+        note: event.note,
+      });
+
+      const files = new Map<string, string>([
+        [STATE_PATH, formatState(state)],
+        [REGISTER_PATH, renderRegister(state)],
+        [PLAN_PATH, renderPlan(state)],
+        [BACKLOG_PATH, renderBacklog(state)],
+        [currentMonthPath, line + "\n"],
+        ...(previousMonthExists ? ([[previousMonthPath, ""]] as const) : []),
+      ]);
+      for (const path of files.keys()) {
+        if (!isWritablePath(path)) {
+          throw new Error(`refusing to write ${path}: not on the allowlist`);
+        }
+      }
+      const result = await this.writer.commitFiles({
+        branch,
+        expectedHeadSha: baseSha,
+        message,
+        files,
+      });
+      await this.writeMarker(result.sha);
+      return {
+        sha: result.sha,
+        parentSha: baseSha,
+        branch,
+        warnings: [],
+        warningsElsewhere: [],
+      };
+    });
   }
 
   private async readOptional(sha: string, path: string): Promise<string> {
@@ -423,15 +678,14 @@ export class StateStore {
    * `orchestration/state.json` changes. For an event `write`'s own
    * fixed `state-written` line does not shape — the fire ledger's
    * `fired` and `fire-429` lines (src/fire/run.ts) — each its own
-   * commit, written before the action it records. Retries once
-   * against a moved branch head, like `write`.
+   * commit, written before the action it records. Retried against a
+   * moved branch head, like `write` (`retryOnConflict`).
    */
   async appendJournalLine(
     message: string,
     buildLine: () => string,
   ): Promise<WriteResult> {
-    let lastConflict: GitConflictError | null = null;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    return this.retryOnConflict(async () => {
       const resolved = await this.reader.resolveRef();
       const branch = resolved.ref;
       const baseSha = resolved.sha;
@@ -440,30 +694,21 @@ export class StateStore {
       const files = new Map<string, string>([
         [journalPath, appendLine(journal, buildLine())],
       ]);
-      try {
-        const result = await this.writer.commitFiles({
-          branch,
-          expectedHeadSha: baseSha,
-          message,
-          files,
-        });
-        await this.writeMarker(result.sha);
-        return {
-          sha: result.sha,
-          parentSha: baseSha,
-          branch,
-          warnings: [],
-          warningsElsewhere: [],
-        };
-      } catch (err) {
-        if (err instanceof GitConflictError) {
-          lastConflict = err;
-          continue;
-        }
-        throw err;
-      }
-    }
-    throw lastConflict!;
+      const result = await this.writer.commitFiles({
+        branch,
+        expectedHeadSha: baseSha,
+        message,
+        files,
+      });
+      await this.writeMarker(result.sha);
+      return {
+        sha: result.sha,
+        parentSha: baseSha,
+        branch,
+        warnings: [],
+        warningsElsewhere: [],
+      };
+    });
   }
 }
 

@@ -39,6 +39,7 @@ import type {
 } from "../../planRegister/registerFetcher.js";
 import { GithubFetchError } from "../../planRegister/registerFetcher.js";
 import type {
+  ChangedFile,
   PullRequestState,
   PullRequests,
   RulesEvaluation,
@@ -116,6 +117,14 @@ class FixedPullRequests implements PullRequests {
   }
 
   async rulesForBranch(): Promise<RulesEvaluation> {
+    throw new Error("not used by this check");
+  }
+
+  async changedFiles(): Promise<ChangedFile[]> {
+    throw new Error("not used by this check");
+  }
+
+  async defaultBranch(): Promise<string> {
     throw new Error("not used by this check");
   }
 }
@@ -352,6 +361,10 @@ async function main(): Promise<void> {
     await page.goto(`${base}/view/${OWNER}/${REPO}?open=all`);
     await page.click('a[data-select="P1-N001"]');
     await page.waitForSelector("[data-panel-showcase]", { timeout: 5_000 });
+    // The showcase section is a `<details>`, folded shut by default
+    // since node P5-N069: open it before the links inside are
+    // clickable.
+    await page.click("[data-panel-showcase] summary");
 
     // 1. The picture opens, in a new tab, served as `image/png`
     // (criterion 2).

@@ -2,7 +2,7 @@
   "mcpServers": {
     "project-orchestrator": {
       "type": "http",
-      "url": "https://REPLACE-WITH-ENDPOINT-FROM-RUNBOOK-STEP-2/mcp",
+      "url": "https://REPLACE-WITH-ENDPOINT-FROM-RUNBOOK-STEP-2/mcp/majodali/project-orchestrator",
       "headers": {
         "Authorization": "Bearer ${MCP_AUTH_TOKEN}"
       },

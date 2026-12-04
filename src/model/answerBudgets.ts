@@ -46,6 +46,25 @@ export const ANSWER_BUDGETS = {
     label: "plan_read with node, or with detail: true",
     bytes: null,
   },
+  /** `preview_read`'s own answer (P2-N127, criterion 6): a reading,
+   * plus a named call's own result. */
+  previewReading: {
+    label: "preview_read's answer",
+    bytes: 16 * 1024,
+  },
+  /** A reading nested in a claim's `preview[]` entry (P2-N127,
+   * criterion 8): no named call, so far smaller than `previewReading`. */
+  claimReading: {
+    label: "a reading nested in a verify claim's preview entry",
+    bytes: 1024,
+  },
+  /** `run_read`'s `measures` block alone (P6-N011, child A, criterion
+   * 10, F7): reduced in a fixed order over the budget, `shortened`
+   * saying what was cut, as `claimEnvelope` does. */
+  runFigures: {
+    label: "the figures block of a run_read answer",
+    bytes: 16 * 1024,
+  },
 } as const satisfies Record<string, AnswerBudget>;
 
 export type AnswerShape = keyof typeof ANSWER_BUDGETS;
