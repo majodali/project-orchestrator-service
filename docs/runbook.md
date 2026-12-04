@@ -1667,6 +1667,16 @@ real test is never a dispatch against the pull request that makes it:
 it is the first dispatch against a later, unrelated open pull request,
 or the next scheduled run, once the change is on `main`.
 
+**A new smoke-test setting.** A pull request that makes
+`scripts/smoke-test.sh` require a new environment variable needs no
+change to `preview.yml` itself: `scripts/preview-smoke-env.sh` reads
+the required-variable list out of the _deployed ref's own_ copy of
+`smoke-test.sh`, before the smoke test runs. Each name other than
+`SERVICE_URL` and `AWS_REGION`, which the workflow already computes,
+is set from the repository variable of the same name prefixed
+`PREVIEW_` (node P2-N207) — so the owner adds only that repository
+variable, and the pull request's own preview run passes unchanged.
+
 **A first creation that fails.** If the stack's first `CreateStack`
 fails partway — a policy that does not yet match the role's actual
 resource names is one way this happens — CloudFormation's rollback can
