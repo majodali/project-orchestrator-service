@@ -79,6 +79,17 @@ function invokedQualifier(c: Context): InvokedQualifierInfo | undefined {
   return { qualifier: parseInvokedQualifier(invokedFunctionArn) ?? "$LATEST" };
 }
 
+/** The Lambda context's own `getRemainingTimeInMillis`, forwarded into
+ * the state tools' post-commit checks (P2-N171, criterion 1): a write
+ * answers once committed and defers whatever check would otherwise run
+ * past this request's own time. Undefined outside Lambda, the same as
+ * `invokedQualifier` above — nothing here ever defers anything running
+ * locally or under a test that gives its own. */
+function remainingTimeMs(c: Context): (() => number) | undefined {
+  const ctx = (c.env as LambdaEnvBindings | undefined)?.lambdaContext;
+  return ctx ? () => ctx.getRemainingTimeInMillis() : undefined;
+}
+
 export function createApp(options: CreateAppOptions = {}): Hono {
   const app = new Hono();
 
@@ -158,6 +169,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       wake: options.wake,
       watch: options.watch,
       lambdaQualifier: invokedQualifier(c),
+      getRemainingTimeMs: remainingTimeMs(c),
       project: resolved,
     });
     await server.connect(transport);

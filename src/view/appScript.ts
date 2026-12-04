@@ -122,6 +122,44 @@
  * page's visible fold-mode links; what is remembered and restored is
  * each node's own open/closed state, never a named mode.
  *
+ * The search box (`[data-search-input]`, node P5-N067, C5, "Search,
+ * and reach in two actions"): as the owner types, over each shown
+ * row's title, identifier and outcome (the last carried only as
+ * `data-outcome`, ../treePage.ts, since the row itself never shows it,
+ * node P5-N063, C1, criterion 4) — case-insensitively. A row shows
+ * when it matches itself, when an ancestor matches, or when a
+ * descendant matches, so a match is always reachable through a
+ * visible path and no branch shows whose subtree holds none; a
+ * matching row's own title and identifier mark the matched text, and a
+ * row shown only for an ancestor's or a descendant's sake is dimmed
+ * (`data-search-dim`). Every row left visible has its own `<details>`
+ * opened, so the path to a match needs no fold of the owner's own —
+ * two actions reach any node the search finds: type the term, click
+ * the row (`[data-select]`, below, now also unfolding what it selects
+ * so this holds whether or not the search opened it). The fold state
+ * the owner had before typing is captured on the first character and
+ * restored, including in `localStorage`, when the box is cleared
+ * (criterion 3): the forced opens above would otherwise have
+ * overwritten it, since `<details>` dispatches `toggle` whether opened
+ * by the owner or by this script.
+ *
+ * "Collapse all" (`[data-collapse-all]`, node P5-N075, D476,
+ * criterion 1), beside the search box: a click closes every node's
+ * own `<details>` at once, folding every branch to the tree's top
+ * level, and the result is remembered the same way a single toggle
+ * is (D224) — no separate persistence. The row's own shown-of-total
+ * count (`[data-shown-count]`, same node, criterion 2) is kept
+ * current by `updateShownCount`, run after every fold change
+ * ("Collapse all", a single toggle, a restored fold state) and every
+ * search change (typing, clearing): with no search running it is how
+ * many rows the fold state currently shows (no ancestor `<details>`
+ * closed, `isRowVisible`); while one runs (`searchMatchCount`, set by
+ * `applySearch`) it is the matches themselves, not every row a
+ * match's own path forces open too, which would overstate what the
+ * search found. `../view/treePage.ts` only renders the number the
+ * server's own default fold starts from, for a script-less or
+ * first-paint page.
+ *
  * Without this script a node's title is a plain `<a>` and navigates
  * to the node page; the panel itself is never fetched, so it and its
  * dependency links do not appear, `[data-next-attention]` does
@@ -289,7 +327,10 @@ export const VIEW_APP_SCRIPT = `(function () {
   function attachFoldListeners() {
     var all = document.querySelectorAll("li[data-node] > details");
     for (var i = 0; i < all.length; i++) {
-      all[i].addEventListener("toggle", rememberFoldState);
+      all[i].addEventListener("toggle", function () {
+        rememberFoldState();
+        updateShownCount();
+      });
     }
   }
 
@@ -308,6 +349,198 @@ export const VIEW_APP_SCRIPT = `(function () {
     var stored = loadFoldState();
     if (!stored) return;
     restoreDetailsState(stored.folds || {});
+  }
+
+  /** Whether \`li\`'s own row shows with no search running: no ancestor
+   * \`<details>\` closed (treePage.ts's nesting: a row sits inside its
+   * parent's own \`<details>\`, never its own). What the shown-of-total
+   * count (below) answers "what the fold state shows" with. */
+  function isRowVisible(li) {
+    var p = li.parentElement;
+    while (p) {
+      if (p.tagName === "DETAILS" && !p.open) return false;
+      p = p.parentElement;
+    }
+    return true;
+  }
+
+  /** Set by \`applySearch\` below: the count the row above the tree
+   * shows while a search is running is the matches themselves (node
+   * P5-N075, criterion 2, "the matches reachable"), not every row a
+   * match's own path forces open too, which would overstate what the
+   * search actually found. \`null\` once the box is empty, so
+   * \`updateShownCount\` falls back to the fold state. */
+  var searchMatchCount = null;
+
+  /** Recomputes and shows the row above the tree's shown-of-total
+   * count (node P5-N075, criterion 2): the matches themselves while a
+   * search is running (\`searchMatchCount\`), otherwise how many rows
+   * the fold state currently shows (\`isRowVisible\`). Run after every
+   * fold change ("Collapse all", a single toggle, a restored fold
+   * state) and after every search change (typing, clearing). */
+  function updateShownCount() {
+    var el = document.querySelector("[data-shown-count]");
+    if (!el) return;
+    var total = document.querySelectorAll("li[data-node]").length;
+    var shown;
+    if (searchMatchCount !== null) {
+      shown = searchMatchCount;
+    } else {
+      var rows = document.querySelectorAll("li[data-node]");
+      shown = 0;
+      for (var i = 0; i < rows.length; i++) {
+        if (isRowVisible(rows[i])) shown++;
+      }
+    }
+    el.setAttribute("data-count-shown", String(shown));
+    el.setAttribute("data-count-total", String(total));
+    el.textContent = shown + " of " + total + " shown";
+  }
+
+  /** "Collapse all" (D476, node P5-N075, criterion 1): closes every
+   * node's own \`<details>\` at once — what folds every branch to the
+   * tree's top level, since a row's children sit inside that \`<details>\`
+   * and nowhere else (treePage.ts's nesting) — and keeps the result the
+   * same way a single toggle does (D224): no persistence of its own. */
+  function collapseAll() {
+    if (!document.querySelector("[data-tree]")) return;
+    var all = document.querySelectorAll("li[data-node] > details");
+    for (var i = 0; i < all.length; i++) all[i].open = false;
+    rememberFoldState();
+    updateShownCount();
+  }
+
+  /** A node's own title or identifier element, with the term
+   * case-insensitively marked (\`<mark>\`) when it occurs, or restored
+   * to its plain text otherwise. Wrapping part of the text in
+   * \`<mark>\` does not change \`el.textContent\`'s concatenation, so
+   * re-reading it here on every keystroke always answers the original
+   * text, never an already-marked fragment. */
+  function setHighlighted(el, term) {
+    var original = el.textContent || "";
+    if (!term) {
+      el.textContent = original;
+      return;
+    }
+    var idx = original.toLowerCase().indexOf(term);
+    if (idx === -1) {
+      el.textContent = original;
+      return;
+    }
+    el.textContent = "";
+    if (idx > 0) {
+      el.appendChild(document.createTextNode(original.slice(0, idx)));
+    }
+    var mark = document.createElement("mark");
+    mark.textContent = original.slice(idx, idx + term.length);
+    el.appendChild(mark);
+    var rest = original.slice(idx + term.length);
+    if (rest) el.appendChild(document.createTextNode(rest));
+  }
+
+  /** Whether \`row\` itself matches \`term\`, over its title, identifier
+   * and outcome (the search box's own fields, C5.1) — the outcome read
+   * from \`data-outcome\` (../treePage.ts), never shown as text. */
+  function rowMatchesSearch(row, term) {
+    var title = row.querySelector(".row-title");
+    var hay =
+      (title ? title.textContent : "") +
+      " " +
+      (row.getAttribute("data-node") || "") +
+      " " +
+      (row.getAttribute("data-outcome") || "");
+    return hay.toLowerCase().indexOf(term) !== -1;
+  }
+
+  /** The fold state the owner had just before the search box's first
+   * character, restored when it is cleared again (criterion 3); null
+   * while the box is empty. */
+  var preSearchFolds = null;
+
+  /** Reverts every row's hidden, dimmed and marked state to plain
+   * (the search box cleared). */
+  function clearSearchMarks() {
+    var rows = document.querySelectorAll("li[data-node]");
+    for (var i = 0; i < rows.length; i++) {
+      rows[i].removeAttribute("data-search-hidden");
+      rows[i].removeAttribute("data-search-dim");
+      var title = rows[i].querySelector(".row-title");
+      if (title) setHighlighted(title, "");
+      var idEl = rows[i].querySelector("[data-node-id]");
+      if (idEl) setHighlighted(idEl, "");
+    }
+  }
+
+  /** Filters the tree over \`term\` (already trimmed and lower-cased),
+   * or restores it when \`term\` is empty (node P5-N067, C5). */
+  function applySearch(term) {
+    if (!document.querySelector("[data-tree]")) return;
+    if (!term) {
+      clearSearchMarks();
+      if (preSearchFolds) {
+        restoreDetailsState(preSearchFolds);
+        saveFoldState(preSearchFolds);
+      }
+      preSearchFolds = null;
+      searchMatchCount = null;
+      updateShownCount();
+      return;
+    }
+    if (preSearchFolds === null) preSearchFolds = detailsState();
+    var all = Array.prototype.slice.call(
+      document.querySelectorAll("li[data-node]"),
+    );
+    var selfMatch = {};
+    searchMatchCount = 0;
+    for (var i = 0; i < all.length; i++) {
+      var matches = rowMatchesSearch(all[i], term);
+      selfMatch[all[i].getAttribute("data-node")] = matches;
+      if (matches) searchMatchCount++;
+    }
+    for (var j = 0; j < all.length; j++) {
+      var row = all[j];
+      var isSelf = selfMatch[row.getAttribute("data-node")];
+      var hasDescendant = false;
+      var inner = row.querySelectorAll("li[data-node]");
+      for (var k = 0; k < inner.length; k++) {
+        if (selfMatch[inner[k].getAttribute("data-node")]) {
+          hasDescendant = true;
+          break;
+        }
+      }
+      var hasAncestor = false;
+      var p = row.parentElement;
+      while (p) {
+        if (
+          p.tagName === "LI" &&
+          p.hasAttribute("data-node") &&
+          selfMatch[p.getAttribute("data-node")]
+        ) {
+          hasAncestor = true;
+          break;
+        }
+        p = p.parentElement;
+      }
+      var show = isSelf || hasDescendant || hasAncestor;
+      if (show) row.removeAttribute("data-search-hidden");
+      else row.setAttribute("data-search-hidden", "");
+      if (show && !isSelf) row.setAttribute("data-search-dim", "");
+      else row.removeAttribute("data-search-dim");
+      var title = row.querySelector(".row-title");
+      if (title) setHighlighted(title, isSelf ? term : "");
+      var idEl = row.querySelector("[data-node-id]");
+      if (idEl) setHighlighted(idEl, isSelf ? term : "");
+    }
+    // Every row left visible has its own \`<details>\` opened, so the
+    // path to any match needs no fold of the owner's own (criteria 1
+    // and 2); a hidden row's fold does not matter, left as it is.
+    for (var m = 0; m < all.length; m++) {
+      var li = all[m];
+      if (li.hasAttribute("data-search-hidden")) continue;
+      var first = li.firstElementChild;
+      if (first && first.tagName === "DETAILS") first.open = true;
+    }
+    updateShownCount();
   }
 
   function showChangedBanner() {
@@ -615,13 +848,33 @@ export const VIEW_APP_SCRIPT = `(function () {
       goToNextAttention();
       return;
     }
+    if (target.closest("[data-collapse-all]")) {
+      ev.preventDefault();
+      collapseAll();
+      return;
+    }
     var selector = target.closest("[data-select]");
     if (!selector || !panelContainer()) return;
     if (ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) {
       return; // a modified click opens the full page instead
     }
     ev.preventDefault();
+    // Unfolds the clicked row's own path too (node P5-N067, C5,
+    // criterion 2): already open on most clicks, since a hidden row
+    // cannot be clicked, but the search's own forced opens are undone
+    // by a later clear, so this keeps the click's own two actions
+    // sound regardless of what the search box did first.
+    unfoldTo(selector);
     selectNode(selector.getAttribute("data-select"));
+  });
+
+  // The search box (node P5-N067, C5): filters as the owner types,
+  // restores as it is cleared.
+  document.addEventListener("input", function (ev) {
+    var target = ev.target;
+    if (!target || typeof target.matches !== "function") return;
+    if (!target.matches("[data-search-input]")) return;
+    applySearch(target.value.trim().toLowerCase());
   });
 
 /** The tree's own \`[data-tree-base]\` (node P5-N020, X3): the
@@ -866,6 +1119,7 @@ export const VIEW_APP_SCRIPT = `(function () {
         document.body.innerHTML = doc.body.innerHTML;
         restoreDetailsState(folds);
         attachFoldListeners();
+        updateShownCount();
         window.scrollTo(scrollX, scrollY);
         if (treeScrollTop !== null) {
           var newTreePane = document.querySelector(".split>section");
@@ -1001,6 +1255,7 @@ export const VIEW_APP_SCRIPT = `(function () {
   checkChangedSince();
   restoreFoldState();
   attachFoldListeners();
+  updateShownCount();
 
   // The owner's actions (criteria 7-10): one click of a decision's or
   // a node's action form takes over the submit, shows at once that it
