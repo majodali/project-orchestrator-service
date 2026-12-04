@@ -13,6 +13,7 @@ import {
   FAKE_MCP_TOKEN,
   FakePullRequests,
   FakeRepository,
+  FakeShowcaseFiles,
   NOW,
   SHA_A,
   viewEnv,
@@ -84,7 +85,7 @@ async function call(
   name: string,
   args: Record<string, unknown> = {},
 ) {
-  const res = await app.request("/mcp", {
+  const res = await app.request("/mcp/majodali/project-orchestrator", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -673,6 +674,41 @@ describe("tasks and decisions", () => {
     expect(closedAgain.content[0]!.text).toContain("already closed");
   });
 
+  it("records a decision's own summary, for the node panel's open-decisions list (P5-N051)", async () => {
+    const repo = repoWith(sampleState());
+    const app = appOver(repo);
+    const withSummary = await call(app, "decision_open", {
+      nodeId: null,
+      question: "A long question the panel should not show in full?",
+      summary: "The short version.",
+      default: "yes",
+    });
+    expect(withSummary.isError).toBeUndefined();
+    const idWithSummary = withSummary.structuredContent!.decisionId as string;
+    expect(
+      stateAtHead(repo).decisions.find((d) => d.id === idWithSummary),
+    ).toMatchObject({ summary: "The short version." });
+
+    const withoutSummary = await call(app, "decision_open", {
+      nodeId: null,
+      question: "A question with no summary at all?",
+      default: "yes",
+    });
+    const idWithoutSummary = withoutSummary.structuredContent!
+      .decisionId as string;
+    expect(
+      stateAtHead(repo).decisions.find((d) => d.id === idWithoutSummary),
+    ).not.toHaveProperty("summary");
+
+    const tooLong = await call(app, "decision_open", {
+      nodeId: null,
+      question: "Another question?",
+      summary: "x".repeat(201),
+      default: "yes",
+    });
+    expect(tooLong.isError).toBe(true);
+  });
+
   it("records who answered, and the owner's words only when the close rests on them (P5-N008)", async () => {
     const repo = repoWith(sampleState());
     const app = appOver(repo);
@@ -847,6 +883,201 @@ describe("tasks and decisions", () => {
   });
 });
 
+describe("task_close: showcase (P5-N056)", () => {
+  const SHOWCASE_PR = "majodali/project-orchestrator-service#99";
+  const SHOWCASE_SHA = "e".repeat(40);
+
+  function appOverShowcase(
+    repo: FakeRepository,
+    showcaseFiles: FakeShowcaseFiles,
+  ) {
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+    });
+    return createApp({
+      state: {
+        store,
+        now: () => NOW,
+        pullRequests: new FakePullRequests(),
+        showcaseFiles,
+      },
+    });
+  }
+
+  async function openExecute(
+    app: ReturnType<typeof createApp>,
+  ): Promise<string> {
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N006",
+      step: "execute",
+      role: "implementer",
+      summary: "Build it.",
+    });
+    expect(opened.isError).toBeUndefined();
+    return opened.structuredContent!.taskId as string;
+  }
+
+  it("records a list and a report, each read from the pull request's tree at its head", async () => {
+    const repo = repoWith(sampleState());
+    const showcaseFiles = new FakeShowcaseFiles();
+    showcaseFiles.set(
+      "majodali",
+      "project-orchestrator-service",
+      SHOWCASE_SHA,
+      "docs/plans/p5-n050/layout.png",
+      "a picture",
+    );
+    showcaseFiles.set(
+      "majodali",
+      "project-orchestrator-service",
+      SHOWCASE_SHA,
+      "docs/plans/p5-n050/report.html",
+      "<p>a report</p>",
+    );
+    const app = appOverShowcase(repo, showcaseFiles);
+    const taskId = await openExecute(app);
+    const closed = await call(app, "task_close", {
+      taskId,
+      status: "closed",
+      summary: "Built it, with a showcase.",
+      pr: SHOWCASE_PR,
+      showcase: [
+        { title: "Layout", path: "docs/plans/p5-n050/layout.png" },
+        {
+          title: "Report",
+          path: "docs/plans/p5-n050/report.html",
+          report: true,
+        },
+      ],
+    });
+    expect(closed.isError).toBeUndefined();
+    const t = stateAtHead(repo).tasks.find((x) => x.id === taskId)!;
+    expect(t.showcase).toEqual([
+      { title: "Layout", path: "docs/plans/p5-n050/layout.png" },
+      {
+        title: "Report",
+        path: "docs/plans/p5-n050/report.html",
+        report: true,
+      },
+    ]);
+    expect(
+      showcaseFiles.statCalls.map((c) => `${c.owner}/${c.repo}:${c.path}`),
+    ).toEqual([
+      "majodali/project-orchestrator-service:docs/plans/p5-n050/layout.png",
+      "majodali/project-orchestrator-service:docs/plans/p5-n050/report.html",
+    ]);
+  });
+
+  it("refuses a showcase path that is absolute", async () => {
+    const repo = repoWith(sampleState());
+    const app = appOverShowcase(repo, new FakeShowcaseFiles());
+    const taskId = await openExecute(app);
+    const closed = await call(app, "task_close", {
+      taskId,
+      status: "closed",
+      summary: "Built it.",
+      pr: SHOWCASE_PR,
+      showcase: [{ title: "Bad", path: "/etc/passwd" }],
+    });
+    expect(closed.isError).toBe(true);
+    expect(closed.content[0]!.text).toContain("must not be absolute");
+    expect(stateAtHead(repo).tasks.find((x) => x.id === taskId)!.status).toBe(
+      "open",
+    );
+  });
+
+  it("refuses a showcase path that leaves the repository", async () => {
+    const repo = repoWith(sampleState());
+    const app = appOverShowcase(repo, new FakeShowcaseFiles());
+    const taskId = await openExecute(app);
+    const closed = await call(app, "task_close", {
+      taskId,
+      status: "closed",
+      summary: "Built it.",
+      pr: SHOWCASE_PR,
+      showcase: [{ title: "Bad", path: "../../etc/passwd" }],
+    });
+    expect(closed.isError).toBe(true);
+    expect(closed.content[0]!.text).toContain("must not leave the repository");
+  });
+
+  it("refuses more than one showcase entry marked report", async () => {
+    const repo = repoWith(sampleState());
+    const app = appOverShowcase(repo, new FakeShowcaseFiles());
+    const taskId = await openExecute(app);
+    const closed = await call(app, "task_close", {
+      taskId,
+      status: "closed",
+      summary: "Built it.",
+      pr: SHOWCASE_PR,
+      showcase: [
+        { title: "A", path: "a.png", report: true },
+        { title: "B", path: "b.png", report: true },
+      ],
+    });
+    expect(closed.isError).toBe(true);
+    expect(closed.content[0]!.text).toContain(
+      "at most one showcase entry is the report",
+    );
+  });
+
+  it("refuses more than twelve showcase entries", async () => {
+    const repo = repoWith(sampleState());
+    const app = appOverShowcase(repo, new FakeShowcaseFiles());
+    const taskId = await openExecute(app);
+    const showcase = Array.from({ length: 13 }, (_, i) => ({
+      title: `Entry ${i}`,
+      path: `e${i}.png`,
+    }));
+    const closed = await call(app, "task_close", {
+      taskId,
+      status: "closed",
+      summary: "Built it.",
+      pr: SHOWCASE_PR,
+      showcase,
+    });
+    expect(closed.isError).toBe(true);
+  });
+
+  it("refuses a showcase path that is not in the pull request's tree at its head", async () => {
+    const repo = repoWith(sampleState());
+    const app = appOverShowcase(repo, new FakeShowcaseFiles());
+    const taskId = await openExecute(app);
+    const closed = await call(app, "task_close", {
+      taskId,
+      status: "closed",
+      summary: "Built it.",
+      pr: SHOWCASE_PR,
+      showcase: [{ title: "Missing", path: "no/such/file.png" }],
+    });
+    expect(closed.isError).toBe(true);
+    expect(closed.content[0]!.text).toContain(
+      "is not in majodali/project-orchestrator-service#99's tree at its head",
+    );
+    expect(stateAtHead(repo).tasks.find((x) => x.id === taskId)!.status).toBe(
+      "open",
+    );
+  });
+
+  it("refuses a showcase with no pull request to read it from", async () => {
+    const repo = repoWith(sampleState());
+    const app = appOverShowcase(repo, new FakeShowcaseFiles());
+    const taskId = await openExecute(app);
+    const closed = await call(app, "task_close", {
+      taskId,
+      status: "closed",
+      summary: "Built it.",
+      showcase: [{ title: "Orphan", path: "a.png" }],
+    });
+    expect(closed.isError).toBe(true);
+    expect(closed.content[0]!.text).toContain(
+      "a showcase needs a pull request",
+    );
+  });
+});
+
 describe("the store", () => {
   it("retries once when the branch moved, then reports the conflict", async () => {
     const repo = repoWith(sampleState());
@@ -926,6 +1157,107 @@ describe("the store", () => {
       }),
     ).rejects.toBeInstanceOf(WriteRefusedError);
     expect(good.commits).toHaveLength(0);
+  });
+});
+
+describe("project_reset (P2-N196)", () => {
+  const RESET_PROJECT = "majodali/project-orchestrator";
+
+  function resetDocument(): string {
+    return stateJson({
+      schema: 0,
+      project: RESET_PROJECT,
+      nodes: [
+        node({
+          id: "P1-N900",
+          title: "A freshly reset fixture leaf",
+          stage: "specified",
+          outcome: "What a reset document puts back.",
+        }),
+      ],
+      tasks: [],
+      decisions: [],
+    });
+  }
+
+  it("refuses when RESETTABLE_PROJECTS is unset, naming it, nothing committed (criterion 10/11)", async () => {
+    const repo = repoWith(sampleState());
+    const app = appOver(repo);
+    const result = await call(app, "project_reset", {
+      repository: RESET_PROJECT,
+      state: resetDocument(),
+      session: "session_reset",
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content[0]!.text).toContain("RESETTABLE_PROJECTS");
+    expect(repo.commits).toHaveLength(0);
+  });
+
+  it("refuses a project not on RESETTABLE_PROJECTS, naming it, nothing committed", async () => {
+    process.env.RESETTABLE_PROJECTS = "majodali/some-other-project";
+    const repo = repoWith(sampleState());
+    const app = appOver(repo);
+    const result = await call(app, "project_reset", {
+      repository: RESET_PROJECT,
+      state: resetDocument(),
+      session: "session_reset",
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content[0]!.text).toContain(RESET_PROJECT);
+    expect(repo.commits).toHaveLength(0);
+  });
+
+  it("refuses a repository other than this endpoint's own, naming both, nothing committed", async () => {
+    process.env.RESETTABLE_PROJECTS = RESET_PROJECT;
+    const repo = repoWith(sampleState());
+    const app = appOver(repo);
+    const result = await call(app, "project_reset", {
+      repository: "majodali/a-different-project",
+      state: resetDocument(),
+      session: "session_reset",
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content[0]!.text).toContain(RESET_PROJECT);
+    expect(result.content[0]!.text).toContain("majodali/a-different-project");
+    expect(repo.commits).toHaveLength(0);
+  });
+
+  it("refuses a document that does not validate, naming the findings, nothing committed", async () => {
+    process.env.RESETTABLE_PROJECTS = RESET_PROJECT;
+    const repo = repoWith(sampleState());
+    const app = appOver(repo);
+    const result = await call(app, "project_reset", {
+      repository: RESET_PROJECT,
+      state: "not json",
+      session: "session_reset",
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content[0]!.text).toContain("does not validate");
+    expect(repo.commits).toHaveLength(0);
+  });
+
+  it("commits the given document over a base state that does not validate, with a fresh current-month journal line (criterion 9)", async () => {
+    process.env.RESETTABLE_PROJECTS = RESET_PROJECT;
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", "not json at all");
+    const app = appOver(repo);
+
+    const result = await call(app, "project_reset", {
+      repository: RESET_PROJECT,
+      state: resetDocument(),
+      session: "session_reset",
+    });
+
+    expect(result.isError).toBeUndefined();
+    expect(repo.commits).toHaveLength(1);
+    const written = stateAtHead(repo);
+    expect(written.nodes[0]!.id).toBe("P1-N900");
+    const journalLines = repo.commits[0]!.files.get(journalPathFor(NOW))!
+      .trim()
+      .split("\n");
+    expect(journalLines).toHaveLength(1);
+    expect(JSON.parse(journalLines[0]!).session).toBe("session_reset");
   });
 });
 

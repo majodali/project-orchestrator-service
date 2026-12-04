@@ -145,7 +145,7 @@ export function renderPlan(full: State): string {
       lines.push("Gated nodes:", "");
       for (const n of gated)
         lines.push(
-          `- ${nodeLabel(n, state.project)}: ${md(attentionReason(n))}`,
+          `- ${nodeLabel(n, state.project)}: ${md(attentionReason(n, fullById))}`,
         );
       lines.push("");
     }

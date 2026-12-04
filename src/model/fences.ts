@@ -49,6 +49,31 @@ export function insideFence(path: string, resolved: ResolvedFence): boolean {
   return !resolved.exclude.some((p) => matchesFencePattern(path, p));
 }
 
+/** Refuses setting `fence` on a node: an unknown name (invariant 12),
+ * or one whose resolved `roles` omit `implementer`, the execute close
+ * being the only close checked against a fence today (the service's
+ * specification, Role names, and ask 1; D427). `null` or `undefined`
+ * (no fence, or nothing to change) is always allowed. Called wherever
+ * a node's `fence` is set: `node_add`, `node_update` and a `specify`
+ * step's `task_close` (P6-N005, child A2). */
+export function assertFenceAssignable(
+  state: State,
+  fence: string | null | undefined,
+): void {
+  if (fence === null || fence === undefined) return;
+  if (state.fences?.[fence] === undefined) {
+    throw new NotFoundError(
+      `refused: fence ${fence} is not in the registry. Nothing was committed.`,
+    );
+  }
+  const resolved = resolveFence(state, fence);
+  if (resolved.roles !== null && !resolved.roles.includes("implementer")) {
+    throw new NotFoundError(
+      `refused: fence ${fence}'s resolved roles (${resolved.roles.join(", ")}) omit implementer, the only role a close is checked against today. Nothing was committed.`,
+    );
+  }
+}
+
 export interface FenceAddInput {
   name: string;
   /** A root fence's patterns, 1 to 100; absent for a derived fence. */

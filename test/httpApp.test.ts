@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../src/httpApp.js";
+import { githubRateLimitTrackerForTests } from "../src/planRegister/defaultFetcher.js";
 
 /**
  * Integration test for the reachability slice (chunk 1 child B,
@@ -21,7 +22,7 @@ const MCP_HEADERS = {
 function mcpRequest(
   body: unknown,
   headers: Record<string, string> = {},
-  path = "/mcp",
+  path = "/mcp/majodali/project-orchestrator",
 ): Request {
   return new Request(`http://localhost${path}`, {
     method: "POST",
@@ -51,9 +52,43 @@ describe("GET /health", () => {
     const app = createApp();
     const res = await app.request("/health");
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { status: string; service: string };
+    const body = (await res.json()) as {
+      status: string;
+      service: string;
+      githubRateLimit: unknown;
+    };
     expect(body.status).toBe("ok");
     expect(body.service).toBe("project-orchestrator-service");
+    expect(body.githubRateLimit).toBeNull();
+  });
+
+  it("carries the GitHub rate limit as last seen, without a call of its own (node P2-N179, criterion 5)", async () => {
+    const tracker = githubRateLimitTrackerForTests();
+    tracker.record({
+      ok: true,
+      status: 200,
+      headers: {
+        get: (name: string) =>
+          ({
+            "x-ratelimit-remaining": "4321",
+            "x-ratelimit-limit": "5000",
+            "x-ratelimit-reset": "1800000000",
+          })[name.toLowerCase()] ?? null,
+      },
+    } as unknown as Response);
+
+    const app = createApp();
+    const res = await app.request("/health");
+    const body = (await res.json()) as {
+      githubRateLimit: { remaining: number; limit: number; resetAt: string };
+    };
+    expect(body.githubRateLimit).toEqual({
+      remaining: 4321,
+      limit: 5000,
+      resetAt: new Date(1800000000 * 1000).toISOString(),
+    });
+
+    tracker.resetForTests();
   });
 });
 
@@ -154,6 +189,9 @@ describe("POST /mcp — service_identity", () => {
       version: expect.stringMatching(/^\d+\.\d+\.\d+/),
       commit: "deadbeef",
       project: "majodali/project-orchestrator",
+      // Last-seen GitHub rate limit (node P2-N179, criterion 5): null
+      // here, since this test makes no GitHub call of its own.
+      githubRateLimit: null,
     });
   });
 });
@@ -186,18 +224,27 @@ describe("POST /mcp/:owner/:repo — several projects (P2-N054)", () => {
     );
   });
 
-  it("serves the list's first project at the bare /mcp path (criterion 5)", async () => {
+  it("refuses the bare /mcp path with no project segment, naming that a project path is required (P2-N059)", async () => {
     const app = createApp();
     const res = await app.request(
-      mcpRequest(TOOLS_CALL_BODY, { Authorization: "Bearer test-token-123" }),
+      mcpRequest(
+        TOOLS_CALL_BODY,
+        { Authorization: "Bearer test-token-123" },
+        "/mcp",
+      ),
     );
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as {
-      result: { structuredContent: { project: string } };
-    };
-    expect(body.result.structuredContent.project).toBe(
-      "majodali/project-orchestrator",
-    );
+    expect(res.status).toBe(404);
+    const body = (await res.json()) as { reason: string };
+    expect(body.reason).toContain("a project path is required");
+    expect(body.reason).not.toContain("test-token-123");
+    expect(body.reason).not.toContain("methodology-tools");
+    expect(body.reason).not.toContain("project-orchestrator");
+  });
+
+  it("still requires the bearer token on the bare /mcp path", async () => {
+    const app = createApp();
+    const res = await app.request(mcpRequest(TOOLS_CALL_BODY, {}, "/mcp"));
+    expect(res.status).toBe(401);
   });
 
   it("refuses a path naming a repository outside the project list, naming neither a token nor the other projects (criterion 3)", async () => {

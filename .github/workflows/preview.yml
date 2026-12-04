@@ -187,6 +187,10 @@ jobs:
           GITHUB_APP_PRIVATE_KEY_SECRET_NAME: ${{ vars.PREVIEW_SERVICE_GITHUB_APP_PRIVATE_KEY_SECRET_NAME }}
           VIEW_TOKEN_SECRET_NAME: ${{ vars.PREVIEW_VIEW_TOKEN_SECRET_NAME }}
           MCP_PROJECTS: ${{ vars.PREVIEW_MCP_PROJECTS }}
+          # node P2-N196 — the preview's own fixture project (D150) is
+          # the one project this stack may reset; production's own
+          # deploy.yml sets this nowhere (criterion 11).
+          RESETTABLE_PROJECTS: ${{ vars.PREVIEW_MCP_PROJECTS }}
         run: ./scripts/deploy.sh
 
       - name: Read stack outputs
@@ -233,15 +237,30 @@ jobs:
           echo "preview's preprod now points at version ${NEW_VERSION}."
           echo "version=${NEW_VERSION}" >> "$GITHUB_OUTPUT"
 
+      # ---- node P2-N207: this workflow is always main's own copy
+      # (never the ref being deployed — see the top comment), so a
+      # fixed env: block here naming each of smoke-test.sh's required
+      # variables cannot know one a pull request's own copy of
+      # smoke-test.sh newly requires. scripts/preview-smoke-env.sh
+      # reads the *deployed ref's* copy of smoke-test.sh (already
+      # checked out above) for its required-variable list, and sets
+      # each one from a repository variable — so this step never
+      # changes when smoke-test.sh's required variables do.
+      - name: Gather the smoke test's environment from the deployed ref's own required-variable list
+        if: steps.gate.outputs.skip != 'true'
+        id: smoke-env
+        env:
+          SMOKE_TEST_SCRIPT: ./scripts/smoke-test.sh
+          SERVICE_URL_VALUE: ${{ steps.stack-outputs.outputs.preprod-endpoint }}
+          AWS_REGION_VALUE: ${{ vars.AWS_REGION }}
+          ALL_VARS_JSON: ${{ toJson(vars) }}
+        run: ./scripts/preview-smoke-env.sh >> "$GITHUB_ENV"
+
       # ---- Criterion 8, second half: smoke-test the preview Function
-      # URL with the preview's own secrets, never production's.
+      # URL with the preview's own secrets, never production's. Its
+      # environment is set by the step above, not named here.
       - name: Smoke test — preview Function URL
         if: steps.gate.outputs.skip != 'true'
-        env:
-          SERVICE_URL: ${{ steps.stack-outputs.outputs.preprod-endpoint }}
-          AWS_REGION: ${{ vars.AWS_REGION }}
-          AUTH_TOKEN_SECRET_NAME: ${{ vars.PREVIEW_AUTH_TOKEN_SECRET_NAME }}
-          VIEW_TOKEN_SECRET_NAME: ${{ vars.PREVIEW_VIEW_TOKEN_SECRET_NAME }}
         run: ./scripts/smoke-test.sh
 
       # ---- Criterion 8, third half: promote the preview's own `live`,
@@ -298,3 +317,18 @@ jobs:
           AUTH_TOKEN_SECRET_NAME: ${{ vars.PREVIEW_AUTH_TOKEN_SECRET_NAME }}
           MCP_PROJECT: ${{ vars.PREVIEW_MCP_PROJECTS }}
         run: ./scripts/preview-firedfor-check.sh
+
+      # ---- Criterion 12 of node P2-N196 (docs/specs/p2-n121-preview-
+      # reservation.md): after `live` is promoted and after the
+      # endpoint and firedFor checks above (F7), resets the fixture
+      # project to scripts/preview-reset-state.json, so every preview
+      # deploy — dispatched or scheduled — leaves it there for the
+      # next exercise, D293's repair by hand not needed again.
+      - name: Reset the fixture project to its reset state
+        if: steps.gate.outputs.skip != 'true'
+        env:
+          ENDPOINT: ${{ steps.stack-outputs.outputs.endpoint }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          AUTH_TOKEN_SECRET_NAME: ${{ vars.PREVIEW_AUTH_TOKEN_SECRET_NAME }}
+          MCP_PROJECT: ${{ vars.PREVIEW_MCP_PROJECTS }}
+        run: ./scripts/preview-reset.sh

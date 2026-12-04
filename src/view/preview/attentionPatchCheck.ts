@@ -20,15 +20,20 @@
  *      added), one stops (a hold removed), one starts running (an
  *      open task) and one finishes (a task closes) is picked up by
  *      the open tree page with no reload; every row's own
- *      `data-attention` mark and the root's below-counts flags, after
- *      the patch, equal what a fresh load of the same commit shows
- *      (criterion 1);
+ *      `data-attention` mark, after the patch, equals what a fresh
+ *      load of the same commit shows (criterion 1). Node P5-N063 (C1)
+ *      retired the root's below-counts flags this check used to
+ *      compare alongside it — the "N … below" prose the specification
+ *      removes from the row — with no replacement yet: the children's
+ *      bar (C3) is specified to carry that signal next, and this check
+ *      no longer asserts anything about it (D451, RU-014 by analogy);
  *   2. `[data-next-attention]` reaches the child that newly needs the
  *      owner, read from the patched mark, not a stale one (criterion 2);
- *   3. the child that finished carries D222's quasi flag at once, even
- *      though its own child already carries one, and a further commit
- *      once the quasi window has passed lapses it, again with no
- *      reload and again equal to a fresh load (criterion 3);
+ *   3. the child that finished carries D222's quasi edge at once (a
+ *      visual mark, not text, since node P5-N063, C1), even though its
+ *      own child already carries one, and a further commit once the
+ *      quasi window has passed lapses it, again with no reload and
+ *      again equal to a fresh load (criterion 3);
  *   4. none of this falls back to a whole-page fetch: every update is
  *      answered by the skeleton alone, and its own bytes — unaffected
  *      by this node, which touches no field of ../treeSkeleton.ts —
@@ -333,16 +338,18 @@ const WATCHED_IDS = [
 
 interface RowMarks {
   attention: boolean;
-  belowOwner: string | null;
-  belowFlight: string | null;
-  belowReady: string | null;
-  belowQuasi: string | null;
-  ownQuasi: string | null;
+  decisionCount: string | null;
+  ownQuasi: boolean;
   ownQuasiStrong: boolean;
 }
 
-/** Every watched row's attention mark and counts, the way criterion 1
- * compares a patched page against a fresh load of the same commit. */
+/** Every watched row's attention mark, decision count and quasi edge,
+ * the way criterion 1 compares a patched page against a fresh load of
+ * the same commit. Node P5-N063 (C1) turned the row's open decisions
+ * into a plain count and D222's quasi flag into a visual edge on the
+ * `<li>` itself (`data-quasi` / `data-quasi-strong`), not text inside
+ * the row's own body — see that node's own browser checks for the
+ * row's shape. */
 async function marks(page: Page): Promise<Record<string, RowMarks | null>> {
   return page.evaluate((ids: string[]) => {
     const out: Record<string, RowMarks | null> = {};
@@ -354,41 +361,24 @@ async function marks(page: Page): Promise<Record<string, RowMarks | null>> {
       }
       // The row's own content only: its `<div class="leaf">`, or its
       // `<summary>` — the same boundary ../appScript.ts's
-      // `ownRowBody` draws, so a nested row's own flags are never
-      // read as this row's (a plain `li.querySelector` would find a
-      // descendant's when this row carries none of its own).
+      // `ownRowBody` draws, so a nested row's own decision count is
+      // never read as this row's (a plain `li.querySelector` would
+      // find a descendant's when this row carries none of its own).
       const first = li.firstElementChild;
       const body = first
         ? first.tagName === "DETAILS"
           ? first.firstElementChild
           : first
         : null;
-      const owner = body && body.querySelector("[data-below-owner]");
-      const flight = body && body.querySelector("[data-below-flight]");
-      const ready = body && body.querySelector("[data-below-ready]");
-      const belowQuasi = body && body.querySelector("[data-below-quasi]");
-      const ownQuasi = body && body.querySelector("[data-quasi]");
+      const decisions = body && body.querySelector("[data-decisions-of]");
       out[id] = {
         attention: li.hasAttribute("data-attention"),
-        belowOwner:
-          owner && owner.textContent !== null ? owner.textContent.trim() : null,
-        belowFlight:
-          flight && flight.textContent !== null
-            ? flight.textContent.trim()
+        decisionCount:
+          decisions && decisions.textContent !== null
+            ? decisions.textContent.trim()
             : null,
-        belowReady:
-          ready && ready.textContent !== null ? ready.textContent.trim() : null,
-        belowQuasi:
-          belowQuasi && belowQuasi.textContent !== null
-            ? belowQuasi.textContent.trim()
-            : null,
-        ownQuasi:
-          ownQuasi && ownQuasi.textContent !== null
-            ? ownQuasi.textContent.trim()
-            : null,
-        ownQuasiStrong: ownQuasi
-          ? ownQuasi.hasAttribute("data-quasi-strong")
-          : false,
+        ownQuasi: li.hasAttribute("data-quasi"),
+        ownQuasiStrong: li.hasAttribute("data-quasi-strong"),
       };
     }
     return out;
@@ -490,7 +480,7 @@ async function main(): Promise<void> {
     await freshPage.close();
 
     check(
-      "a background patch leaves every watched row's attention mark and below-counts equal to a fresh load of the same commit (criterion 1)",
+      "a background patch leaves every watched row's attention mark, decision count and quasi edge equal to a fresh load of the same commit (criterion 1)",
       sameMarks(patched, fresh),
       JSON.stringify({ patched, fresh }),
     );
@@ -500,22 +490,14 @@ async function main(): Promise<void> {
         patched["P1-N011"]?.attention === false,
     );
     check(
-      "the root's below-owner, below-flight and below-ready flags are all present, from the three live transitions",
-      patched["P1-N001"]?.belowOwner !== null &&
-        patched["P1-N001"]?.belowFlight !== null &&
-        patched["P1-N001"]?.belowReady !== null,
-      JSON.stringify(patched["P1-N001"]),
+      "the finished child carries D222's own quasi edge, patched with no reload (criterion 3, appearing)",
+      patched["P1-N013"]?.ownQuasi === true,
     );
     check(
-      "the finished child carries D222's own quasi flag, patched with no reload (criterion 3, appearing)",
-      patched["P1-N013"]?.ownQuasi === "recently finished" &&
-        patched["P1-N001"]?.belowQuasi !== null,
-    );
-    check(
-      "P1-N013's own quasi flag appears beside its already-quasi child P1-N014's, each keeping its own strength (criterion 3, nested)",
-      patched["P1-N013"]?.ownQuasi === "recently finished" &&
+      "P1-N013's own quasi edge appears beside its already-quasi child P1-N014's, each keeping its own strength (criterion 3, nested)",
+      patched["P1-N013"]?.ownQuasi === true &&
         patched["P1-N013"]?.ownQuasiStrong === false &&
-        patched["P1-N014"]?.ownQuasi === "needs a look" &&
+        patched["P1-N014"]?.ownQuasi === true &&
         patched["P1-N014"]?.ownQuasiStrong === true,
       JSON.stringify({ p13: patched["P1-N013"], p14: patched["P1-N014"] }),
     );
@@ -550,7 +532,7 @@ async function main(): Promise<void> {
     await page.waitForFunction(
       () => {
         const row = document.querySelector('li[data-node="P1-N013"]');
-        return !!row && !row.querySelector("[data-quasi]");
+        return !!row && !row.hasAttribute("data-quasi");
       },
       undefined,
       { timeout: 5_000 },
@@ -570,8 +552,8 @@ async function main(): Promise<void> {
     await freshLapsed.close();
 
     check(
-      "the quasi flag lapses once its window passes, with no reload, equal to a fresh load (criterion 3, lapsing)",
-      lapsed["P1-N013"]?.ownQuasi === null &&
+      "the quasi edge lapses once its window passes, with no reload, equal to a fresh load (criterion 3, lapsing)",
+      lapsed["P1-N013"]?.ownQuasi === false &&
         sameMarks(lapsed, freshLapsedMarks),
       JSON.stringify({ lapsed, freshLapsedMarks }),
     );

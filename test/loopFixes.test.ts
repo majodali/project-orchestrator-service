@@ -97,7 +97,7 @@ async function rpc(
   method: string,
   params: Record<string, unknown>,
 ) {
-  const res = await app.request("/mcp", {
+  const res = await app.request("/mcp/majodali/project-orchestrator", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -234,8 +234,12 @@ describe("a hold or a park above", () => {
       },
     );
     const html = await res.text();
+    // Node P5-N063 (C1) keeps which ancestor pauses a node as an
+    // attribute, no longer a text note on the row (criterion 4): the
+    // row carries no text besides its title, its identifier and, were
+    // it present, a decision count.
     expect(html).toContain('data-paused-by="P2-N001"');
-    expect(html).toContain("paused by Another line (P2-N001), parked");
+    expect(html).not.toContain("paused by Another line");
   });
 });
 
@@ -1182,6 +1186,7 @@ describe("GithubAppPullRequests", () => {
       mergeableState: "clean",
       headSha: "abc",
       baseRef: "main",
+      mergeCommitSha: null,
     });
     expect(await client.merge(PR, "abc")).toEqual({ sha: "m1" });
     expect(calls[1]).toEqual({
@@ -1272,10 +1277,75 @@ describe("GithubAppPullRequests", () => {
         "the GitHub App needs `Metadata: Read-only` to read a ruleset's bypass answer",
     });
   });
+
+  it("reads a repository's default branch (P6-N005, child A2, The GitHub reads)", async () => {
+    const client = new GithubAppPullRequests(
+      async () => "fake-token",
+      vi.fn<typeof fetch>(async (input) => {
+        const path = new URL(String(input)).pathname;
+        if (path === "/repos/majodali/project-orchestrator") {
+          return Response.json({ default_branch: "main" });
+        }
+        return new Response("no", { status: 404 });
+      }),
+    );
+    expect(await client.defaultBranch("majodali/project-orchestrator")).toBe(
+      "main",
+    );
+  });
+
+  it("reads every page of a pull request's changed files, a rename carrying both paths (P6-N005, child A2)", async () => {
+    const calls: string[] = [];
+    const client = new GithubAppPullRequests(
+      async () => "fake-token",
+      vi.fn<typeof fetch>(async (input) => {
+        const url = new URL(String(input));
+        calls.push(url.pathname + url.search);
+        if (!url.pathname.endsWith("/pulls/40/files")) {
+          return new Response("no", { status: 404 });
+        }
+        const page = url.searchParams.get("page");
+        if (page === "1") {
+          const page1 = Array.from({ length: 100 }, (_, i) => ({
+            filename: `src/file${i}.ts`,
+          }));
+          return Response.json(page1);
+        }
+        return Response.json([
+          { filename: "src/renamed.ts", previous_filename: "src/old.ts" },
+        ]);
+      }),
+    );
+    const files = await client.changedFiles(PR);
+    expect(files).toHaveLength(101);
+    expect(files[100]).toEqual({
+      filename: "src/renamed.ts",
+      previousFilename: "src/old.ts",
+    });
+    expect(calls).toEqual([
+      "/repos/majodali/project-orchestrator/pulls/40/files?per_page=100&page=1",
+      "/repos/majodali/project-orchestrator/pulls/40/files?per_page=100&page=2",
+    ]);
+  });
+
+  it("refuses more than the endpoint's cap of changed files, naming it (RU-013)", async () => {
+    const client = new GithubAppPullRequests(
+      async () => "fake-token",
+      vi.fn<typeof fetch>(async () => {
+        const page = Array.from({ length: 100 }, (_, i) => ({
+          filename: `f${i}.ts`,
+        }));
+        return Response.json(page);
+      }),
+    );
+    await expect(client.changedFiles(PR)).rejects.toThrow(
+      "changed more than 3000 files",
+    );
+  });
 });
 
 describe("what a session is told", () => {
-  it("sends the loop's protocol as the server's instructions, and lists nineteen tools", async () => {
+  it("sends the loop's protocol as the server's instructions, and lists twenty-three tools", async () => {
     const app = appOver(repoWith(plan()));
     const init = await rpc(app, "initialize", {
       protocolVersion: "2025-03-26",
@@ -1294,7 +1364,7 @@ describe("what a session is told", () => {
       expect(SERVER_INSTRUCTIONS).toContain(word);
     }
     const tools = await rpc(app, "tools/list", {});
-    expect((tools.result.tools as unknown[]).length).toBe(19);
+    expect((tools.result.tools as unknown[]).length).toBe(23);
   });
 });
 
@@ -1350,6 +1420,65 @@ describe("the commit's check status in the view", () => {
       },
     });
     expect(attributeText(unavailable, "data-checks")).toBe("unavailable");
+  });
+});
+
+describe("highlights_set", () => {
+  it("stores the text, the time and the session with no open task, replacing a previous record and keeping each in the journal", async () => {
+    const repo = repoWith(plan());
+    const app = appOver(repo);
+    const first = await call(app, "highlights_set", {
+      text: "Shipped the rebuild's milestone 4.",
+      session: "session_01first",
+    });
+    expect(first.isError).toBeUndefined();
+    let s = stateAtHead(repo);
+    expect(s.highlights).toEqual({
+      text: "Shipped the rebuild's milestone 4.",
+      at: NOW.toISOString().replace(/\.\d{3}Z$/, "Z"),
+      session: "session_01first",
+      sha: SHA_A,
+    });
+    expect(checkState(s).findings).toEqual([]);
+    expect(isCanonical(repo)).toBe(true);
+
+    const shaAfterFirst = repo.heads.get("main")!;
+    const second = await call(app, "highlights_set", {
+      text: "Milestone 5 under way.",
+      session: "session_02second",
+    });
+    expect(second.isError).toBeUndefined();
+    s = stateAtHead(repo);
+    expect(s.highlights).toEqual({
+      text: "Milestone 5 under way.",
+      at: NOW.toISOString().replace(/\.\d{3}Z$/, "Z"),
+      session: "session_02second",
+      sha: shaAfterFirst,
+    });
+    expect(isCanonical(repo)).toBe(true);
+
+    const journal = repo.files
+      .get(repo.heads.get("main")!)!
+      .get(journalPathFor(NOW))!;
+    const notes = journal
+      .trim()
+      .split("\n")
+      .map((l) => (JSON.parse(l) as { note: string }).note);
+    expect(notes).toEqual([
+      "highlights_set: 34 character(s)",
+      "highlights_set: 22 character(s)",
+    ]);
+  });
+
+  it("refuses text over the 1,200 character bound, and commits nothing", async () => {
+    const repo = repoWith(plan());
+    const app = appOver(repo);
+    const result = await call(app, "highlights_set", {
+      text: "x".repeat(1201),
+      session: "session_x",
+    });
+    expect(result.isError).toBe(true);
+    expect(repo.commits).toHaveLength(0);
   });
 });
 
@@ -1606,6 +1735,7 @@ describe("acceptance and holds", () => {
     expect(done.structuredContent!.changes).toEqual([
       "stage executing -> done",
       "hold lifted",
+      "P1-N002 done 2026-10-30",
     ]);
     const s = stateAtHead(repo);
     expect(s.nodes.find((n) => n.id === "P1-N002")!.hold).toBeNull();

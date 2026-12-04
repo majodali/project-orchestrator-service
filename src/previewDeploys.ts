@@ -12,6 +12,14 @@
  * a preview configured, so a `verify` claim answers exactly as it did
  * before this node (criterion 6). A malformed or duplicate item is
  * refused by naming what was required and what was found (RU-013).
+ *
+ * An item may carry a fourth and fifth field as a pair (P2-N127,
+ * criterion 1): the preview's bearer-token secret name and the
+ * project path (`<owner>/<repo>`) it serves, together what a reading
+ * (`src/previewReading.ts`) needs to call it. A three-field item
+ * answers a `verify` claim exactly as before — no reading configured.
+ * Four fields, or five with either of the pair blank or a project
+ * path not `<owner>/<repo>`, are each refused the same way.
  */
 
 export interface PreviewDeploy {
@@ -19,13 +27,23 @@ export interface PreviewDeploy {
   readonly repo: string;
   readonly workflowFile: string;
   readonly endpoint: string;
+  /** The Secrets Manager secret holding the preview's bearer token,
+   * paired with `projectPath`; absent when this item is three fields
+   * (no reading configured). */
+  readonly tokenSecret?: string;
+  /** The `<owner>/<repo>` the preview serves, read with `tokenSecret`
+   * at `/mcp/<projectPath>`. */
+  readonly projectPath?: string;
 }
 
 export type PreviewDeployListResult =
   { ok: true; deploys: PreviewDeploy[] } | { ok: false; missing: string[] };
 
 const REPO_ID = /^[\w.-]+\/[\w.-]+$/;
-const ITEM_SHAPE = '"<owner>/<repo>|<workflow file>|<endpoint>"';
+const ITEM_SHAPE =
+  '"<owner>/<repo>|<workflow file>|<endpoint>", optionally with a fourth ' +
+  'and fifth field as a pair, "|<token secret>|<project path>" (the ' +
+  "project path as <owner>/<repo>)";
 
 export function loadPreviewDeploys(
   env: NodeJS.ProcessEnv = process.env,
@@ -46,13 +64,17 @@ export function loadPreviewDeploys(
       };
     }
     const parts = item.split("|").map((s) => s.trim());
-    const [repoId, workflowFile, endpoint] = parts;
+    const [repoId, workflowFile, endpoint, tokenSecret, projectPath] = parts;
+    const pairInvalid =
+      parts.length === 5 &&
+      (!tokenSecret || !projectPath || !REPO_ID.test(projectPath));
     if (
-      parts.length !== 3 ||
+      (parts.length !== 3 && parts.length !== 5) ||
       !repoId ||
       !REPO_ID.test(repoId) ||
       !workflowFile ||
-      !endpoint
+      !endpoint ||
+      pairInvalid
     ) {
       return {
         ok: false,
@@ -70,7 +92,13 @@ export function loadPreviewDeploys(
       };
     }
     seen.add(key);
-    deploys.push({ owner, repo, workflowFile, endpoint });
+    deploys.push({
+      owner,
+      repo,
+      workflowFile,
+      endpoint,
+      ...(parts.length === 5 ? { tokenSecret, projectPath } : {}),
+    });
   }
   return { ok: true, deploys };
 }

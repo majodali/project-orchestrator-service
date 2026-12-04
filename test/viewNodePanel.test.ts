@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../src/httpApp.js";
+import { journalPathFor } from "../src/model/store.js";
 import type { PullRequestDetails } from "../src/planRegister/pullRequestDetails.js";
 import {
   decision,
@@ -76,11 +77,12 @@ function all(html: string, attribute: string): string[] {
 }
 
 describe("the tree page's panel container", () => {
-  it("carries a hidden panel, its fetch base under the path scheme, and a select hook on every title", async () => {
+  it("carries the owner's queue, the panel's fetch base under the path scheme, and a select hook on every title", async () => {
     const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
     expect(html).toContain(
-      `<aside data-node-panel hidden data-panel-base="/view/${OWNER}/${REPO}/api/node/" data-changed-since-base="/view/${OWNER}/${REPO}/api/changed-since/">`,
+      `<aside data-node-panel data-panel-base="/view/${OWNER}/${REPO}/api/node/" data-changed-since-base="/view/${OWNER}/${REPO}/api/changed-since/">`,
     );
+    expect(html).toContain("data-owner-queue");
     expect(html).toContain(`data-select="P1-N001"`);
     // The split layout holds the tree and the panel beside each other.
     expect(html.indexOf('<div class="split">')).toBeLessThan(
@@ -89,6 +91,56 @@ describe("the tree page's panel container", () => {
     expect(html.indexOf("data-plan")).toBeLessThan(
       html.indexOf("<aside data-node-panel"),
     );
+  });
+});
+
+describe("the owner's queue in the empty panel (node P5-N068, C6)", () => {
+  it("lists every open decision, every start waiting on approval and every held node, each a link that selects its node", async () => {
+    const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
+    const queueAt = html.indexOf("data-owner-queue");
+    const queue = html.slice(queueAt, html.indexOf("</aside>", queueAt));
+    // D001 is the only open decision on a node (D002 names none, RU-001
+    // is already closed): the panel's own section counts it, naming
+    // its node, P1-N003.
+    expect(queue).toContain('data-queue-count="decisions">1<');
+    expect(queue.slice(queue.indexOf('data-queue-list="decisions"'))).toContain(
+      'data-select="P1-N003"',
+    );
+    // P1-N008 is the only node ready but waiting on the owner's
+    // go-ahead (`start: "approve"`, no hold of its own).
+    expect(queue).toContain('data-queue-count="approval">1<');
+    expect(queue.slice(queue.indexOf('data-queue-list="approval"'))).toContain(
+      'data-select="P1-N008"',
+    );
+    // P1-N003 (held gated) and P1-N007 (held blocked) are the two
+    // held nodes; P2-N001 is parked, not held, and stays out.
+    expect(queue).toContain('data-queue-count="held">2<');
+    const held = queue.slice(queue.indexOf('data-queue-list="held"'));
+    expect(held).toContain('data-select="P1-N003"');
+    expect(held).toContain('data-select="P1-N007"');
+    expect(held).not.toContain('data-select="P2-N001"');
+  });
+
+  it("counts held and waiting-on-approval over work nodes only, like the status chips (a check node counts in no total)", async () => {
+    const state = sampleState();
+    state.nodes.push(
+      node({
+        id: "P1-N009",
+        title: "A check node also held, for this test alone",
+        kind: "check",
+        stage: "specified",
+        parent: "P1-N001",
+        hold: { kind: "gated", reason: "a question raised at verification" },
+      }),
+    );
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), `/view/${OWNER}/${REPO}`);
+    const queueAt = html.indexOf("data-owner-queue");
+    const queue = html.slice(queueAt, html.indexOf("</aside>", queueAt));
+    expect(queue).toContain('data-queue-count="held">2<');
+    expect(queue).not.toContain('data-select="P1-N009"');
   });
 });
 
@@ -111,9 +163,40 @@ describe("GET /view/<owner>/<repo>/api/node/<id>", () => {
     ].map((marker) => html.indexOf(marker));
     expect(order.every((i) => i >= 0)).toBe(true);
     expect(order).toEqual([...order].sort((a, b) => a - b));
-    // The note is inside a closed <details>, not an opened one.
+    // Sections 3 to 6 (here: tasks, deps, note) are closed <details>,
+    // never opened; needs and criteria stay plain sections (P5-N069).
+    for (const marker of ["data-panel-tasks", "data-panel-deps"]) {
+      const at = html.indexOf(`<details ${marker}>`);
+      expect(at).toBeGreaterThanOrEqual(0);
+      expect(html.slice(at, at + 40)).not.toContain("open");
+    }
+    expect(html).toContain("<section data-panel-needs>");
+    expect(html).toContain("<section data-panel-criteria>");
     const noteAt = html.indexOf("<details data-panel-note>");
     expect(html.slice(noteAt, noteAt + 40)).not.toContain("open");
+  });
+
+  it("shows the showcase section, folded shut, between criteria and tasks when the latest task carries one (P5-N069)", async () => {
+    const state = sampleState();
+    state.tasks.push(
+      task({
+        id: "T900",
+        node: "P1-N001",
+        pr: "majodali/project-orchestrator-service#99",
+        showcase: [{ title: "Layout", path: "docs/plans/p5-n050/layout.png" }],
+      }),
+    );
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), panelPath("P1-N001"));
+    const criteriaAt = html.indexOf("data-panel-criteria");
+    const showcaseAt = html.indexOf("<details data-panel-showcase>");
+    const tasksAt = html.indexOf("<details data-panel-tasks>");
+    expect(criteriaAt).toBeGreaterThanOrEqual(0);
+    expect(showcaseAt).toBeGreaterThan(criteriaAt);
+    expect(tasksAt).toBeGreaterThan(showcaseAt);
+    expect(html.slice(showcaseAt, showcaseAt + 40)).not.toContain("open");
   });
 
   it("surfaces what needs the owner and the criteria far closer to the top than the node page does", async () => {
@@ -497,6 +580,25 @@ describe("the node panel's pull request detail (P5-N036)", () => {
     expect(html).toContain('data-node-action="accept-review"');
   });
 
+  it("shows the pull-request check state inside the outcome-and-criteria section, open by default (P5-N069, criterion 2)", async () => {
+    const { html } = await get(
+      appOver(repoWithFivePullRequests(), fiveDetails()),
+      panelPath(NODE_ID),
+    );
+    const criteriaAt = html.indexOf("<section data-panel-criteria>");
+    const criteriaEnd = html.indexOf("</section>", criteriaAt);
+    const criteriaHtml = html.slice(criteriaAt, criteriaEnd);
+    expect(criteriaHtml).toContain("data-panel-pull-requests");
+    expect(criteriaHtml).toContain(`data-pull-request="${PASSING}"`);
+    expect(criteriaHtml).toContain("data-verify-judgement");
+    // No longer duplicated inside the folded tasks section.
+    const tasksAt = html.indexOf("<details data-panel-tasks>");
+    const tasksEnd = html.indexOf("</details>", tasksAt);
+    expect(html.slice(tasksAt, tasksEnd)).not.toContain(
+      "data-panel-pull-requests",
+    );
+  });
+
   it("adds no GitHub read for a node that carries no pull request", async () => {
     const details = new FakePullRequestDetails();
     let called = false;
@@ -529,6 +631,123 @@ describe("the node panel's pull request detail (P5-N036)", () => {
       "could not be read: the GitHub App is not configured",
     );
     expect(html).toContain("data-node-panel-content");
+  });
+});
+
+describe("an open decision's own summary and its context (P5-N051)", () => {
+  function repoWithJournal(journalText: string): FakeRepository {
+    const state = sampleState();
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    repo.setFile(SHA_A, journalPathFor(NOW), journalText);
+    return repo;
+  }
+
+  it("shows the recorded summary, not the full question, beside the decision", async () => {
+    const state = sampleState();
+    state.decisions.find((d) => d.id === "D001")!.summary = "A short summary.";
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), panelPath("P1-N003"));
+    expect(html).toContain("A short summary.");
+    const row = html.slice(
+      html.indexOf('data-decision="D001"'),
+      html.indexOf("<details", html.indexOf('data-decision="D001"')),
+    );
+    expect(row).not.toContain("Which store holds the answers?");
+  });
+
+  it("falls back to the question's own first sentence when there is no summary", async () => {
+    const { html } = await get(appOver(sampleRepo()), panelPath("P1-N003"));
+    const row = html.slice(
+      html.indexOf('data-decision="D001"'),
+      html.indexOf("<details", html.indexOf('data-decision="D001"')),
+    );
+    expect(row).toContain("Which store holds the answers?");
+  });
+
+  it("carries the full question, the options, the default, the rationale, the asking task's close summary and the node's pull requests only inside \"View context\"", async () => {
+    const state = sampleState();
+    const d = state.decisions.find((d) => d.id === "D001")!;
+    d.options = ["git", "database"];
+    d.rationale = "the owner wants it durable";
+    const pr = "majodali/project-orchestrator-service#101";
+    state.tasks.push(
+      task({ id: "T200", node: "P1-N003", pr, summary: "Looked into it." }),
+    );
+    const journal = [
+      JSON.stringify({
+        ts: "2026-10-30T09:00:00Z",
+        event: "state-written",
+        task: "T200",
+        node: "P1-N003",
+        session: "session_abc",
+        note: "decision_open D001: Which store holds the answers?",
+      }),
+    ].join("\n");
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    repo.setFile(SHA_A, journalPathFor(NOW), journal);
+
+    const details = new FakePullRequestDetails();
+    details.set(pr, {
+      mergeableState: "clean",
+      checks: [{ name: "build", conclusion: "success" }],
+    });
+
+    const { html } = await get(appOver(repo, details), panelPath("P1-N003"));
+    const context = html.slice(
+      html.indexOf("<details", html.indexOf('data-decision="D001"')),
+    );
+    expect(context).toContain("data-decision-question");
+    expect(context).toContain("Which store holds the answers?");
+    expect(context).toContain("data-decision-options");
+    expect(context).toContain("git");
+    expect(context).toContain("database");
+    expect(context).toContain("Default: ");
+    expect(context).toContain("the owner wants it durable");
+    expect(context).toContain("data-decision-task");
+    expect(context).toContain("T200");
+    expect(context).toContain("Looked into it.");
+    expect(context).toContain(`data-pull-request="${pr}"`);
+    expect(context).toContain("build: success");
+    // The answer form is inside the context, never beside the summary
+    // alone (criterion 2): it is not found before "View context".
+    const beforeContext = html.slice(
+      html.indexOf('data-decision="D001"'),
+      html.indexOf("<details", html.indexOf('data-decision="D001"')),
+    );
+    expect(beforeContext).not.toContain("data-decision-form");
+    expect(context).toContain('data-decision-form="D001"');
+  });
+
+  it("says no task is recorded when the journal carries none for the decision", async () => {
+    const { html } = await get(
+      appOver(repoWithJournal("")),
+      panelPath("P1-N003"),
+    );
+    expect(html).toContain("No task recorded for this decision.");
+  });
+
+  it('offers "Discuss with the assistant" beside the summary, for an open decision', async () => {
+    const { html } = await get(appOver(sampleRepo()), panelPath("P1-N003"));
+    expect(html).toContain('data-decision-discuss="D001"');
+    expect(html).toContain(
+      `action="/view/${OWNER}/${REPO}/decision/D001/discuss"`,
+    );
+    expect(html).toContain("Discuss with the assistant");
+  });
+
+  it("adds no journal read for a node with no open decision", async () => {
+    const repo = sampleRepo();
+    const { html } = await get(appOver(repo), panelPath("P1-N002"));
+    expect(html).not.toContain("data-decision-discuss");
+    expect(
+      repo.readCalls.some((c) => c.path.startsWith("orchestration/journal/")),
+    ).toBe(false);
   });
 });
 
@@ -866,7 +1085,7 @@ describe("the node panel's iterations (P5-N057)", () => {
     const tasksAt = html.indexOf("data-panel-tasks");
     const tasksSection = html.slice(
       tasksAt,
-      html.indexOf("</section>", tasksAt),
+      html.indexOf("</details>", tasksAt),
     );
     expect(tasksSection).not.toContain("data-empty");
   });
@@ -883,5 +1102,80 @@ describe("a project decision with no node", () => {
     repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
     const { html } = await get(appOver(repo), panelPath("P1-N001"));
     expect(html).not.toContain("D900");
+  });
+});
+
+describe("a decision's context lists the showcase of the task that asked it (P5-N056, criterion 5)", () => {
+  function stateWithAskedDecision(): ReturnType<typeof sampleState> {
+    const state = sampleState();
+    state.tasks.push(
+      task({
+        id: "T900",
+        node: "P1-N001",
+        pr: "majodali/project-orchestrator-service#99",
+        showcase: [{ title: "Layout", path: "docs/plans/p5-n050/layout.png" }],
+      }),
+    );
+    state.decisions.push(
+      decision({
+        id: "D900",
+        node: "P1-N001",
+        question: "Which way?",
+        default: "left",
+        rationale: "Asked by T900 at close.",
+      }),
+    );
+    return state;
+  }
+
+  it("lists the asking task's showcase beside the open decision", async () => {
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(
+      SHA_A,
+      "orchestration/state.json",
+      stateJson(stateWithAskedDecision()),
+    );
+    const { html } = await get(appOver(repo), panelPath("P1-N001"));
+    const decisionAt = html.indexOf('data-decision="D900"');
+    expect(decisionAt).toBeGreaterThanOrEqual(0);
+    // The context (and so the showcase) sits inside "View context"
+    // (P5-N051, criterion 2), itself inside the decision's own <li>;
+    // a pull request's own <li> (P5-N036) can close before that, so
+    // the boundary is the </details> that ends the context, not the
+    // first </li> after it.
+    const decisionLi = html.slice(
+      decisionAt,
+      html.indexOf("</li>", html.indexOf("</details>", decisionAt)),
+    );
+    expect(decisionLi).toContain("Showcase, from T900:");
+    expect(decisionLi).toContain(
+      'data-showcase-entry="docs/plans/p5-n050/layout.png"',
+    );
+    expect(decisionLi).toContain(">Layout<");
+  });
+
+  it("shows nothing extra for a decision whose rationale names no task", async () => {
+    const state = sampleState();
+    state.decisions.push(
+      decision({
+        id: "D901",
+        node: "P1-N001",
+        question: "A decision opened some other way?",
+        default: "x",
+        rationale: "the owner asked",
+      }),
+    );
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), panelPath("P1-N001"));
+    const decisionAt = html.indexOf('data-decision="D901"');
+    expect(decisionAt).toBeGreaterThanOrEqual(0);
+    const decisionLi = html.slice(
+      decisionAt,
+      html.indexOf("</li>", decisionAt),
+    );
+    expect(decisionLi).not.toContain("Showcase");
   });
 });

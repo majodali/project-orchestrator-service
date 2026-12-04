@@ -53,11 +53,11 @@ Parameters:
     Description: >
       Comma-separated list of "<owner>/<repo>", one per repository this
       deployment serves — each its own endpoint path,
-      /mcp/<owner>/<repo> (node P2-N054, design 1). The first is what
-      the bare /mcp path serves, until P2-N059 retires it. No default:
-      a deployment with no list refuses every call (RU-013), so a
-      stack with this parameter omitted fails to deploy rather than
-      serving a misconfigured instance silently.
+      /mcp/<owner>/<repo> (node P2-N054, design 1). There is no bare
+      /mcp path (node P2-N059 retired it): every call names its own
+      project. No default: a deployment with no list refuses every
+      call (RU-013), so a stack with this parameter omitted fails to
+      deploy rather than serving a misconfigured instance silently.
 
   PreviewDeploys:
     Type: String
@@ -68,11 +68,32 @@ Parameters:
       preview run for at `task_open` of a `verify` step (node P2-N074).
       Unlike McpProjects, this has a default: an empty value means no
       repository has a preview configured, and a `verify` claim
-      answers exactly as it did before this node. src/previewDeploys.ts
-      reads it; no code branches on a repository or project name for
-      this (D067). See docs/runbook.md's "Preview deployments" section
-      for the one item this deployment actually carries, and for the
-      App permission the dispatch itself needs (D152).
+      answers exactly as it did before this node. An item may carry a
+      fourth and fifth field as a pair — the preview's bearer-token
+      secret name and the project path it serves — so the service can
+      read a reading from it (node P2-N127); a three-field item has no
+      reading configured, exactly as before that node.
+      src/previewDeploys.ts reads it; no code branches on a repository
+      or project name for this (D067). See docs/runbook.md's "Preview
+      deployments" section for the one item this deployment actually
+      carries, and for the App permission the dispatch itself needs
+      (D152).
+
+  ResettableProjects:
+    Type: String
+    Default: ""
+    Description: >
+      Comma-separated list of "<owner>/<repo>", one per project
+      `project_reset` may overwrite (node P2-N196). Empty by default,
+      so a production deployment refuses every `project_reset` call,
+      naming it (D474: the tool ships in the production function on
+      this configuration bound, never on a repository check in code —
+      D067). src/resettableProjects.ts reads it. preview.yml sets it
+      to the same repository variable, vars.PREVIEW_MCP_PROJECTS, that
+      its own McpProjects override already reads — the preview's own
+      fixture project (D150) — so the scheduled deploy can restore
+      that fixture to its reset state after every run; deploy.yml sets
+      it nowhere.
 
   ServiceCommit:
     Type: String
@@ -205,6 +226,32 @@ Globals:
     Timeout: 29
 
 Resources:
+  # node P2-N025, C3 — the version marker's bucket, created here and
+  # shared with C4 (P2-N137, the held state): the plan
+  # (docs/plans/p2-n025-service-state-store.md, "Where the held state
+  # lives") has C4 use this same bucket for its own `state/` objects.
+  # This node writes and reads only `version/<owner>/<repo>.json`
+  # (src/marker/s3Marker.ts); C4 adds the `state/` prefix and that
+  # prefix's own lifecycle rule. No public access of any kind: the
+  # browser reads a marker only through a presigned URL this
+  # function's own credentials sign (McpFunction's ReadWriteVersionMarker
+  # statement above), never through a bucket policy or ACL.
+  PlanStateBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      Tags:
+        - Key: Stage
+          Value: !Ref Stage
+
   McpFunction:
     Type: AWS::Serverless::Function
     Metadata:
@@ -255,6 +302,10 @@ Resources:
           # claim starts a preview run for. Empty by default: see the
           # PreviewDeploys parameter above.
           PREVIEW_DEPLOYS: !Ref PreviewDeploys
+          # node P2-N196 — which projects `project_reset` may
+          # overwrite. Empty by default: see the ResettableProjects
+          # parameter above.
+          RESETTABLE_PROJECTS: !Ref ResettableProjects
           SERVICE_COMMIT: !Ref ServiceCommit
           # Resolved by CloudFormation at deploy time from Secrets
           # Manager — never a literal in this template or in any
@@ -274,6 +325,14 @@ Resources:
           # routes refuse to run when it is unset or equal to
           # MCP_AUTH_TOKEN (src/view/viewAuth.ts).
           VIEW_TOKEN: !Sub "{{resolve:secretsmanager:${ViewTokenSecretName}:SecretString}}"
+          # The version marker's bucket (node P2-N025, C3; src/marker/).
+          # Not secret — a bucket name, not a credential. A deployment
+          # with this unset serves every page exactly as before this
+          # node: no marker is written and no presigned URL is handed
+          # to the page, so the live poll falls back to
+          # `/view/<owner>/<repo>/version` unconditionally (criterion
+          # 6's "before" path, kept as the no-bucket default).
+          STATE_BUCKET_NAME: !Ref PlanStateBucket
       # The fire check's own Secrets Manager read (P2-N048, design 6;
       # owner action O3, node P2-N049): a fire token cannot follow the
       # three dynamic references above, because regenerating one in
@@ -300,6 +359,40 @@ Resources:
               Effect: Allow
               Action: secretsmanager:GetSecretValue
               Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:agent/project-orchestrator*"
+            # A preview reading's own Secrets Manager read (P2-N127,
+            # criterion 2; D298 on P2-N116): the same runtime read as
+            # above — `src/fire/secrets.ts`'s `getFireToken`, the same
+            # function's execution role, no template change for the
+            # credentials — but a preview's bearer token is never under
+            # `agent/project-orchestrator*` (F4 of the specification:
+            # that secret's own name is the repository variable
+            # `PREVIEW_AUTH_TOKEN_SECRET_NAME`, not in git). This
+            # statement is scoped instead to the preview deployment's
+            # own secret-name prefix, nothing beyond it: a preview
+            # token secret's name must start with
+            # `project-orchestrator-service-preview/` (docs/runbook.md,
+            # "Preview deployments") for `PREVIEW_DEPLOYS`'s fourth
+            # field (O-n116-1) to be readable here.
+            - Sid: ReadPreviewToken
+              Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:project-orchestrator-service-preview/*"
+            # The version marker (node P2-N025, C3): one object per
+            # project under `version/`, written in the same act as a
+            # state write (src/model/store.ts) and read back by a
+            # presigned GET URL this function mints for the page
+            # (src/marker/s3Marker.ts) — the signing principal needs
+            # `GetObject` too, or a URL it signs would be refused when
+            # the browser uses it. Scoped to the `version/` prefix
+            # only: C4 (P2-N137) widens this when it adds the held
+            # state's own `state/` prefix, sharing this same bucket
+            # (the plan, "Where the held state lives").
+            - Sid: ReadWriteVersionMarker
+              Effect: Allow
+              Action:
+                - s3:PutObject
+                - s3:GetObject
+              Resource: !Sub "${PlanStateBucket.Arn}/version/*"
       # No Events: here (node P2-N015) — SAM's `HttpApi` event-source
       # sugar always binds to the function's own unqualified ARN
       # ($LATEST), which is exactly the untested-code-served-on-every-
@@ -672,6 +765,32 @@ Resources:
       RouteKey: "POST /view/{owner}/{repo}/node/{id}/action"
       Target: !Sub "integrations/${McpIntegration}"
 
+  # node P5-N051 — "Discuss with the assistant": never a write of
+  # orchestration/state.json, but still a POST under /view, so it
+  # needs its own route the same way the two above do.
+  ViewDecisionDiscussRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "POST /view/{owner}/{repo}/decision/{id}/discuss"
+      Target: !Sub "integrations/${McpIntegration}"
+
+  # node P5-N056 — a showcase entry's own bytes, authenticated by its
+  # own signed `{token}` segment rather than the view cookie
+  # (src/view/viewAuth.ts's `signShowcaseToken` doc comment, criterion
+  # 3). `{path+}` is greedy: a showcase path can itself carry slashes
+  # (criterion 4's folder siblings), matching the application's own
+  # `:path{.+}` regex parameter — a different shape this repository's
+  # routeGatewayCoverage.test.ts already has a precedent for exempting
+  # (`ViewCatchAllRoute`'s `*`/`{proxy+}` pair, above), named there
+  # again for this route.
+  ViewShowcaseFileRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "GET /view/{owner}/{repo}/showcase/{taskId}/{token}/{path+}"
+      Target: !Sub "integrations/${McpIntegration}"
+
   # node P2-N069, criterion 1 — routing this one is the implementer's
   # choice: src/view/routes.ts's own `app.get("/view/*", ...)` already
   # answers "No page here yet" for any other GET under /view, so this
@@ -707,8 +826,9 @@ Outputs:
   Endpoint:
     Description: >
       The base URL to enlist against — production, served by `live`
-      (node P2-N015). The MCP endpoint is `<Endpoint>/mcp`; the
-      unauthenticated liveness check is `<Endpoint>/health`. No stage
+      (node P2-N015). The MCP endpoint is `<Endpoint>/mcp/<owner>/<repo>`
+      (no bare `/mcp` path, node P2-N059); the unauthenticated liveness
+      check is `<Endpoint>/health`. No stage
       segment (the HTTP API's stage is fixed to `$default`; see the
       HttpApi resource above). Recorded in docs/runbook.md after the
       first deploy (O2).
@@ -724,3 +844,8 @@ Outputs:
   McpFunctionName:
     Description: The deployed Lambda function's name (for `aws logs tail`, etc.).
     Value: !Ref McpFunction
+  StateBucketName:
+    Description: >
+      The version marker's bucket (node P2-N025, C3), shared with C4's
+      held state once it lands.
+    Value: !Ref PlanStateBucket

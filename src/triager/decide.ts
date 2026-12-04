@@ -5,7 +5,7 @@
  * `src/fire/decide.ts`'s own split.
  *
  * Two separate questions live here: *when* the service fires the
- * triager's own scheduled task (the five general events, suppressed
+ * triager's own scheduled task (the six general events, suppressed
  * to at most one fire in `triager.minIntervalMinutes`), and *which*
  * open decisions the triager may close on its own (`mayClose`,
  * verified fresh each time rather than trusted from when a report was
@@ -25,6 +25,7 @@ import {
   type TaskOpenLine,
 } from "../fire/ledger.js";
 import {
+  eventFiredInLastDay,
   triagerFiresInLastDay,
   triagerRetryAfter,
   type Triager429Line,
@@ -33,7 +34,7 @@ import {
 import type { TriagerEvent, TriagerSettings } from "./settings.js";
 
 /** A decision opened, and still open, anywhere in the plan: the
- * broadest of the five — every other event is also one of these, but
+ * broadest of the six — every other event is also one of these, but
  * named separately below so each is independently testable and
  * independently named in a fire's own record. */
 function decisionsOpenForOwner(state: State): boolean {
@@ -107,27 +108,56 @@ function workStalled(state: State): boolean {
   return candidates(state).length === 0;
 }
 
+/** What `highlightsStale` needs beyond `state` itself, read by
+ * `src/triager/run.ts` (I/O: a second commit's state, for
+ * `changedNodesSince`) and handed in here so this module stays pure.
+ * Every other detector ignores a context it is given. */
+export interface TriagerDetectContext {
+  readonly now: Date;
+  readonly fired: readonly TriagerFiredLine[];
+  /** Whether the plan's nodes have changed since `state.highlights`
+   * was written. Undefined when there is no highlights record, or the
+   * caller did not check. */
+  readonly planChangedSinceHighlights?: boolean;
+}
+
+/** The highlights panel (P5-N052, criterion 4) gone stale — older than
+ * 24 hours — while the plan has moved on since it was written, not
+ * already reported inside the last day (the one event capped on its
+ * own, narrower than the batch's shared `perDayCap`). */
+function highlightsStale(state: State, ctx?: TriagerDetectContext): boolean {
+  const h = state.highlights;
+  if (!h || !ctx) return false;
+  const ageMs = ctx.now.getTime() - Date.parse(h.at);
+  if (!(ageMs > 24 * 3600_000)) return false;
+  if (ctx.planChangedSinceHighlights !== true) return false;
+  return !eventFiredInLastDay(ctx.fired, ctx.now, "highlights-stale");
+}
+
 const EVENT_DETECTORS: Readonly<
-  Record<TriagerEvent, (state: State) => boolean>
+  Record<TriagerEvent, (state: State, ctx?: TriagerDetectContext) => boolean>
 > = {
   "decision-opened": decisionsOpenForOwner,
   "second-failed-verification": secondFailedVerification,
   "post-merge-check-failed": postMergeCheckFailed,
   "fire-report": fireReportOpen,
   stalled: workStalled,
+  "highlights-stale": highlightsStale,
 };
 
 /** Every event in `settings.events` currently true of `state`, in the
- * five's own fixed order — the batch a fire is about, named on its
+ * six's own fixed order — the batch a fire is about, named on its
  * `triager-fired` line. */
 export function detectTriagerEvents(
   state: State,
   settings: TriagerSettings,
+  ctx?: TriagerDetectContext,
 ): TriagerEvent[] {
   const enabled = new Set(settings.events);
   return Object.entries(EVENT_DETECTORS)
     .filter(
-      ([event, detect]) => enabled.has(event as TriagerEvent) && detect(state),
+      ([event, detect]) =>
+        enabled.has(event as TriagerEvent) && detect(state, ctx),
     )
     .map(([event]) => event as TriagerEvent);
 }
@@ -161,13 +191,18 @@ export function decideTriagerFire(
   fired: readonly TriagerFiredLine[],
   fire429: readonly Triager429Line[],
   now: Date,
+  planChangedSinceHighlights?: boolean,
 ): TriagerPlan {
   if (!settings.enabled) return { fire: false, reason: "disabled" };
   if (settings.task === null) {
     return { fire: false, reason: "no-task-configured" };
   }
 
-  const events = detectTriagerEvents(state, settings);
+  const events = detectTriagerEvents(state, settings, {
+    now,
+    fired,
+    planChangedSinceHighlights,
+  });
   if (events.length === 0) return { fire: false, reason: "no-event" };
 
   const retryAfter = triagerRetryAfter(fire429, settings.task.trig);

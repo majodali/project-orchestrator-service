@@ -13,7 +13,8 @@ import { handler } from "../src/lambda.js";
  * had `StageName: !Ref Stage` (`prod`), so API Gateway's invoke URL
  * carried a `/prod` segment and every request's `rawPath` was
  * `/prod/health` / `/prod/mcp`; `src/httpApp.ts` only ever registers
- * `/health` and `/mcp`, so Hono 404d before auth was ever reached
+ * `/health` and `/mcp/:owner/:repo` (and, since P2-N059, the bare
+ * `/mcp`'s own refusal), so Hono 404d before auth was ever reached
  * (confirmed live: the response body was Hono's plain-text
  * `404 Not Found`, not API Gateway's own JSON 404). The fix pins the
  * HTTP API's stage to the reserved name `$default`, which drops the
@@ -104,10 +105,10 @@ describe("Lambda handler against an API Gateway v2 event", () => {
     expect(body.status).toBe("ok");
   });
 
-  it("answers POST /mcp (bearer-authenticated) with 200 when rawPath has no stage segment", async () => {
+  it("answers POST /mcp/:owner/:repo (bearer-authenticated) with 200 when rawPath has no stage segment", async () => {
     const result = await handler(
       v2Event(
-        "/mcp",
+        "/mcp/majodali/project-orchestrator",
         "POST",
         {
           "content-type": "application/json",

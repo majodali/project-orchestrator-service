@@ -15,17 +15,19 @@
  * the prompt's text.
  */
 
-/** The five general events the triager fires on (P5-N033, "The
- * triager", §2): a decision opened for the owner; a second failed
- * verification in a row on one node; a failed (or unread) post-merge
- * check (P2-N080); a fire report (P2-N048); work remaining with
- * nothing on offer and no task open. */
+/** The six general events the triager fires on (P5-N033, "The
+ * triager", §2, widened at P5-N052): a decision opened for the owner;
+ * a second failed verification in a row on one node; a failed (or
+ * unread) post-merge check (P2-N080); a fire report (P2-N048); work
+ * remaining with nothing on offer and no task open; the highlights
+ * panel gone stale while the plan has moved on. */
 export const TRIAGER_EVENTS = [
   "decision-opened",
   "second-failed-verification",
   "post-merge-check-failed",
   "fire-report",
   "stalled",
+  "highlights-stale",
 ] as const;
 export type TriagerEvent = (typeof TRIAGER_EVENTS)[number];
 
@@ -57,7 +59,7 @@ export interface TriagerSettings {
    * owner (O1) — but kept here so the settings file is the one place
    * naming it, for the runbook and the view to read back. */
   readonly model: string;
-  /** Which of the five events this deployment fires on; every one
+  /** Which of the six events this deployment fires on; every one
    * named in the specification by default. */
   readonly events: readonly TriagerEvent[];
   /** The allowed-close list (D334): decision kinds the triager may

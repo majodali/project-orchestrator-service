@@ -180,7 +180,7 @@ describe("the forms on the pages", () => {
     expect(html).toContain('data-node-action="accept-review"');
   });
 
-  it("links an open decision in the tree to its node page, and puts the form under a project decision", async () => {
+  it("puts the form under a project decision; a node's own open decision is a count on its row, never a link into the tree (node P5-N063, C1, criterion 6)", async () => {
     const state = sampleState();
     state.decisions.push({
       id: "D009",
@@ -198,9 +198,9 @@ describe("the forms on the pages", () => {
       appOver(repoWith(state)),
       `/view/${OWNER}/${REPO}`,
     );
-    expect(html).toContain(
-      `href="/view/${OWNER}/${REPO}/node/P1-N003#D001">answer</a>`,
-    );
+    const tree = html.slice(html.indexOf("data-tree"));
+    expect(tree).not.toContain("#D001");
+    expect(tree).toContain('data-decisions-of="P1-N003">1<');
     expect(html).toContain('data-decision-form="D009"');
     expect(html).toContain(
       `action="/view/${OWNER}/${REPO}/decision/D009/close"`,

@@ -51,7 +51,7 @@ function signIn(
 }
 
 function mcpRequest(headers: Record<string, string>): Request {
-  return new Request("http://localhost/mcp", {
+  return new Request("http://localhost/mcp/majodali/project-orchestrator", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",

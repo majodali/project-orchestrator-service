@@ -219,6 +219,21 @@ export function registeredMailboxFor(
   return latest === null ? null : latest.mailbox;
 }
 
+/** The most recently registered mailbox, by any session (P5-N051,
+ * criterion 3): the "Discuss with the assistant" button's own click
+ * names no session, unlike `watch_set`'s caller, so this answers the
+ * one mailbox that stands today rather than one keyed to a session
+ * body. Null when no session has registered one. */
+export function latestRegisteredMailbox(
+  mailboxRegistered: readonly MailboxRegisteredLine[],
+): string | null {
+  let latest: MailboxRegisteredLine | null = null;
+  for (const line of mailboxRegistered) {
+    if (latest === null || line.ts > latest.ts) latest = line;
+  }
+  return latest === null ? null : latest.mailbox;
+}
+
 /** Every pull request currently registered as a mailbox, by any
  * session body: never a node's own pull request, never merged
  * (criterion 9). */

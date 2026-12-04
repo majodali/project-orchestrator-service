@@ -13,6 +13,7 @@ import { z } from "zod";
 
 import { getServiceIdentity } from "./serviceInfo.js";
 import type { InvokedQualifierInfo } from "./serviceInfo.js";
+import { describeLastSeenGithubRateLimit } from "./planRegister/defaultFetcher.js";
 import { SERVER_INSTRUCTIONS, registerStateTools } from "./stateTools.js";
 import type { StateToolsOptions } from "./stateTools.js";
 import { registerWakeTools } from "./wake/tool.js";
@@ -40,6 +41,18 @@ const identityOutputShape = {
       'The Lambda alias this request was invoked through ("live" / "preprod" / "$LATEST"). ' +
         "Absent when this process is not running under Lambda at all.",
     ),
+  githubRateLimit: z
+    .object({
+      remaining: z.number(),
+      limit: z.number(),
+      resetAt: z.string(),
+    })
+    .nullable()
+    .describe(
+      "GitHub's installation rate limit as last seen on any call, read " +
+        "without a GitHub call of its own; null before any call has answered " +
+        "with the headers (node P2-N179).",
+    ),
 } as const;
 
 const identityOutputSchema = z.object(identityOutputShape);
@@ -60,12 +73,18 @@ export interface CreateMcpServerOptions {
    * repository. Absent only in a test that supplies its own store and
    * pull request client. */
   project?: { owner: string; repo: string };
+  /** The caller's own remaining time, forwarded into the state tools'
+   * post-commit checks (P2-N171, criterion 1): production wraps the
+   * Lambda context's `getRemainingTimeInMillis` (src/httpApp.ts);
+   * absent outside Lambda. */
+  getRemainingTimeMs?: () => number;
 }
 
 export const TOOL_NAMES = [
   "service_identity",
   "plan_read",
   "open_decisions",
+  "preview_read",
   "node_update",
   "node_add",
   "node_remove",
@@ -112,7 +131,10 @@ export function createMcpServer(
           ? `${options.project.owner}/${options.project.repo}`
           : undefined,
       );
-      const structuredContent = identityOutputSchema.parse(identity);
+      const structuredContent = identityOutputSchema.parse({
+        ...identity,
+        githubRateLimit: describeLastSeenGithubRateLimit(),
+      });
       return {
         content: [
           { type: "text", text: JSON.stringify(structuredContent, null, 2) },
@@ -125,6 +147,8 @@ export function createMcpServer(
   registerStateTools(server, {
     ...options.state,
     project: options.state?.project ?? options.project,
+    getRemainingTimeMs:
+      options.state?.getRemainingTimeMs ?? options.getRemainingTimeMs,
   });
 
   registerWakeTools(server, options.wake);
