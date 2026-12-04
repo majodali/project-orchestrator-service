@@ -125,6 +125,25 @@ Parameters:
       dynamic reference at deploy time, so the key is never a literal
       in this template, in a parameter-overrides file, or in git.
 
+  HeldState:
+    Type: String
+    Default: "off"
+    AllowedValues:
+      - "off"
+      - "mirror"
+      - "on"
+    Description: >
+      The held state's cutover (node P2-N025, C4; criterion 17 — this
+      node, P2-N190, wires `off` and `mirror`; `on` is read but not
+      yet answered from). `off`, the default, is today's path
+      exactly: nothing below this deploys differently. `mirror` runs
+      the store and its queue consumer end to end beside today's git
+      write, proving them against real traffic with no change to what
+      a caller is answered. Set by scripts/deploy.sh from the
+      HELD_STATE environment variable when given, defaulting to `off`
+      otherwise — so an ordinary deploy that does not name it leaves
+      the cutover exactly where it was.
+
   ViewTokenSecretName:
     Type: String
     Description: >
@@ -248,6 +267,77 @@ Resources:
         BlockPublicPolicy: true
         IgnorePublicAcls: true
         RestrictPublicBuckets: true
+      # node P2-N025, C4 (P2-N190) — each accepted version's own
+      # object, `state/<owner>/<repo>/<version>.json`
+      # (src/heldState/versionObjects.ts), expires after 30 days;
+      # C3's `version/` marker objects are unaffected (a different
+      # prefix, no rule of its own, so AWS's own default — kept
+      # forever — still applies to them).
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireHeldStateVersions
+            Status: Enabled
+            Prefix: state/
+            ExpirationInDays: 30
+      Tags:
+        - Key: Stage
+          Value: !Ref Stage
+
+  # node P2-N025, C4 (P2-N190) — the held state's version authority:
+  # one item per project, partition key `project` ("owner/repo"),
+  # taken by a conditional update the same way a GitHub ref update's
+  # fast-forward check is today (src/heldState/dynamoVersionTable.ts).
+  # `version`, `currentKey`, `mirroredVersion`, `lastMirroredSha` and
+  # `pendingSince` are item attributes, not declared here — DynamoDB
+  # needs only the key schema; `pendingSince` is unused until the
+  # child that carries divergence reporting (criteria 15, 16).
+  HeldStateTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: project
+          AttributeType: S
+      KeySchema:
+        - AttributeName: project
+          KeyType: HASH
+      Tags:
+        - Key: Stage
+          Value: !Ref Stage
+
+  # node P2-N025, C4 (P2-N190) — the mirror's dead-letter queue: a
+  # version whose commit fails five receives (HeldStateMirrorQueue's
+  # own RedrivePolicy below) lands here, undelivered, rather than
+  # retried forever. Its depth is a divergence report (C4's criteria
+  # 15/16, not wired by this node); nothing reads it yet.
+  HeldStateMirrorDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      FifoQueue: true
+      Tags:
+        - Key: Stage
+          Value: !Ref Stage
+
+  # node P2-N025, C4 (P2-N190) — one FIFO message per accepted
+  # version, `MessageGroupId` the project, so two versions of the same
+  # project are never delivered out of order
+  # (src/heldState/mirrorQueue.ts). `VisibilityTimeout` is the queue's
+  # own default for a message the consumer has not yet looked at; a
+  # failed attempt sets its own explicit backoff instead
+  # (src/heldState/mirror.ts, `MIRROR_BACKOFF_SECONDS`), so this only
+  # bounds how long a message sits unseen before the first attempt.
+  # `maxReceiveCount: 5` matches that backoff schedule's five figures
+  # exactly: the fifth failed receive moves the message to the dead
+  # letter queue instead of a sixth.
+  HeldStateMirrorQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      FifoQueue: true
+      ContentBasedDeduplication: false
+      VisibilityTimeout: 30
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt HeldStateMirrorDeadLetterQueue.Arn
+        maxReceiveCount: 5
       Tags:
         - Key: Stage
           Value: !Ref Stage
@@ -333,6 +423,16 @@ Resources:
           # `/view/<owner>/<repo>/version` unconditionally (criterion
           # 6's "before" path, kept as the no-bucket default).
           STATE_BUCKET_NAME: !Ref PlanStateBucket
+          # The held state's cutover (node P2-N025, C4; P2-N190) and
+          # its resources. HELD_STATE's own reading
+          # (src/heldState/settings.ts) treats anything but "mirror"
+          # or "on" as "off"; the table and queue names are read only
+          # once HELD_STATE calls for them
+          # (src/heldState/default.ts, src/heldState/defaultMirror.ts) —
+          # not secret, resource names rather than credentials.
+          HELD_STATE: !Ref HeldState
+          HELD_STATE_TABLE_NAME: !Ref HeldStateTable
+          HELD_STATE_QUEUE_URL: !Ref HeldStateMirrorQueue
       # The fire check's own Secrets Manager read (P2-N048, design 6;
       # owner action O3, node P2-N049): a fire token cannot follow the
       # three dynamic references above, because regenerating one in
@@ -393,6 +493,48 @@ Resources:
                 - s3:PutObject
                 - s3:GetObject
               Resource: !Sub "${PlanStateBucket.Arn}/version/*"
+            # The held state's own objects (node P2-N025, C4; P2-N190):
+            # one per accepted version, under `state/`, written by
+            # `StateStore.write` under `HELD_STATE=mirror`
+            # (src/heldState/versionObjects.ts) and read back by the
+            # mirror consumer below when it finds the record behind.
+            - Sid: ReadWriteHeldStateVersions
+              Effect: Allow
+              Action:
+                - s3:PutObject
+                - s3:GetObject
+              Resource: !Sub "${PlanStateBucket.Arn}/state/*"
+            # The held state's version table (node P2-N025, C4;
+            # P2-N190): `GetItem` to read the current version,
+            # `UpdateItem` for the compare-and-set that takes it and,
+            # from the mirror consumer, for `markMirrored`
+            # (src/heldState/dynamoVersionTable.ts). No `DeleteItem`,
+            # `PutItem` or `Scan`: nothing here ever replaces or lists
+            # an item whole.
+            - Sid: ReadWriteHeldStateTable
+              Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:UpdateItem
+              Resource: !GetAtt HeldStateTable.Arn
+            # The mirror's own queue (node P2-N025, C4; P2-N190):
+            # `SendMessage` from the write path, `ReceiveMessage`,
+            # `DeleteMessage` and `GetQueueAttributes` for the event
+            # source mapping Lambda itself needs to poll and
+            # acknowledge this queue, and `ChangeMessageVisibility` for
+            # this consumer's own explicit backoff
+            # (src/heldState/mirror.ts). The dead-letter queue needs no
+            # statement of its own: SQS moves a message into it by the
+            # redrive policy, not by anything this function calls.
+            - Sid: ReadWriteMirrorQueue
+              Effect: Allow
+              Action:
+                - sqs:SendMessage
+                - sqs:ReceiveMessage
+                - sqs:DeleteMessage
+                - sqs:GetQueueAttributes
+                - sqs:ChangeMessageVisibility
+              Resource: !GetAtt HeldStateMirrorQueue.Arn
       # No Events: here (node P2-N015) — SAM's `HttpApi` event-source
       # sugar always binds to the function's own unqualified ARN
       # ($LATEST), which is exactly the untested-code-served-on-every-
@@ -424,6 +566,26 @@ Resources:
     # ordinary deploy and CloudFormation leaves this resource alone.
     # Promotion is a direct `aws lambda update-alias --name live` call
     # (child D), never a stack update.
+
+  # node P2-N025, C4 (P2-N190) — the mirror's own event source: the
+  # same function, qualified by `LiveAlias` (not SAM's `Events:`
+  # sugar, which would bind to the unqualified `$LATEST` the way
+  # McpIntegration's own comment above explains — "deploy, then
+  # promote" applies here exactly as it does to the HTTP integration).
+  # `BatchSize: 1` and `FunctionResponseType: ReportBatchItemFailures`
+  # together mean one message's failure is reported on its own
+  # (`src/heldState/mirror.ts`'s own `batchItemFailures`), leaving a
+  # batch-mate that succeeded deleted rather than redelivered; FIFO's
+  # own per-`MessageGroupId` ordering already serializes one project's
+  # versions without needing a larger batch.
+  HeldStateMirrorEventSourceMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: !GetAtt HeldStateMirrorQueue.Arn
+      FunctionName: !Ref LiveAlias
+      BatchSize: 1
+      FunctionResponseTypes:
+        - ReportBatchItemFailures
 
   PreprodAlias:
     Type: AWS::Lambda::Alias
@@ -878,3 +1040,11 @@ Outputs:
       The version marker's bucket (node P2-N025, C3), shared with C4's
       held state once it lands.
     Value: !Ref PlanStateBucket
+  HeldStateTableName:
+    Description: >
+      The held state's version table (node P2-N025, C4; P2-N190).
+    Value: !Ref HeldStateTable
+  HeldStateMirrorQueueUrl:
+    Description: >
+      The mirror's own queue (node P2-N025, C4; P2-N190).
+    Value: !Ref HeldStateMirrorQueue

@@ -96,6 +96,7 @@ import {
   isGithubAllowanceLow,
 } from "./planRegister/defaultFetcher.js";
 import { getDefaultVersionMarker } from "./marker/default.js";
+import { getDefaultHeldStateWriter } from "./heldState/default.js";
 import { GithubRateLimitExceededError } from "./planRegister/githubRateLimit.js";
 import {
   flushPendingCheckSkips,
@@ -550,6 +551,7 @@ export function registerStateTools(
         writer: getDefaultGitWriter(owner, repo),
         now,
         marker: getDefaultVersionMarker(),
+        held: getDefaultHeldStateWriter(),
         getRemainingTimeMs: options.getRemainingTimeMs,
       });
     })();

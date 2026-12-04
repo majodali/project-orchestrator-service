@@ -16,6 +16,7 @@ import {
   getDefaultGitWriter,
 } from "../planRegister/defaultFetcher.js";
 import { getDefaultVersionMarker } from "../marker/default.js";
+import { getDefaultHeldStateWriter } from "../heldState/default.js";
 import { StateStore } from "../model/store.js";
 import {
   MailboxCommentError,
@@ -118,6 +119,7 @@ export function registerWatchTools(
         writer: getDefaultGitWriter(owner, repo),
         now,
         marker: getDefaultVersionMarker(),
+        held: getDefaultHeldStateWriter(),
       });
     })();
 

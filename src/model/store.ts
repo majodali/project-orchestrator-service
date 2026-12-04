@@ -21,6 +21,7 @@ import {
 } from "../planRegister/registerFetcher.js";
 import { GitConflictError, type GitWriter } from "../planRegister/gitWriter.js";
 import type { VersionMarkerWriter } from "../marker/s3Marker.js";
+import type { HeldStateWriter } from "../heldState/heldStateStore.js";
 
 export const STATE_PATH = "orchestration/state.json";
 export const SETTINGS_PATH = "orchestration/orchestrator.json";
@@ -267,6 +268,15 @@ export interface StateStoreOptions {
    * no marker configured (src/marker/default.ts): every write
    * proceeds exactly as it did before this node. */
   marker?: VersionMarkerWriter;
+  /** The held state's writer (node P2-N025, C4; P2-N190): called
+   * after every commit `write` makes, beside it, under
+   * `HELD_STATE=mirror` — never in place of it, and never able to
+   * fail it (the same best-effort shape as `marker` above).
+   * Undefined on a deployment with no held state configured
+   * (src/heldState/default.ts): every write proceeds exactly as it
+   * did before this node. `appendJournalLine`'s journal-only commits
+   * are outside this node's criteria and are not recorded here. */
+  held?: HeldStateWriter;
   /** The caller's own remaining time (P2-N171, criterion 1; P2-N176,
    * criterion 1): production wraps the Lambda context's
    * `getRemainingTimeInMillis` (src/lambdaRemainingTime.ts); a test
@@ -288,6 +298,7 @@ export class StateStore {
   private readonly writer: GitWriter;
   private readonly now: () => Date;
   private readonly marker: VersionMarkerWriter | undefined;
+  private readonly held: HeldStateWriter | undefined;
   private readonly getRemainingTimeMs: () => number;
   private readonly wait: (ms: number) => Promise<void>;
 
@@ -296,6 +307,7 @@ export class StateStore {
     this.writer = options.writer;
     this.now = options.now ?? (() => new Date());
     this.marker = options.marker;
+    this.held = options.held;
     this.getRemainingTimeMs =
       options.getRemainingTimeMs ?? (() => Number.POSITIVE_INFINITY);
     this.wait = options.wait ?? realWait;
@@ -357,6 +369,36 @@ export class StateStore {
     } catch (err) {
       console.error(
         "version marker write failed:",
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+
+  /** Records the commit `write` just made in the held state, beside
+   * it (node P2-N025, C4; P2-N190): best-effort, like `writeMarker`
+   * above — the git commit this call follows already succeeded, and
+   * nothing here can undo or fail it. Only `write`'s own commits
+   * carry a version; `appendJournalLine`'s do not (outside this
+   * node's criteria). */
+  private async writeHeldState(
+    state: State,
+    sha: string,
+    journalPath: string,
+    journalLine: string,
+    message: string,
+  ): Promise<void> {
+    if (!this.held) return;
+    try {
+      await this.held.recordMirrored(this.reader.owner, this.reader.repo, {
+        state: formatState(state),
+        journalPath,
+        journalLine,
+        message,
+        sha,
+      });
+    } catch (err) {
+      console.error(
+        "held state record failed:",
         err instanceof Error ? err.message : String(err),
       );
     }
@@ -520,6 +562,7 @@ export class StateStore {
         files,
       });
       await this.writeMarker(result.sha);
+      await this.writeHeldState(next, result.sha, journalPath, line, message);
       const warningFindings = findings.filter((f) => f.severity === "warning");
       const scope =
         event.node === null
@@ -711,7 +754,11 @@ export class StateStore {
   }
 }
 
-function appendLine(text: string, line: string): string {
+/** Appends `line` to `text`, inserting the missing newline when `text`
+ * does not already end with one. Shared with the mirror consumer
+ * (src/heldState/mirror.ts, P2-N190), which reproduces this same
+ * append when it finds the record genuinely behind. */
+export function appendLine(text: string, line: string): string {
   if (text === "") return line + "\n";
   return (text.endsWith("\n") ? text : text + "\n") + line + "\n";
 }

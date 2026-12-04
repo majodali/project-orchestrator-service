@@ -712,6 +712,12 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       writer: getDefaultGitWriter(owner, repo),
       now,
       marker: projectMarkerFn(owner, repo),
+      // No `held` here, deliberately (test/viewSource.test.ts, V6/V17):
+      // the view's module graph may reach no AWS SDK client beyond
+      // the version marker's own, so a write made through the view's
+      // own routes is not recorded in the held state under
+      // HELD_STATE=mirror — only stateTools.ts's MCP write surface is
+      // (node P2-N025, C4; P2-N190).
       getRemainingTimeMs:
         options.getRemainingTimeMs ?? (c ? remainingTimeMs(c) : undefined),
     });

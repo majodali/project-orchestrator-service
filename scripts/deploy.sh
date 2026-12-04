@@ -61,6 +61,11 @@
 #                    preview configured, and template.yaml's
 #                    PreviewDeploys parameter defaults to the same
 #                    empty value this script passes when it is unset.
+#   HELD_STATE       The held state's cutover (node P2-N025, C4;
+#                    P2-N190): "off" (the default), "mirror" or "on".
+#                    Unset leaves template.yaml's own default, "off",
+#                    untouched — an ordinary deploy that does not name
+#                    this does not change the cutover.
 #   RESETTABLE_PROJECTS  Comma-separated list of "<owner>/<repo>", one
 #                    per project `project_reset` may overwrite (node
 #                    P2-N196). Optional, like PREVIEW_DEPLOYS: unset
@@ -96,6 +101,15 @@ fi
 PREVIEW_DEPLOYS_OVERRIDE=()
 if [ -n "${PREVIEW_DEPLOYS:-}" ]; then
   PREVIEW_DEPLOYS_OVERRIDE=("PreviewDeploys=${PREVIEW_DEPLOYS}")
+fi
+
+# node P2-N025, C4 (P2-N190) — same reasoning as PREVIEW_DEPLOYS above:
+# an unset or empty HELD_STATE omits the override so template.yaml's
+# own default ("off") applies, rather than passing an empty value
+# `sam deploy --parameter-overrides` refuses.
+HELD_STATE_OVERRIDE=()
+if [ -n "${HELD_STATE:-}" ]; then
+  HELD_STATE_OVERRIDE=("HeldState=${HELD_STATE}")
 fi
 
 # node P2-N196 (F6) — the same "sam deploy --parameter-overrides"
@@ -207,6 +221,7 @@ sam deploy \
     "LiveVersion=${LIVE_VERSION}" \
     ${VIEW_TOKEN_OVERRIDE[@]+"${VIEW_TOKEN_OVERRIDE[@]}"} \
     ${PREVIEW_DEPLOYS_OVERRIDE[@]+"${PREVIEW_DEPLOYS_OVERRIDE[@]}"} \
+    ${HELD_STATE_OVERRIDE[@]+"${HELD_STATE_OVERRIDE[@]}"} \
     ${RESETTABLE_PROJECTS_OVERRIDE[@]+"${RESETTABLE_PROJECTS_OVERRIDE[@]}"}
 
 echo
