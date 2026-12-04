@@ -23,6 +23,7 @@ import { GitConflictError, type GitWriter } from "../planRegister/gitWriter.js";
 import type { VersionMarkerWriter } from "../marker/s3Marker.js";
 
 export const STATE_PATH = "orchestration/state.json";
+export const SETTINGS_PATH = "orchestration/orchestrator.json";
 /** The journal before P2-N133's rotation: frozen in place as the
  * record up to the cutover commit, readable but never written again
  * (`commitFiles` has no delete). */
@@ -262,6 +263,20 @@ export class StateStore {
     } catch (err) {
       if (err instanceof FileTooLargeError) return true;
       if (err instanceof GithubFetchError && err.status === 404) return false;
+      throw err;
+    }
+  }
+
+  /** `orchestration/orchestrator.json`'s text at one commit, or null
+   * when it does not exist there (a 404) — the one case a settings
+   * read falls back rather than refuses (P6-N008, "The setting"):
+   * every other failure to read is thrown, never swallowed into a
+   * default. */
+  async readSettingsAt(sha: string): Promise<string | null> {
+    try {
+      return await this.reader.readFileAtSha(sha, SETTINGS_PATH);
+    } catch (err) {
+      if (err instanceof GithubFetchError && err.status === 404) return null;
       throw err;
     }
   }

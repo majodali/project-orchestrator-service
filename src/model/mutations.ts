@@ -9,12 +9,15 @@
 
 import { assertFenceAssignable } from "./fences.js";
 import {
-  applyDocsOnMerge,
   budgetedNeighbor,
   completeNode,
+  deferredCauses,
+  deferredReason,
+  effectiveMergeRule,
   enterVerifying,
   openParkedDecisions,
   removeNode,
+  type MergeRule,
 } from "./loop.js";
 import { NotFoundError, type WriteEvent } from "./store.js";
 import type { Decision, Hold, Node, Stage, State } from "./schema.js";
@@ -50,6 +53,12 @@ export interface NodeUpdateInput {
   /** The node's documents, changed now: each a path or null. The file
    * must already be at the path on the default branch. */
   docs?: { plan?: string | null; spec?: string | null };
+  /** Raises or clears the node's own merge rule, past the project's
+   * setting (D433, D440): `owner-approves` under an open task, the
+   * owner's instruction, or the view; `on-green` or `null` (clearing)
+   * only the owner's instruction or the view — a session under a
+   * task may only raise the bar. Not part of the node's scope. */
+  mergeRule?: Node["mergeRule"] | null;
   /** The path a document will have once the pull request of `task`
    * merges. The node's path is cleared now, so that the pull request
    * may move the file; the new path is set when the task's node is
@@ -57,6 +66,13 @@ export interface NodeUpdateInput {
   docsOnMerge?: { plan?: string; spec?: string };
   /** The open task the write is part of, when there is one. */
   task?: string;
+  /** Only when the owner dictated this exact change in conversation
+   * (D433, D440; the same authority `authorize` already requires for
+   * a write with no task): lets this call raise or clear `mergeRule`
+   * past a task's own limit, and move the node straight to `done` —
+   * merging its pull requests and climbing — while its merge rule is
+   * `owner-approves` (P6-N008, criterion 6). */
+  ownerInstruction?: string;
   session?: string;
 }
 
@@ -72,6 +88,7 @@ export function updateNode(
   state: State,
   input: NodeUpdateInput,
   today: string,
+  setting?: MergeRule,
 ): NodeUpdateResult {
   const n = state.nodes.find((x) => x.id === input.nodeId);
   if (!n) throw new NotFoundError(`no node ${input.nodeId}`);
@@ -83,6 +100,15 @@ export function updateNode(
         `refused: ${parked.map((d) => d.id).join(", ")} ${parked.length > 1 ? "are" : "is"} parked and open on ${n.id}; it cannot become done while they stand. Nothing was committed.`,
       );
     }
+    // An owner-approves merge rule defers the done move the same way
+    // (P6-N008, criterion 6): a task alone is refused, naming the
+    // rule; the owner's instruction or the view does the whole move
+    // (merges, climbs) below, through `completeNode`.
+    if (effectiveMergeRule(n, setting) === "owner-approves" && input.task) {
+      throw new NotFoundError(
+        `refused: ${n.id}'s merge rule is owner-approves; node_update cannot move it to done under a task alone. Nothing was committed. The owner's instruction, the view's accept, or a noticed hand merge finishes it.`,
+      );
+    }
   }
   if (
     input.hold === null &&
@@ -90,10 +116,11 @@ export function updateNode(
     n.hold?.kind === "gated" &&
     n.parent !== null
   ) {
-    const parked = openParkedDecisions(state, n.parent);
-    if (parked.length > 0) {
+    const parent = state.nodes.find((x) => x.id === n.parent);
+    const causes = parent ? deferredCauses(state, parent, setting) : [];
+    if (causes.length > 0) {
       throw new NotFoundError(
-        `refused: ${n.id} is held gated by ${parked.map((d) => d.id).join(", ")}, parked and open on ${n.parent}; the hold lifts itself once the last one closes. Nothing was committed.`,
+        `refused: ${n.id} is held gated by ${deferredReason(causes)}; the hold lifts itself once it closes. Nothing was committed.`,
       );
     }
   }
@@ -128,29 +155,19 @@ export function updateNode(
       const check = enterVerifying(state, n);
       changes.push(`check node ${check.id}`);
     }
-    n.stage = input.stage;
-    if (input.stage === "done" && n.done === null) n.done = today;
-    if (input.stage !== "done") n.done = null;
-    if (input.stage === "done" && n.hold !== null && input.hold === undefined) {
-      // A done node carries no hold: the acceptance lifts it.
-      n.hold = null;
-      changes.push("hold lifted");
-    }
     if (input.stage === "done") {
-      // Its pull requests are merged: documents they moved take
-      // their new paths.
-      for (const moved of applyDocsOnMerge(state, n.id)) changes.push(moved);
-    }
-    if (input.stage === "done") {
-      // The owner's acceptance closes the verification with the node.
-      for (const c of state.nodes) {
-        if (c.parent === n.id && c.kind === "check" && c.stage !== "done") {
-          c.stage = "done";
-          c.done = today;
-          c.hold = null;
-          changes.push(`${c.id} done`);
-        }
+      if (n.hold !== null && input.hold === undefined) {
+        // A done node carries no hold: the acceptance lifts it.
+        n.hold = null;
+        changes.push("hold lifted");
       }
+      // One function for all three finishing paths (F3): marks the
+      // check node and the node done with the date, applies documents
+      // their pull requests moved, and climbs.
+      changes.push(...completeNode(state, n, today));
+    } else {
+      n.stage = input.stage;
+      n.done = null;
     }
   }
   if (
@@ -221,6 +238,18 @@ export function updateNode(
       changes.push("budget cleared");
       n.budget = undefined;
     }
+  }
+  if (input.mergeRule !== undefined) {
+    // A session under a task may only raise the bar (D433): setting
+    // owner-approves is always allowed; setting on-green, or clearing
+    // the field, needs the owner's instruction or the view (no task).
+    if (input.mergeRule !== "owner-approves" && input.task !== undefined) {
+      throw new NotFoundError(
+        `refused: ${n.id}'s merge rule may only be raised under a task; lowering it needs the owner's instruction or the view. The effective rule stands: ${effectiveMergeRule(n, setting)}. Nothing was committed.`,
+      );
+    }
+    changes.push(`mergeRule ${input.mergeRule ?? "cleared"}`);
+    n.mergeRule = input.mergeRule === null ? undefined : input.mergeRule;
   }
   for (const kind of ["plan", "spec"] as const) {
     const path = input.docs?.[kind];
@@ -307,6 +336,7 @@ export function closeDecision(
   state: State,
   input: DecisionCloseInput,
   today: string,
+  setting?: MergeRule,
 ): DecisionCloseResult {
   const d = state.decisions.find((x) => x.id === input.decisionId);
   if (!d) throw new NotFoundError(`no decision ${input.decisionId}`);
@@ -330,16 +360,20 @@ export function closeDecision(
   if (old) old.replacedBy = d.id;
   // Closing the last parked decision on a verifying node finishes the
   // deferred close `mergesAtClose`/`closeOut` held open at `verify`
-  // (P6-N010, criterion 4): the merge itself runs as the caller's
-  // `write` step, against the same condition this checks.
+  // (P6-N008, criterion 9; P6-N010, criterion 4) — but only once
+  // `deferredCauses` is empty: an owner-approves merge rule on the
+  // same node still defers it, so the last parked decision closing
+  // finishes nothing while the rule stands (F4). The merge itself
+  // runs as the caller's `write` step, against the same condition
+  // this checks.
   const moved: string[] = [];
-  if (
-    d.parked === true &&
-    d.node !== null &&
-    openParkedDecisions(state, d.node).length === 0
-  ) {
+  if (d.parked === true && d.node !== null) {
     const node = state.nodes.find((x) => x.id === d.node);
-    if (node && node.stage === "verifying") {
+    if (
+      node &&
+      node.stage === "verifying" &&
+      deferredCauses(state, node, setting).length === 0
+    ) {
       const check = state.nodes.find(
         (c) =>
           c.parent === node.id &&
@@ -434,8 +468,16 @@ export const NODE_ACTION_LABELS: Readonly<Record<NodeAction, string>> = {
  * node's own gated hold: both wait for the last one to close, which
  * lifts the hold and finishes the node itself (P6-N010, criterion 5).
  * `state` is optional only so a caller with no decisions to hand — none
- * today — need not change; every real caller passes it. */
-export function nodeActions(node: Node, state?: State): NodeAction[] {
+ * today — need not change; every real caller passes it. `setting` is
+ * the project's own merge rule, resolved by the caller: without it, a
+ * check node held gated only by the project's setting — not the node's
+ * own `mergeRule` — reads as not deferred, and its `lift-hold` would be
+ * wrongly offered (P6-N008, criterion 6). */
+export function nodeActions(
+  node: Node,
+  state?: State,
+  setting?: MergeRule,
+): NodeAction[] {
   const out: NodeAction[] = [];
   if (node.stage === "done" || node.stage === "parked") return out;
   if (node.start === "approve") out.push("approve-start");
@@ -444,13 +486,22 @@ export function nodeActions(node: Node, state?: State): NodeAction[] {
   // that offer (2026-11-16, P4-N033). The owner who wants to overrule
   // it accepts the review on the node itself.
   const failedCheck = node.kind === "check" && node.hold?.kind === "blocked";
-  const parkedCheck =
+  // A check node held gated by a parked decision or an owner-approves
+  // merge rule lifts itself once every deferring cause clears
+  // (P6-N008, criterion 6; P6-N010, criterion 5): the view offers no
+  // lift of it.
+  const deferredCheck =
     state !== undefined &&
     node.kind === "check" &&
     node.hold?.kind === "gated" &&
     node.parent !== null &&
-    openParkedDecisions(state, node.parent).length > 0;
-  if (node.hold !== null && !failedCheck && !parkedCheck) out.push("lift-hold");
+    deferredCauses(
+      state,
+      state.nodes.find((n) => n.id === node.parent)!,
+      setting,
+    ).length > 0;
+  if (node.hold !== null && !failedCheck && !deferredCheck)
+    out.push("lift-hold");
   if (node.stage === "verifying") {
     const parked =
       state !== undefined && openParkedDecisions(state, node.id).length > 0;
