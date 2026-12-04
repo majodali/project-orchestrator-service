@@ -23,6 +23,11 @@ it is derived from reading both, resource by resource, on
 > the stack uses and may be removed from the role. The text below is
 > otherwise left as written on 2026-09-01.
 
+A pull request that adds a resource type to `template.yaml` updates
+this page and names the owner action in `docs/runbook.md` before it
+merges (node P2-N188 is the gap that made this a written rule, not
+only a practice).
+
 ## What this policy does not grant
 
 Read this before applying it, so the blast radius is visible:
@@ -193,6 +198,23 @@ in.
         "arn:aws:s3:::aws-sam-cli-managed-default-*",
         "arn:aws:s3:::aws-sam-cli-managed-default-*/*"
       ]
+    },
+    {
+      "Sid": "PlanStateBucketManagement",
+      "Effect": "Allow",
+      "Action": [
+        "s3:CreateBucket",
+        "s3:DeleteBucket",
+        "s3:PutBucketTagging",
+        "s3:GetBucketTagging",
+        "s3:PutEncryptionConfiguration",
+        "s3:GetEncryptionConfiguration",
+        "s3:PutBucketPublicAccessBlock",
+        "s3:GetBucketPublicAccessBlock",
+        "s3:PutLifecycleConfiguration",
+        "s3:GetLifecycleConfiguration"
+      ],
+      "Resource": "arn:aws:s3:::project-orchestrator-service-planstatebucket-*"
     },
     {
       "Sid": "LambdaFunctionAliasesAndFunctionUrls",
@@ -488,6 +510,68 @@ it actually sets. This is the one statement in this policy where I
 chose a defensibly-scoped-but-unverified action list over a documented
 one, flagged honestly rather than presented as sourced.
 
+### `PlanStateBucketManagement` — a gap this document had, found in production (node P2-N188)
+
+> **Added 2026-12-03 (node P2-N188).** This policy granted no action at
+> all on the bucket `template.yaml`'s own stack creates
+> (`PlanStateBucket`, an `AWS::S3::Bucket`, added by node P2-N135)
+> until the first deploy of its merge commit failed. Merge commit
+> `5448428` (pull request #129) deployed as run `47214781659`, which
+> failed:
+>
+> ```
+> CREATE_FAILED AWS::S3::Bucket PlanStateBucket Resource handler returned message:
+> "User: arn:aws:sts::<ACCOUNT_ID>:assumed-role/project-orchestrator-service-deploy/GitHubActions
+> is not authorized to perform: s3:CreateBucket on resource:
+> "arn:aws:s3:::project-orchestrator-service-planstatebucket-vswnwrezrhon" because
+> no identity-based policy allows the s3:CreateBucket action
+> (Service: S3, Status Code: 403, Request ID: VEYB585VYFPB1NA4, ...)
+> ```
+>
+> (the account ID in the quoted log is replaced here with this
+> document's usual placeholder — S-001; the log itself carries the
+> real number). The stack rolled back and production kept serving the
+> previous commit, `f7fe2da`.
+>
+> `template.yaml`'s `PlanStateBucket` declares three properties beyond
+> its bare type: `BucketEncryption`, `PublicAccessBlockConfiguration`,
+> and `Tags`. Each maps to one `s3:Put*`/`s3:Get*` pair in the AWS
+> Service Authorization Reference's S3 actions table —
+> `PutEncryptionConfiguration`/`GetEncryptionConfiguration`,
+> `PutBucketPublicAccessBlock`/`GetBucketPublicAccessBlock`,
+> `PutBucketTagging`/`GetBucketTagging` — the same Get-alongside-Put
+> pairing `SamManagedArtifactBucket` above already uses for its own
+> encryption, public-access-block and tagging actions, read from the
+> same table, not reinvented here. `s3:CreateBucket` and
+> `s3:DeleteBucket` are the resource's own lifecycle actions (create,
+> and delete on a stack deletion or a replacement update);
+> `CreateBucket` is the exact action the failed run's own event names,
+> quoted above. Node P2-N137 ("the held state and its mirror", sharing
+> this same bucket, P2-N025's next child) will add a
+> `LifecycleConfiguration` property to this resource — its own note
+> reads "a lifecycle rule expires per-version state objects after 30
+> days" — so this statement also grants
+> `s3:PutLifecycleConfiguration`/`s3:GetLifecycleConfiguration` now,
+> rather than leaving a second gap for that node to find in production
+> the way this one was found.
+>
+> All ten actions' own entries in the AWS Service Authorization
+> Reference, including its programmatic form
+> (`servicereference.us-east-1.amazonaws.com/v1/s3/s3.json`, read
+> 2026-12-03), list exactly one resource type each, `bucket` — no
+> object-level ARN is needed for any of them, so this statement's
+> `Resource` carries only the bucket ARN form, unlike
+> `SamManagedArtifactBucket`'s bucket-plus-contents pair. Unlike that
+> statement, there was no single AWS-published permissions list to
+> quote for this resource type: the CloudFormation User Guide's own
+> `AWS::S3::Bucket` page carries no "required IAM permissions" section
+> (checked directly, 2026-12-03). This statement's action list is
+> derived from the property mapping above plus the Service
+> Authorization Reference's action/resource-type table, not quoted
+> from one authoritative permissions table the way
+> `CloudFormationSamTransform`'s error text, or this entry's own
+> `CreateBucket`, could be.
+
 ### `LambdaFunctionAliasesAndFunctionUrls`
 
 Every `lambda:*` action here has resource type `function*` (required)
@@ -524,7 +608,7 @@ Reference. Two things are scoped beyond the bare role ARN:
   nothing else, regardless of what other role names might ever match
   the resource pattern below.
 
-### The naming caveat that applies to `LambdaFunctionAliasesAndFunctionUrls`, the three IAM statements, and `DynamoDbLeaseTables`
+### The naming caveat that applies to `LambdaFunctionAliasesAndFunctionUrls`, the three IAM statements, `DynamoDbLeaseTables`, and `PlanStateBucketManagement`
 
 `template.yaml` sets no `FunctionName`, no `RoleName` (there is no
 explicit `AWS::IAM::Role` resource at all — SAM generates one), and
@@ -556,6 +640,17 @@ I did.
 Every action has resource type `table*` (required). Both
 `LeaseTable` and `PreprodLeaseTable` fall under the same prefix
 wildcard for the reason above.
+
+`PlanStateBucketManagement` falls under the same caveat, but with no
+"might" to hedge: `template.yaml` sets no `BucketName` for
+`PlanStateBucket` either, so CloudFormation generates its physical ID
+the same documented-as-a-worked-example way — but this one is
+confirmed, not inferred, because the failed run quoted above names it
+directly: `project-orchestrator-service-planstatebucket-vswnwrezrhon`,
+exactly the `<STACK_NAME>-<lowercased logical ID>-<random>` shape,
+with only the random suffix varying between attempts. The statement's
+`Resource` is scoped to the confirmed prefix,
+`project-orchestrator-service-planstatebucket-*`.
 
 ### `SecretsForDeployTimeResolutionAndSmokeToken` — wider than O7's one-line summary, and why
 

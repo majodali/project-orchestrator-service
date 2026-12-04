@@ -826,6 +826,37 @@ smoke test's bearer token) and
 not only for the smoke test) — do not grant only the first and assume
 the second is covered by something else.
 
+### O7, amended — add the plan-state bucket statement (node P2-N188)
+
+Node P2-N135 added `PlanStateBucket` to `template.yaml` without this
+page's O7 policy granting any action on it, so every deploy that
+creates or updates the stack from that commit on fails `CREATE_FAILED`
+on `PlanStateBucket`, 403, `s3:CreateBucket` denied (the full event is
+quoted in `docs/deploy-role-permissions.md`'s `PlanStateBucketManagement`
+entry). Apply the fix to the deploy role already in production, and to
+its preview counterpart, which fails the identical way:
+
+1. AWS console → **IAM** → **Roles** →
+   `project-orchestrator-service-deploy` → **Permissions**.
+2. Open the policy that holds
+   [`docs/deploy-role-permissions.md`](deploy-role-permissions.md)'s
+   statements → **Edit** → **JSON**.
+3. Add that document's `PlanStateBucketManagement` statement, verbatim,
+   with your region and account ID (this statement needs no `<REGION>`
+   substitution — S3 bucket ARNs carry none).
+4. **Next** → **Save changes**.
+5. Repeat steps 1–4 for `project-orchestrator-service-preview-deploy`,
+   using
+   [`docs/deploy-role-permissions-preview.md`](deploy-role-permissions-preview.md)'s
+   own `PlanStateBucketManagement` entry (the same actions, a
+   different `Resource`).
+
+**Verify:** re-run the failed workflow run (or push a new commit, or
+dispatch `.github/workflows/preview.yml` again) and confirm
+`PlanStateBucket` reaches `CREATE_COMPLETE` (or, on a later change,
+`UPDATE_COMPLETE`) rather than `CREATE_FAILED`, on both the production
+and the preview stack.
+
 ### O8 — the deploy workflow's repository variables
 
 GitHub repository, organization, and environment **configuration
