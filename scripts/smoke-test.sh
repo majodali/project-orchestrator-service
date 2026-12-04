@@ -47,6 +47,12 @@
 #                             /mcp path is retired). This deployment's
 #                             coordinating project,
 #                             majodali/project-orchestrator.
+#   SMOKE_TEST_PING_MESSAGE    Scratch demonstration for node P2-N207,
+#                             criterion 2: a new required setting with
+#                             no other effect, logged once and never
+#                             checked. Remove this variable, this line
+#                             and the log line below once that
+#                             criterion is shown.
 #
 # AWS credentials come from whatever the caller already has configured
 # (the deploy role's OIDC session in CI, or the operator's own AWS
@@ -59,6 +65,9 @@ set -euo pipefail
 : "${AUTH_TOKEN_SECRET_NAME:?Set AUTH_TOKEN_SECRET_NAME to the Secrets Manager secret holding the bearer token.}"
 : "${VIEW_TOKEN_SECRET_NAME:?Set VIEW_TOKEN_SECRET_NAME to the Secrets Manager secret holding the web view token (O-view-1).}"
 : "${MCP_PROJECT:?Set MCP_PROJECT to the \"<owner>/<repo>\" to call at /mcp/<owner>/<repo>.}"
+: "${SMOKE_TEST_PING_MESSAGE:?Set SMOKE_TEST_PING_MESSAGE (node P2-N207, criterion 2 scratch demonstration).}"
+
+echo "== node P2-N207 scratch demonstration: SMOKE_TEST_PING_MESSAGE=${SMOKE_TEST_PING_MESSAGE} =="
 
 # Strip exactly one trailing slash, so both $ENDPOINT (none) and
 # $PREPROD_ENDPOINT (a Function URL, which always carries one) work
