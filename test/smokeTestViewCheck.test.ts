@@ -78,6 +78,7 @@ function runSmoke(viewToken: string) {
           AWS_REGION: "us-east-1",
           AUTH_TOKEN_SECRET_NAME: "fake/mcp-auth-token",
           VIEW_TOKEN_SECRET_NAME: "fake/view-token",
+          MCP_PROJECT: "majodali/project-orchestrator",
           FAKE_MCP_TOKEN,
           FAKE_VIEW_TOKEN_VALUE: viewToken,
         },

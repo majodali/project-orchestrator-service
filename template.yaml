@@ -53,11 +53,11 @@ Parameters:
     Description: >
       Comma-separated list of "<owner>/<repo>", one per repository this
       deployment serves — each its own endpoint path,
-      /mcp/<owner>/<repo> (node P2-N054, design 1). The first is what
-      the bare /mcp path serves, until P2-N059 retires it. No default:
-      a deployment with no list refuses every call (RU-013), so a
-      stack with this parameter omitted fails to deploy rather than
-      serving a misconfigured instance silently.
+      /mcp/<owner>/<repo> (node P2-N054, design 1). There is no bare
+      /mcp path (node P2-N059 retired it): every call names its own
+      project. No default: a deployment with no list refuses every
+      call (RU-013), so a stack with this parameter omitted fails to
+      deploy rather than serving a misconfigured instance silently.
 
   PreviewDeploys:
     Type: String
@@ -68,11 +68,16 @@ Parameters:
       preview run for at `task_open` of a `verify` step (node P2-N074).
       Unlike McpProjects, this has a default: an empty value means no
       repository has a preview configured, and a `verify` claim
-      answers exactly as it did before this node. src/previewDeploys.ts
-      reads it; no code branches on a repository or project name for
-      this (D067). See docs/runbook.md's "Preview deployments" section
-      for the one item this deployment actually carries, and for the
-      App permission the dispatch itself needs (D152).
+      answers exactly as it did before this node. An item may carry a
+      fourth and fifth field as a pair — the preview's bearer-token
+      secret name and the project path it serves — so the service can
+      read a reading from it (node P2-N127); a three-field item has no
+      reading configured, exactly as before that node.
+      src/previewDeploys.ts reads it; no code branches on a repository
+      or project name for this (D067). See docs/runbook.md's "Preview
+      deployments" section for the one item this deployment actually
+      carries, and for the App permission the dispatch itself needs
+      (D152).
 
   ServiceCommit:
     Type: String
@@ -334,6 +339,24 @@ Resources:
               Effect: Allow
               Action: secretsmanager:GetSecretValue
               Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:agent/project-orchestrator*"
+            # A preview reading's own Secrets Manager read (P2-N127,
+            # criterion 2; D298 on P2-N116): the same runtime read as
+            # above — `src/fire/secrets.ts`'s `getFireToken`, the same
+            # function's execution role, no template change for the
+            # credentials — but a preview's bearer token is never under
+            # `agent/project-orchestrator*` (F4 of the specification:
+            # that secret's own name is the repository variable
+            # `PREVIEW_AUTH_TOKEN_SECRET_NAME`, not in git). This
+            # statement is scoped instead to the preview deployment's
+            # own secret-name prefix, nothing beyond it: a preview
+            # token secret's name must start with
+            # `project-orchestrator-service-preview/` (docs/runbook.md,
+            # "Preview deployments") for `PREVIEW_DEPLOYS`'s fourth
+            # field (O-n116-1) to be readable here.
+            - Sid: ReadPreviewToken
+              Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:project-orchestrator-service-preview/*"
             # The version marker (node P2-N025, C3): one object per
             # project under `version/`, written in the same act as a
             # state write (src/model/store.ts) and read back by a
@@ -722,6 +745,16 @@ Resources:
       RouteKey: "POST /view/{owner}/{repo}/node/{id}/action"
       Target: !Sub "integrations/${McpIntegration}"
 
+  # node P5-N051 — "Discuss with the assistant": never a write of
+  # orchestration/state.json, but still a POST under /view, so it
+  # needs its own route the same way the two above do.
+  ViewDecisionDiscussRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "POST /view/{owner}/{repo}/decision/{id}/discuss"
+      Target: !Sub "integrations/${McpIntegration}"
+
   # node P5-N056 — a showcase entry's own bytes, authenticated by its
   # own signed `{token}` segment rather than the view cookie
   # (src/view/viewAuth.ts's `signShowcaseToken` doc comment, criterion
@@ -773,8 +806,9 @@ Outputs:
   Endpoint:
     Description: >
       The base URL to enlist against — production, served by `live`
-      (node P2-N015). The MCP endpoint is `<Endpoint>/mcp`; the
-      unauthenticated liveness check is `<Endpoint>/health`. No stage
+      (node P2-N015). The MCP endpoint is `<Endpoint>/mcp/<owner>/<repo>`
+      (no bare `/mcp` path, node P2-N059); the unauthenticated liveness
+      check is `<Endpoint>/health`. No stage
       segment (the HTTP API's stage is fixed to `$default`; see the
       HttpApi resource above). Recorded in docs/runbook.md after the
       first deploy (O2).

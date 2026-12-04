@@ -23,8 +23,8 @@
 #   MCP_PROJECTS                    Comma-separated list of
 #                                   "<owner>/<repo>" this deployment
 #                                   serves, one endpoint path each
-#                                   (node P2-N054). The first is what
-#                                   the bare /mcp path serves. No
+#                                   (node P2-N054). There is no bare
+#                                   /mcp path (node P2-N059). No
 #                                   default: a deployment with no list
 #                                   refuses every call (RU-013), so this
 #                                   script requires it rather than

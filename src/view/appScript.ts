@@ -179,7 +179,7 @@ export const VIEW_APP_SCRIPT = `(function () {
   var SAFETY_POLL_MS = ${SAFETY_POLL_MS};
   var ACTION_TIMEOUT_MS = ${ACTION_TIMEOUT_MS};
   var TEXT_FIELDS = 'input[type="text"], input:not([type]), textarea';
-  var ACTION_FORMS = "form.decide, form.act";
+  var ACTION_FORMS = "form.decide, form.act, form.discuss";
 
   function isLive() {
     var header = document.querySelector("header[data-live]");
@@ -1250,7 +1250,7 @@ export const VIEW_APP_SCRIPT = `(function () {
    * P5-N003): the changed node's panel and page, and the tree's
    * counts, patched in place wherever this page carries them. No
    * whole page is fetched for a write that succeeds. */
-  function applyWriteAnswer(data) {
+  function applyWriteAnswer(data, form, label) {
     patchRowsFrom(data.tree);
     if (data.decisionClosed) removeOpenDecision(data.decisionClosed);
     var panel = panelContainer();
@@ -1265,6 +1265,14 @@ export const VIEW_APP_SCRIPT = `(function () {
     if (data.node && data.main) {
       var main = nodeMainFor(data.node);
       if (main) main.innerHTML = data.main;
+    }
+    // "Discuss with the assistant" (P5-N051): never a page or a panel
+    // to replace, so the message is shown beside the form itself, and
+    // the button's own label is restored either way.
+    if (data.discuss && form) {
+      var button = form.querySelector('button[type="submit"]');
+      if (button && label) button.textContent = label;
+      showActionStatus(form, data.discuss.message, !data.discuss.posted);
     }
   }
 
@@ -1307,7 +1315,7 @@ export const VIEW_APP_SCRIPT = `(function () {
       .then(function (data) {
         pending = false;
         setFormsDisabled(false);
-        applyWriteAnswer(data);
+        applyWriteAnswer(data, form, label);
       })
       .catch(function (err) {
         window.clearTimeout(timer);

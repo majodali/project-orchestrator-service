@@ -96,7 +96,7 @@ async function call(
   name: string,
   args: Record<string, unknown> = {},
 ) {
-  const res = await app.request("/mcp", {
+  const res = await app.request("/mcp/majodali/project-orchestrator", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -511,6 +511,7 @@ describe("a verify claim's pull requests (P2-N087)", () => {
           merged: false,
           mergeable: true,
           mergeableState: "clean",
+          mergeCommitSha: null,
           checks: [
             { name: "build", conclusion: "success" },
             { name: "lint", conclusion: "failure" },
@@ -585,6 +586,7 @@ describe("a verify claim's pull requests (P2-N087)", () => {
           merged: false,
           mergeable: true,
           mergeableState: "clean",
+          mergeCommitSha: null,
           checks: [{ name: "build", conclusion: "success" }],
         },
         {
@@ -598,6 +600,7 @@ describe("a verify claim's pull requests (P2-N087)", () => {
           merged: false,
           mergeable: true,
           mergeableState: "clean",
+          mergeCommitSha: null,
           checks: [{ name: "build", conclusion: "success" }],
         },
       ],
