@@ -39,6 +39,7 @@ import type {
 } from "../../planRegister/registerFetcher.js";
 import { GithubFetchError } from "../../planRegister/registerFetcher.js";
 import type {
+  ChangedFile,
   PullRequestState,
   PullRequests,
   RulesEvaluation,
@@ -116,6 +117,14 @@ class FixedPullRequests implements PullRequests {
   }
 
   async rulesForBranch(): Promise<RulesEvaluation> {
+    throw new Error("not used by this check");
+  }
+
+  async changedFiles(): Promise<ChangedFile[]> {
+    throw new Error("not used by this check");
+  }
+
+  async defaultBranch(): Promise<string> {
     throw new Error("not used by this check");
   }
 }
