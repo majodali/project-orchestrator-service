@@ -1539,15 +1539,17 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       state,
       node.id,
     );
-    // The journal is read only for "the task that asked" (item 2):
-    // skipped, with no extra round trip, when the node carries no
-    // open decision to show context for.
+    // The journal is read only for "the task that asked" (item 2) or
+    // the attention form's gate on a `run-started` line (P6-N011,
+    // criterion 4): skipped, with no extra round trip, when the node
+    // carries no open decision and no budget.
     const hasOpenDecisions = state.decisions.some(
       (d) => d.node === node.id && d.chosen === null,
     );
-    const journalText = hasOpenDecisions
-      ? await readJournalTextOf(source, page)
-      : null;
+    const journalText =
+      hasOpenDecisions || node.budget !== undefined
+        ? await readJournalTextOf(source, page)
+        : null;
     return htmlResponse(
       c,
       renderNodePanel(
@@ -1799,22 +1801,24 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       : undefined;
     // Same skip as the panel's own GET route above: the journal is
     // read only when the changed node still carries an open decision
-    // to show "the task that asked" for.
+    // to show "the task that asked" for, or a budget the attention
+    // form's gate needs (P6-N011, criterion 4).
     const hasOpenDecisions =
       node !== undefined &&
       state.decisions.some((d) => d.node === node.id && d.chosen === null);
-    const journalText = hasOpenDecisions
-      ? await (async () => {
-          try {
-            return await projectStoreFn(
-              source.owner,
-              source.repo,
-            ).readJournalAt(result.sha);
-          } catch {
-            return null;
-          }
-        })()
-      : null;
+    const journalText =
+      node !== undefined && (hasOpenDecisions || node.budget !== undefined)
+        ? await (async () => {
+            try {
+              return await projectStoreFn(
+                source.owner,
+                source.repo,
+              ).readJournalAt(result.sha);
+            } catch {
+              return null;
+            }
+          })()
+        : null;
     return c.json({
       sha: result.sha,
       node: node ? node.id : null,

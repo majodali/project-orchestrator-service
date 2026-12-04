@@ -1180,6 +1180,50 @@ describe("task_close: findings (P6-N011, child A, criterion 7)", () => {
     expect(closed.isError).toBe(true);
     expect(closed.content[0]!.text).toContain("execute");
   });
+
+  it("refuses more than 20 findings", async () => {
+    const repo = repoWith(findingsState());
+    const app = appOver(repo);
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N004",
+      step: "verify",
+    });
+    const taskId = opened.structuredContent!.taskId as string;
+    const findings = Array.from({ length: 21 }, (_, i) => ({
+      kind: "defect",
+      text: `Bug ${i}.`,
+    }));
+    const closed = await call(app, "task_close", {
+      taskId,
+      status: "closed",
+      summary: "Verified.",
+      findings,
+    });
+    expect(closed.isError).toBe(true);
+    expect(stateAtHead(repo).tasks.find((x) => x.id === taskId)!.status).toBe(
+      "open",
+    );
+  });
+
+  it("refuses a finding line over 200 characters", async () => {
+    const repo = repoWith(findingsState());
+    const app = appOver(repo);
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N004",
+      step: "verify",
+    });
+    const taskId = opened.structuredContent!.taskId as string;
+    const closed = await call(app, "task_close", {
+      taskId,
+      status: "closed",
+      summary: "Verified.",
+      findings: [{ kind: "defect", text: "x".repeat(201) }],
+    });
+    expect(closed.isError).toBe(true);
+    expect(stateAtHead(repo).tasks.find((x) => x.id === taskId)!.status).toBe(
+      "open",
+    );
+  });
 });
 
 describe("the store", () => {

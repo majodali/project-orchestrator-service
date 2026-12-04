@@ -40,6 +40,7 @@ import {
   originsOfDecisions,
   type DecisionOrigin,
 } from "../model/decisionOrigins.js";
+import { parseRunJournal } from "../model/runLedger.js";
 import type {
   Decision,
   Node,
@@ -235,6 +236,7 @@ function needsSection(
   repo: string,
   origins: Map<string, DecisionOrigin>,
   showcaseLink: ((taskId: string, path: string) => string) | undefined,
+  hasRunStarted: boolean,
 ): string {
   const hold = node.hold
     ? `<p class="hold pre" data-hold>${richText(node.hold.reason)}</p>`
@@ -242,7 +244,7 @@ function needsSection(
       ? `<p class="hold pre" data-hold>${richText(attentionReason(node))}</p>`
       : "";
   const actions = nodeActionForms(node, state, owner, repo, pullRequests);
-  const attention = attentionForm(node, owner, repo);
+  const attention = attentionForm(node, owner, repo, hasRunStarted);
   const open = state.decisions.filter(
     (d) => d.node === node.id && d.chosen === null,
   );
@@ -431,11 +433,17 @@ function pullRequestsBlock(
 
 /** The owner's own estimate of attention, in minutes, on a budgeted
  * node's current run (P6-N011, "The owner's own estimate in
- * minutes"): offered on every budgeted node, refused by the route
- * itself before the run's first line (RU-019 does not apply here —
- * the route's own refusal is the record). */
-function attentionForm(node: Node, owner: string, repo: string): string {
-  if (node.budget === undefined) return "";
+ * minutes"; spec criterion 4): absent before a `run-started` line
+ * stands for the node, present after it, and kept present after the
+ * run ends too, because the owner enters the figure when they write
+ * the report. */
+function attentionForm(
+  node: Node,
+  owner: string,
+  repo: string,
+  hasRunStarted: boolean,
+): string {
+  if (node.budget === undefined || !hasRunStarted) return "";
   return [
     `<form class="act" method="post" action="${escapeHtml(nodeAttentionPath(owner, repo, node.id))}" data-attention-form>`,
     `<label>Your attention on this run, in minutes: <input type="number" name="minutes" min="1" step="1" required></label>`,
@@ -561,6 +569,10 @@ export function renderNodePanel(
     journalText != null
       ? originsOfDecisions(journalText, state.decisions)
       : new Map<string, DecisionOrigin>();
+  const hasRunStarted =
+    node.budget !== undefined && journalText != null
+      ? parseRunJournal(journalText).runStarted.some((r) => r.node === node.id)
+      : false;
   return [
     `<div class="panel" data-node-panel-content data-node-panel-for="${escapeHtml(node.id)}">`,
     panelHeader(node, cls, commit),
@@ -573,6 +585,7 @@ export function renderNodePanel(
       commit.repo,
       origins,
       showcaseLink,
+      hasRunStarted,
     ),
     criteriaSection(node, state, children, commit, pullRequests),
     showcaseSection(node, state, showcaseLink),
