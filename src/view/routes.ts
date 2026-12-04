@@ -123,12 +123,14 @@ import {
   NotFoundError,
   StateStore,
   StateUnreadableError,
+  WriteAttemptsExhaustedError,
   WriteRefusedError,
   journalPathFor,
   previousMonth,
   type WriteResult,
 } from "../model/store.js";
 import type { State } from "../model/schema.js";
+import { remainingTimeMs } from "../lambdaRemainingTime.js";
 import { GithubAppAuthError } from "../planRegister/githubAppAuth.js";
 import {
   GithubAppNotConfiguredError,
@@ -324,6 +326,11 @@ export interface ViewOptions {
   /** Test-only: the showcase file reader (P5-N056). Production uses
    * the App. Not per-project: it takes `owner`/`repo` on each call. */
   showcaseFiles?: ShowcaseFileReader;
+  /** Test-only: the store's own remaining-time budget (P2-N176,
+   * criterion 1/3). Production reads the Lambda context off each
+   * request instead (`remainingTimeMs`, src/lambdaRemainingTime.ts);
+   * absent outside Lambda, same as the state tools' own. */
+  getRemainingTimeMs?: () => number;
 }
 
 const SIGN_IN_PATH = "/view/sign-in";
@@ -669,7 +676,17 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     options.marker ??
     getDefaultVersionMarker();
 
-  const projectStoreFn = (owner: string, repo: string): StateStore =>
+  /** The store a route writes through. `c`, when a route handler gives
+   * it, lets a production write's own retry budget (P2-N176, criteria
+   * 1 and 3) see this request's remaining Lambda time, exactly as the
+   * MCP endpoint's writes already do (src/httpApp.ts); a route with
+   * nothing to write — every `GET` here — passes none, same as before
+   * this node. */
+  const projectStoreFn = (
+    owner: string,
+    repo: string,
+    c?: Context,
+  ): StateStore =>
     overrideFor(owner, repo)?.store ??
     options.store ??
     new StateStore({
@@ -677,6 +694,8 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       writer: getDefaultGitWriter(owner, repo),
       now,
       marker: projectMarkerFn(owner, repo),
+      getRemainingTimeMs:
+        options.getRemainingTimeMs ?? (c ? remainingTimeMs(c) : undefined),
     });
 
   /** The project's merge rule setting at a commit, for rendering only
@@ -1718,11 +1737,14 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         back,
       );
     }
+    if (err instanceof WriteAttemptsExhaustedError) {
+      return simplePage(c, "The branch kept moving", err.message, 409, back);
+    }
     if (err instanceof GitConflictError) {
       return simplePage(
         c,
         "The branch moved",
-        `${err.message}; the write was retried once and the branch moved again. Nothing was committed; go back and try again.`,
+        `${err.message}; try again.`,
         409,
         back,
       );
@@ -1873,7 +1895,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     let written: State | null = null;
     try {
       const source = projectReader(owner, repo);
-      const result = await projectStoreFn(owner, repo).write(
+      const result = await projectStoreFn(owner, repo, c).write(
         `${id}: ${chosen}`,
         (state) => {
           const applied = closeDecision(
@@ -1991,7 +2013,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       formField(form, "note"),
       VIEW_SESSION,
     );
-    const store = projectStoreFn(owner, repo);
+    const store = projectStoreFn(owner, repo, c);
     const pullRequests = (): PullRequests => projectPullRequestsFn(owner, repo);
     try {
       // A failed verification is not the owner's to lift: the hold on

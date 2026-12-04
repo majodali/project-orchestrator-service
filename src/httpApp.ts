@@ -37,7 +37,6 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { cors } from "hono/cors";
-import type { LambdaContext } from "hono/aws-lambda";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 
 import { requireBearerToken } from "./auth.js";
@@ -51,6 +50,8 @@ import type { InvokedQualifierInfo } from "./serviceInfo.js";
 import { describeLastSeenGithubRateLimit } from "./planRegister/defaultFetcher.js";
 import { isViewPath, registerViewRoutes } from "./view/routes.js";
 import type { ViewOptions } from "./view/routes.js";
+import { remainingTimeMs } from "./lambdaRemainingTime.js";
+import type { LambdaEnvBindings } from "./lambdaRemainingTime.js";
 
 export interface CreateAppOptions {
   /** Test-only: the state tools' store and clock (src/stateTools.ts). */
@@ -63,13 +64,6 @@ export interface CreateAppOptions {
   view?: ViewOptions;
 }
 
-/** The shape `hono/aws-lambda`'s `handle()` puts on `c.env`. Neither
- * the local dev server nor `app.request()` calls with no third `env`
- * argument ever populate this: `c.env` is `{}` for both. */
-interface LambdaEnvBindings {
-  lambdaContext?: LambdaContext;
-}
-
 /** The invoked Lambda qualifier, for `service_identity`; undefined
  * when there is no Lambda context at all. */
 function invokedQualifier(c: Context): InvokedQualifierInfo | undefined {
@@ -77,17 +71,6 @@ function invokedQualifier(c: Context): InvokedQualifierInfo | undefined {
     ?.lambdaContext?.invokedFunctionArn;
   if (!invokedFunctionArn) return undefined;
   return { qualifier: parseInvokedQualifier(invokedFunctionArn) ?? "$LATEST" };
-}
-
-/** The Lambda context's own `getRemainingTimeInMillis`, forwarded into
- * the state tools' post-commit checks (P2-N171, criterion 1): a write
- * answers once committed and defers whatever check would otherwise run
- * past this request's own time. Undefined outside Lambda, the same as
- * `invokedQualifier` above — nothing here ever defers anything running
- * locally or under a test that gives its own. */
-function remainingTimeMs(c: Context): (() => number) | undefined {
-  const ctx = (c.env as LambdaEnvBindings | undefined)?.lambdaContext;
-  return ctx ? () => ctx.getRemainingTimeInMillis() : undefined;
 }
 
 export function createApp(options: CreateAppOptions = {}): Hono {
