@@ -332,3 +332,15 @@ jobs:
           AUTH_TOKEN_SECRET_NAME: ${{ vars.PREVIEW_AUTH_TOKEN_SECRET_NAME }}
           MCP_PROJECT: ${{ vars.PREVIEW_MCP_PROJECTS }}
         run: ./scripts/preview-reset.sh
+
+      # ---- On failure (node P2-N235, C3 of docs/specs/p2-n223-aws-
+      # operations.md in the coordinating repository): the stack's
+      # last CloudFormation failure, in plain words, in this job's own
+      # summary — under the DescribeStackEvents the deploy role
+      # already holds, no new AWS power, and never failing this run
+      # itself.
+      - name: Record the stack's last failure in plain words
+        if: failure()
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: ./scripts/stack-failure-summary.sh

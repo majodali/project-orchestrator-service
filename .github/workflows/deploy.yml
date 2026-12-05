@@ -249,3 +249,13 @@ jobs:
             --region "$AWS_REGION" --function-name "$FUNCTION_NAME" \
             --name live --query FunctionVersion --output text)"
           echo "live now points at version ${LIVE_AFTER} (promoted from ${LIVE_BEFORE})."
+
+      # ---- On failure (node P2-N235, C3 of docs/specs/p2-n223-aws-
+      # operations.md in the coordinating repository): the stack's
+      # last CloudFormation failure, in plain words, in this job's own
+      # summary — under the DescribeStackEvents the deploy role
+      # already holds, no new AWS power, and never failing this run
+      # itself.
+      - name: Record the stack's last failure in plain words
+        if: failure()
+        run: ./scripts/stack-failure-summary.sh
