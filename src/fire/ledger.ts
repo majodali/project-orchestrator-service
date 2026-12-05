@@ -103,6 +103,32 @@ export interface MergeWatchCloseLine {
   readonly failing?: readonly { name: string; detailsUrl: string | null }[];
 }
 
+/** Written by `preview_reserve` (P2-N194, D473) when a previewed
+ * repository's stack is free: the one caller holding it until its
+ * task closes or it releases explicitly. `pr` stands in for
+ * `MergeWatchLine`'s `sha` (section 1): the verified node's first
+ * pull request — one line for the whole node's reservation, never
+ * one per pull request. */
+export interface PreviewReservedLine {
+  readonly ts: string;
+  readonly repository: string;
+  readonly pr: string;
+  readonly node: string;
+  readonly task: string;
+  readonly session: string | null;
+}
+
+/** Closes one `PreviewReservedLine` of the same `repository` and
+ * `task`: written by `preview_reserve` with `release: true`. A
+ * reservation also lifts, with no line of its own, once its task is
+ * no longer open (F1) — `activePreviewReservation` reads that from
+ * the state, not the journal. */
+export interface PreviewReleasedLine {
+  readonly ts: string;
+  readonly repository: string;
+  readonly task: string;
+}
+
 export interface ParsedJournal {
   readonly fired: readonly FiredLine[];
   readonly fire429: readonly Fire429Line[];
@@ -110,6 +136,8 @@ export interface ParsedJournal {
   readonly fireNoSession: readonly FireNoSessionLine[];
   readonly mergeWatchOpens: readonly MergeWatchLine[];
   readonly mergeWatchCloses: readonly MergeWatchCloseLine[];
+  readonly previewReserved: readonly PreviewReservedLine[];
+  readonly previewReleased: readonly PreviewReleasedLine[];
 }
 
 function isMergeWatchClosingEvent(
@@ -156,6 +184,18 @@ export function mergeWatchOpenLine(line: MergeWatchLine): string {
 /** One of the four lines that closes a `merge-watch` line. */
 export function mergeWatchCloseLine(line: MergeWatchCloseLine): string {
   return JSON.stringify(line);
+}
+
+/** The `preview-reserved` line `preview_reserve` writes to take a
+ * free stack (section 1). */
+export function previewReservedLine(line: PreviewReservedLine): string {
+  return JSON.stringify({ event: "preview-reserved", ...line });
+}
+
+/** The `preview-released` line `preview_reserve` writes to release a
+ * stack it holds. */
+export function previewReleasedLine(line: PreviewReleasedLine): string {
+  return JSON.stringify({ event: "preview-released", ...line });
 }
 
 function isString(value: unknown): value is string {
@@ -280,6 +320,8 @@ export function parseJournal(text: string): ParsedJournal {
   const fireNoSession: FireNoSessionLine[] = [];
   const mergeWatchOpens: MergeWatchLine[] = [];
   const mergeWatchCloses: MergeWatchCloseLine[] = [];
+  const previewReserved: PreviewReservedLine[] = [];
+  const previewReleased: PreviewReleasedLine[] = [];
   for (const rawLine of text.split("\n")) {
     const line = rawLine.trim();
     if (line === "") continue;
@@ -382,6 +424,33 @@ export function parseJournal(text: string): ParsedJournal {
           : {}),
         ...(isFailingList(obj.failing) ? { failing: obj.failing } : {}),
       });
+    } else if (
+      obj.event === "preview-reserved" &&
+      isString(obj.ts) &&
+      isString(obj.repository) &&
+      isString(obj.pr) &&
+      isString(obj.node) &&
+      isString(obj.task)
+    ) {
+      previewReserved.push({
+        ts: obj.ts,
+        repository: obj.repository,
+        pr: obj.pr,
+        node: obj.node,
+        task: obj.task,
+        session: isString(obj.session) ? obj.session : null,
+      });
+    } else if (
+      obj.event === "preview-released" &&
+      isString(obj.ts) &&
+      isString(obj.repository) &&
+      isString(obj.task)
+    ) {
+      previewReleased.push({
+        ts: obj.ts,
+        repository: obj.repository,
+        task: obj.task,
+      });
     }
   }
   return {
@@ -391,6 +460,8 @@ export function parseJournal(text: string): ParsedJournal {
     fireNoSession,
     mergeWatchOpens,
     mergeWatchCloses,
+    previewReserved,
+    previewReleased,
   };
 }
 
@@ -542,4 +613,45 @@ export function answeredFires(
     if (claimed) answered.add(`${fs.ts}|${fs.node}|${fs.step}|${fs.task}`);
   }
   return answered;
+}
+
+/** The task number of a `Tnnn` identifier, for the tie-break
+ * "ties on `ts` go to the lower task number" (section 1). */
+function taskNumber(id: string): number {
+  return Number(id.slice(1));
+}
+
+/**
+ * `repository`'s current preview reservation (specification, section
+ * 1; F1): the earliest `preview-reserved` line for it that no
+ * `preview-released` line at or after its own `ts` releases, and
+ * whose task is still open — `openTasks` names every open task's
+ * identifier, read from the state alongside the journal. Ties on
+ * `ts` go to the lower task number. `null` when the stack is free:
+ * no such line, or every one was released or its task closed.
+ */
+export function activePreviewReservation(
+  reserved: readonly PreviewReservedLine[],
+  released: readonly PreviewReleasedLine[],
+  repository: string,
+  openTasks: ReadonlySet<string>,
+): PreviewReservedLine | null {
+  let best: PreviewReservedLine | null = null;
+  for (const line of reserved) {
+    if (line.repository !== repository) continue;
+    if (!openTasks.has(line.task)) continue;
+    const isReleased = released.some(
+      (r) =>
+        r.repository === repository && r.task === line.task && r.ts >= line.ts,
+    );
+    if (isReleased) continue;
+    if (
+      best === null ||
+      line.ts < best.ts ||
+      (line.ts === best.ts && taskNumber(line.task) < taskNumber(best.task))
+    ) {
+      best = line;
+    }
+  }
+  return best;
 }
