@@ -332,16 +332,21 @@ describe("divergence (node P2-N192, criteria 15 and 16)", () => {
     expect(item!.mirroredVersion).toBe(1); // never adopted
     expect(item!.lastMirroredSha).toBe(lastMirroredSha);
 
-    expect(marker.divergenceReports).toHaveLength(1);
-    const reported = marker.divergenceReports[0]!;
-    expect(reported.owner).toBe(OWNER);
-    expect(reported.repo).toBe(REPO);
-    expect(reported.report).toEqual({
-      kind: "unmirrored-head",
-      version: 2,
-      commit: handSha,
-      paths: ["orchestration/state.json"],
-      at: NOW.toISOString(),
+    expect(marker.writes).toHaveLength(1);
+    const written = marker.writes[0]!;
+    expect(written.owner).toBe(OWNER);
+    expect(written.repo).toBe(REPO);
+    expect(written.data).toEqual({
+      sha: handSha,
+      writtenAt: NOW.toISOString(),
+      serviceSha: null,
+      unexpected: {
+        kind: "unmirrored-head",
+        version: 2,
+        commit: handSha,
+        paths: ["orchestration/state.json"],
+        at: NOW.toISOString(),
+      },
     });
   });
 
@@ -396,16 +401,21 @@ describe("divergence (node P2-N192, criteria 15 and 16)", () => {
 
     expect(result.batchItemFailures).toEqual([{ itemIdentifier: "msg-1" }]);
     expect(repo.commits).toHaveLength(0);
-    expect(marker.divergenceReports).toEqual([
+    expect(marker.writes).toEqual([
       {
         owner: fixtureOwner,
         repo: fixtureRepo,
-        report: {
-          kind: "unmirrored-head",
-          version: 2,
-          commit: handSha,
-          paths: ["orchestration/state.json"],
-          at: NOW.toISOString(),
+        data: {
+          sha: handSha,
+          writtenAt: NOW.toISOString(),
+          serviceSha: null,
+          unexpected: {
+            kind: "unmirrored-head",
+            version: 2,
+            commit: handSha,
+            paths: ["orchestration/state.json"],
+            at: NOW.toISOString(),
+          },
         },
       },
     ]);
@@ -479,15 +489,15 @@ describe("divergence (node P2-N192, criteria 15 and 16)", () => {
     ) {
       await processMirrorBatch([record({ receiveCount })], deps);
     }
-    expect(marker.divergenceReports).toEqual([]); // retries remain — not yet reported
+    expect(marker.writes).toEqual([]); // retries remain — not yet reported
 
     await processMirrorBatch(
       [record({ receiveCount: MIRROR_BACKOFF_SECONDS.length })],
       deps,
     );
 
-    expect(marker.divergenceReports).toHaveLength(1);
-    expect(marker.divergenceReports[0]!.report).toEqual({
+    expect(marker.writes).toHaveLength(1);
+    expect(marker.writes[0]!.data.unexpected).toEqual({
       kind: "mirror-failed",
       version: 1,
       error: "simulated commit failure",
@@ -500,10 +510,8 @@ describe("divergence (node P2-N192, criteria 15 and 16)", () => {
       [record({ receiveCount: MIRROR_BACKOFF_SECONDS.length })],
       deps,
     );
-    expect(marker.divergenceReports).toHaveLength(2);
-    expect(marker.divergenceReports[1]!.report).toEqual(
-      marker.divergenceReports[0]!.report,
-    );
+    expect(marker.writes).toHaveLength(2);
+    expect(marker.writes[1]!.data).toEqual(marker.writes[0]!.data);
   });
 
   it("DivergenceDetectedError names the project, version and head", () => {

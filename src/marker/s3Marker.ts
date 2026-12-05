@@ -7,23 +7,25 @@
  * `GET /view/<owner>/<repo>/version` — no second API type, no public
  * object, no Lambda call per poll (the plan, decision A7 / D263).
  *
- * `version` and `unexpected` are the marker's own fields the
- * specification names for C4 (the held state's version number) and
- * C5 (a push the service did not make); this node writes neither, and
- * reads nothing into them here — `null` until those nodes land.
+ * `version` is the marker's own field the specification names for C4
+ * (the held state's version number); this node writes nothing into
+ * it, and reads nothing into it here — `null` until C4 lands.
  *
- * `unexpected` is also where the mirror's own divergence report lands
- * (node P2-N025, C4, criteria 15 and 16; this node, P2-N192): a head
- * the mirror did not write, or a version it could not mirror after
- * its stated retries, reported here rather than only logged, since
- * this is where C5's webhook alert was already going to put a push
- * the service did not make — the same field, the same shape of
- * "something happened to the record that the service did not do".
- * `reportDivergence` merges it in beside whatever `write` last set,
- * read-then-write, since the two run on independent schedules (a
- * write on every service commit, a divergence report only when the
- * mirror finds one) and neither should erase the other's unrelated
- * fields.
+ * `unexpected` is written two ways: by node P2-N025, C5
+ * (src/webhook/route.ts), on a push the service did not make, and by
+ * the mirror (src/heldState/mirror.ts; this node, P2-N192, criteria
+ * 15 and 16), on a head it did not write itself or a version it could
+ * not mirror after its stated retries — the same field, the same
+ * shape of "something happened to the record that the service did
+ * not do", told apart by `kind`. Either writer reads the marker first
+ * and calls `write` with the rest of the fields carried over
+ * unchanged, the same pattern `write` always uses: `write` always
+ * carries `unexpected` through its `data` argument (`undefined`
+ * answers `null` below), so the service's own next ordinary write —
+ * the commit that answers the divergence, or simply the next
+ * unrelated one — clears whatever either writer set, exactly as the
+ * specification's "C5 — GitHub's notifications" asks ("before any
+ * write of the service's meets it").
  */
 
 import {
@@ -44,24 +46,30 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
  * push connection in place of polling ... not specified here"). */
 export const MARKER_URL_EXPIRES_SECONDS = 3600;
 
-export interface VersionMarkerData {
+/** An unexpected commit (node P2-N025, C5): a push to the default
+ * branch that touched an owned path and that the service did not
+ * make, noted when the push arrived. */
+export interface UnexpectedCommit {
   sha: string;
-  writtenAt: string;
-  serviceSha: string;
+  at: string;
+  paths: readonly string[];
 }
 
 /**
- * What the mirror names when it finds the record it cannot adopt
- * silently (criteria 15 and 16): a branch head it did not write
- * itself (`kind: "unmirrored-head"`, naming the commit and the paths
- * that moved since `lastMirroredSha`), or a version it could not
- * mirror after the specification's own five retries (`kind:
- * "mirror-failed"`, naming the error instead). Both name the version
- * waiting on it and when the report was made; read back unchanged
- * until a later report replaces it, so every answer in between names
- * the same pending state.
+ * What the mirror names in `unexpected` when it finds the record it
+ * cannot adopt silently (node P2-N192, criteria 15 and 16): a branch
+ * head it did not write itself (`kind: "unmirrored-head"`, naming the
+ * commit and the paths that moved since `lastMirroredSha`), or a
+ * version it could not mirror after the specification's own five
+ * retries (`kind: "mirror-failed"`, naming the error instead). Both
+ * name the version waiting on it and when the report was made; read
+ * back unchanged until a later write replaces it, so every answer in
+ * between names the same pending state — the same property
+ * `UnexpectedCommit` has beside it, told apart by `kind`, which
+ * `UnexpectedCommit` itself does not carry (it names one thing only:
+ * a push).
  */
-export type DivergenceReport =
+export type MirrorDivergence =
   | {
       kind: "unmirrored-head";
       version: number;
@@ -76,24 +84,52 @@ export type DivergenceReport =
       at: string;
     };
 
+export interface VersionMarkerData {
+  sha: string;
+  writtenAt: string;
+  /** The last SHA the service itself wrote, carried unchanged by a
+   * C5 write (src/webhook/route.ts) or a mirror divergence write
+   * (src/heldState/mirror.ts): one of the two ways the webhook knows
+   * a push was its own (the specification of P2-N025, "C5 — GitHub's
+   * notifications"). `null` only when the service has never written
+   * this project's marker. */
+  serviceSha: string | null;
+  /** Set by a C5 write to report an unexpected commit, or by the
+   * mirror to report a divergence; left out (not merely `undefined`
+   * with no effect) by every write `StateStore` makes, so it always
+   * answers `null` there. */
+  unexpected?: UnexpectedCommit | MirrorDivergence | null;
+}
+
 /** Written by `StateStore` after every commit it makes (P2-N133's
  * `appendJournalLine` included: a journal-only commit still moves the
- * branch head, so the marker still needs to say so). */
+ * branch head, so the marker still needs to say so), by the webhook
+ * route (C5) on an unexpected commit, and by the mirror (P2-N192) on
+ * a divergence — the latter two read the marker first
+ * (`VersionMarkerReader.read`) and carry its other fields over
+ * unchanged, the same pattern either write makes. */
 export interface VersionMarkerWriter {
   write(owner: string, repo: string, data: VersionMarkerData): Promise<void>;
-  /** Merges a divergence report into the marker's `unexpected` field,
-   * beside whatever `write` last set there (src/heldState/mirror.ts). */
-  reportDivergence(
-    owner: string,
-    repo: string,
-    report: DivergenceReport,
-  ): Promise<void>;
 }
 
 /** Read by the view's page routes to hand the browser a URL it can
- * poll with no Lambda call (src/view/routes.ts). */
+ * poll with no Lambda call (src/view/routes.ts); by the webhook route
+ * (C5) to learn the last SHA the service wrote before deciding
+ * whether a push was its own; and by the mirror (P2-N192) to carry
+ * the marker's other fields over unchanged when it writes a
+ * divergence. */
 export interface VersionMarkerReader {
   presignedUrl(owner: string, repo: string): Promise<string>;
+  /** The marker's current content, read directly rather than through
+   * the presigned URL the browser uses. `null` when nothing has been
+   * written for this project yet. */
+  read(owner: string, repo: string): Promise<StoredVersionMarker | null>;
+}
+
+/** The marker object's own shape on disk: `VersionMarkerData` plus
+ * `version` (C4's field, `null` until that node lands). */
+export interface StoredVersionMarker extends VersionMarkerData {
+  version: number | null;
 }
 
 export type VersionMarker = VersionMarkerWriter & VersionMarkerReader;
@@ -140,51 +176,6 @@ export class S3VersionMarker implements VersionMarker {
     );
   }
 
-  async reportDivergence(
-    owner: string,
-    repo: string,
-    report: DivergenceReport,
-  ): Promise<void> {
-    const existing = await this.readRaw(owner, repo);
-    await this.client.send(
-      new PutObjectCommand({
-        Bucket: this.bucket,
-        Key: markerKey(owner, repo),
-        Body: JSON.stringify({
-          version: null,
-          sha: null,
-          writtenAt: null,
-          serviceSha: null,
-          ...existing,
-          unexpected: report,
-        }),
-        ContentType: "application/json",
-      }),
-    );
-  }
-
-  /** The marker's current content, or `{}` when none has been written
-   * yet — a divergence can be the very first thing known about a
-   * project under `HELD_STATE=mirror` with no git write of its own. */
-  private async readRaw(
-    owner: string,
-    repo: string,
-  ): Promise<Record<string, unknown>> {
-    try {
-      const res = await this.client.send(
-        new GetObjectCommand({
-          Bucket: this.bucket,
-          Key: markerKey(owner, repo),
-        }),
-      );
-      const text = await res.Body!.transformToString("utf-8");
-      return JSON.parse(text) as Record<string, unknown>;
-    } catch (err) {
-      if (err instanceof Error && err.name === "NoSuchKey") return {};
-      throw err;
-    }
-  }
-
   async presignedUrl(owner: string, repo: string): Promise<string> {
     return getSignedUrl(
       this.client,
@@ -194,5 +185,22 @@ export class S3VersionMarker implements VersionMarker {
       }),
       { expiresIn: MARKER_URL_EXPIRES_SECONDS },
     );
+  }
+
+  async read(owner: string, repo: string): Promise<StoredVersionMarker | null> {
+    let body: string;
+    try {
+      const res = await this.client.send(
+        new GetObjectCommand({
+          Bucket: this.bucket,
+          Key: markerKey(owner, repo),
+        }),
+      );
+      body = (await res.Body?.transformToString()) ?? "";
+    } catch (err) {
+      if (err instanceof Error && err.name === "NoSuchKey") return null;
+      throw err;
+    }
+    return JSON.parse(body) as StoredVersionMarker;
   }
 }

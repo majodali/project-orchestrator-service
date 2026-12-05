@@ -32,6 +32,10 @@
  *   GET  /view/app.js, GET /view/version
  *                 — the view's one first-party script, and the route
  *                   it polls for a newer commit (src/view/appScript.ts).
+ *   POST /github/webhook
+ *                 — the GitHub App's `push` webhook (node P2-N025, C5),
+ *                   authenticated by `X-Hub-Signature-256`, never the
+ *                   bearer token. See src/webhook/route.ts.
  */
 
 import { Hono } from "hono";
@@ -50,6 +54,8 @@ import type { InvokedQualifierInfo } from "./serviceInfo.js";
 import { describeLastSeenGithubRateLimit } from "./planRegister/defaultFetcher.js";
 import { isViewPath, registerViewRoutes } from "./view/routes.js";
 import type { ViewOptions } from "./view/routes.js";
+import { registerWebhookRoutes } from "./webhook/route.js";
+import type { WebhookOptions } from "./webhook/route.js";
 import { remainingTimeMs } from "./lambdaRemainingTime.js";
 import type { LambdaEnvBindings } from "./lambdaRemainingTime.js";
 
@@ -62,6 +68,9 @@ export interface CreateAppOptions {
   watch?: CreateMcpServerOptions["watch"];
   /** Test-only: the web view's reader and clock (src/view/routes.ts). */
   view?: ViewOptions;
+  /** Test-only: the webhook route's project list, marker and secret
+   * (src/webhook/route.ts). */
+  webhook?: WebhookOptions;
 }
 
 /** The invoked Lambda qualifier, for `service_identity`; undefined
@@ -185,6 +194,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   );
 
   registerViewRoutes(app, options.view);
+  registerWebhookRoutes(app, options.webhook);
 
   return app;
 }

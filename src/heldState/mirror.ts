@@ -38,7 +38,7 @@ import { GithubFetchError } from "../planRegister/registerFetcher.js";
 import type { CommitReader } from "../planRegister/registerFetcher.js";
 import type { GitWriter } from "../planRegister/gitWriter.js";
 import type { CommitComparer } from "../planRegister/commitCompare.js";
-import type { VersionMarkerWriter } from "../marker/s3Marker.js";
+import type { MirrorDivergence, VersionMarker } from "../marker/s3Marker.js";
 import {
   BACKLOG_PATH,
   PLAN_PATH,
@@ -122,11 +122,13 @@ export interface MirrorDeps {
   objects: VersionObjectReader;
   git: MirrorGitAccess;
   visibility: MirrorVisibility;
-  /** Where a divergence is reported (criteria 15 and 16); `undefined`
-   * on a deployment with no bucket configured yet, the same reading
-   * `StateStore.write`'s own marker gives (src/model/store.ts) — the
-   * commit is still refused, only the report is skipped. */
-  marker?: VersionMarkerWriter;
+  /** Where a divergence is reported (criteria 15 and 16): read first
+   * to carry its other fields over unchanged, then written, the same
+   * pattern the webhook route (C5) uses. `undefined` on a deployment
+   * with no bucket configured yet, the same reading `StateStore.write`'s
+   * own marker gives (src/model/store.ts) — the commit is still
+   * refused, only the report is skipped. */
+  marker?: VersionMarker;
   now?: () => Date;
 }
 
@@ -189,19 +191,12 @@ async function reportMirrorFailed(
   } catch {
     return;
   }
-  try {
-    await deps.marker.reportDivergence(message.owner, message.repo, {
-      kind: "mirror-failed",
-      version: message.version,
-      error: err instanceof Error ? err.message : String(err),
-      at: (deps.now ?? (() => new Date()))().toISOString(),
-    });
-  } catch (reportErr) {
-    console.error(
-      "divergence report failed:",
-      reportErr instanceof Error ? reportErr.message : String(reportErr),
-    );
-  }
+  await writeDivergence(deps.marker, message, null, {
+    kind: "mirror-failed",
+    version: message.version,
+    error: err instanceof Error ? err.message : String(err),
+    at: (deps.now ?? (() => new Date()))().toISOString(),
+  });
 }
 
 async function mirrorOne(
@@ -285,12 +280,47 @@ async function reportHeadDivergence(
       lastMirroredSha,
       head,
     );
-    await deps.marker.reportDivergence(message.owner, message.repo, {
+    await writeDivergence(deps.marker, message, head, {
       kind: "unmirrored-head",
       version: message.version,
       commit: head,
       paths,
       at: (deps.now ?? (() => new Date()))().toISOString(),
+    });
+  } catch (err) {
+    console.error(
+      "divergence report failed:",
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+}
+
+/** Reads the marker first, the same seam the webhook route (C5) reads
+ * (`VersionMarkerReader.read`), and writes the divergence back with
+ * every other field carried over unchanged: `sha` moves to `head`
+ * when there is one to report (an unmirrored head is new information
+ * about the branch, the same reading C5 gives its own push), and
+ * `serviceSha` never changes here — this write is never the
+ * service's own. Best-effort: never stops the caller from still
+ * throwing or backing the message off. */
+async function writeDivergence(
+  marker: VersionMarker,
+  message: MirrorMessageBody,
+  head: string | null,
+  divergence: MirrorDivergence,
+): Promise<void> {
+  try {
+    const existing = await marker.read(message.owner, message.repo);
+    await marker.write(message.owner, message.repo, {
+      sha: head ?? existing?.sha ?? "",
+      // An unmirrored head is new information about the branch
+      // (`head` given): the same reading C5 gives its own push. No
+      // head to report (a retries-exhausted failure) changes nothing
+      // about the branch, so `writtenAt` stays as it was.
+      writtenAt:
+        head !== null ? divergence.at : (existing?.writtenAt ?? divergence.at),
+      serviceSha: existing?.serviceSha ?? null,
+      unexpected: divergence,
     });
   } catch (err) {
     console.error(
