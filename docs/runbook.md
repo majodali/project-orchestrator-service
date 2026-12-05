@@ -2563,6 +2563,38 @@ own inline policy, named `ops-read-project-orchestrator-service-permissions`:
 **Verify:** the read role's **Permissions** tab shows this one inline
 policy, and the same boundary as the apply role.
 
+### Both roles' actions, cited to IAM's actions table
+
+As `docs/deploy-role-permissions.md` and
+`docs/deploy-role-permissions-preview.md` cite theirs (their
+"Statement by statement" sections), every `iam:` action the two
+policies above grant or deny, by its own entry in the AWS Service
+Authorization Reference's IAM actions table
+(<https://docs.aws.amazon.com/service-authorization/latest/reference/list_identityandaccessmanagement.html>):
+
+- **`ApplyTheTwoDeployRoleDocuments`** (`operations-role.policy.json`)
+  — `PutRolePolicy`, `UpdateAssumeRolePolicy`, `GetRole` and
+  `GetRolePolicy` each require resource type `role*`; granted on the
+  two deploy roles' own ARNs, that resource.
+- **`DenyBoundaryChangeOnTheDeployRoles`** — `PutRolePermissionsBoundary`
+  and `DeleteRolePermissionsBoundary` each require resource type
+  `role*` too; denied on those same two ARNs.
+- **`DenyEveryIamActionOnItselfAndTheReadRole`** — `iam:*` is every
+  IAM action at once, so it carries no resource type of its own to
+  cite; denied on the apply role's own ARN and the read role's, both
+  `role*` resources.
+- **`DenyBoundaryPolicyVersionAndDeletionChanges`** —
+  `CreatePolicyVersion`, `DeletePolicyVersion`,
+  `SetDefaultPolicyVersion` and `DeletePolicy` each require resource
+  type `policy*`, not `role*` — why this statement's `Resource` names
+  the boundary policy's ARN rather than a role's.
+- **`ReadTheTwoDeployRoleDocuments`** (`operations-read-role.policy.json`)
+  — `GetRole`, `GetRolePolicy` and `ListRolePolicies` each require
+  resource type `role*`; granted on the same two deploy-role ARNs,
+  `ListRolePolicies` being the one read beyond "only the two reads"
+  that lets `plan` find a stray inline policy (P2-N223 specification,
+  "The two operations roles and the boundary").
+
 ### d. Attach the boundary to both deploy roles
 
 The two deploy roles (O7) carry no permissions boundary today. Attach
