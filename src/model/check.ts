@@ -119,8 +119,12 @@ export function classifyNode(
     const failed = checkChildren.some((c) => c.hold?.kind === "blocked");
     if (!failed) return "in-progress";
   }
-  if (node.after.some((d) => byId.get(d)?.stage !== "done")) return "waiting";
+  // A start the owner must approve needs the owner whatever else the
+  // node waits on: checked before the dependency, not after, so it is
+  // never hidden behind "waiting" (the owner's fault report of
+  // 2026-12-03, P5-N085).
   if (node.start === "approve") return "gated";
+  if (node.after.some((d) => byId.get(d)?.stage !== "done")) return "waiting";
   return "actionable";
 }
 

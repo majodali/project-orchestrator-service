@@ -127,3 +127,59 @@ describe("HeldStateStore.recordMirrored", () => {
     expect(item!.currentKey).toBe(`state/${OWNER}/${REPO}/1.json`);
   });
 });
+
+/**
+ * `HeldStateStore.status` (node P2-N025, C4, rule 3; this node,
+ * P2-N193, criterion 13): the same item `recordMirrored` and the
+ * mirror consumer already read, exposed for `StateStore.write`
+ * (src/model/store.ts) to check before an irreversible action and to
+ * name on every write's own answer.
+ */
+describe("HeldStateStore.status", () => {
+  it("answers null for a project with no item yet", async () => {
+    const table = new FakeVersionTable();
+    const store = new HeldStateStore(
+      table,
+      new FakeVersionObjectStore(),
+      new FakeMirrorQueue(),
+    );
+
+    expect(await store.status(OWNER, REPO)).toBeNull();
+  });
+
+  it("answers the project's version and mirroredVersion once one has been taken", async () => {
+    const table = new FakeVersionTable();
+    const store = new HeldStateStore(
+      table,
+      new FakeVersionObjectStore(),
+      new FakeMirrorQueue(),
+    );
+    await store.recordMirrored(OWNER, REPO, payload("a".repeat(40)));
+
+    expect(await store.status(OWNER, REPO)).toEqual({
+      version: 1,
+      mirroredVersion: 1,
+      lastMirroredSha: "a".repeat(40),
+      currentKey: `state/${OWNER}/${REPO}/1.json`,
+    });
+  });
+
+  it("answers a version ahead of mirroredVersion as the fake table was set up to show it (the mirror consumer's own lagging case)", async () => {
+    const table = new FakeVersionTable();
+    table.items.set(`${OWNER}/${REPO}`, {
+      version: 2,
+      mirroredVersion: 1,
+      lastMirroredSha: "a".repeat(40),
+      currentKey: `state/${OWNER}/${REPO}/2.json`,
+    });
+    const store = new HeldStateStore(
+      table,
+      new FakeVersionObjectStore(),
+      new FakeMirrorQueue(),
+    );
+
+    const status = await store.status(OWNER, REPO);
+    expect(status!.version).toBe(2);
+    expect(status!.mirroredVersion).toBe(1);
+  });
+});
