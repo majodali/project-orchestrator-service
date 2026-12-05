@@ -79,6 +79,7 @@ function runSmoke(viewToken: string) {
           AUTH_TOKEN_SECRET_NAME: "fake/mcp-auth-token",
           VIEW_TOKEN_SECRET_NAME: "fake/view-token",
           MCP_PROJECT: "majodali/project-orchestrator",
+          WRITE_CHECK_PROJECT: "majodali/project-orchestrator",
           FAKE_MCP_TOKEN,
           FAKE_VIEW_TOKEN_VALUE: viewToken,
         },
@@ -97,18 +98,18 @@ describe("scripts/smoke-test.sh — check 4, the web view (node P2-N021, V19)", 
     const result = await runSmoke(FAKE_VIEW_TOKEN);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain("Check 4/4");
+    expect(result.stdout).toContain("Check 4/5");
     expect(result.stdout).toContain(
       `OK — /view returned 200 at commit ${SHA_A}.`,
     );
-    expect(result.stdout).toContain("all four checks OK");
+    expect(result.stdout).toContain("all five checks OK");
     expect(result.stdout).not.toContain(FAKE_VIEW_TOKEN);
   });
 
   it("prints SMOKE FAILURE naming check 4 and exits non-zero when sign-in is refused", async () => {
     const result = await runSmoke("fake-wrong-view-token");
     expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain("SMOKE FAILURE (check 4/4, /view sign-in)");
+    expect(result.stderr).toContain("SMOKE FAILURE (check 4/5, /view sign-in)");
     expect(result.stderr).toContain("returned 401, expected 303");
   });
 

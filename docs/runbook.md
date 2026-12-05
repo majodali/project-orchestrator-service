@@ -207,6 +207,26 @@ below call `$ENDPOINT`.
 `https://…execute-api…amazonaws.com` URL — no stage segment (see "Why
 the endpoint has no stage segment" below).
 
+### O-N025-2 — add the fixture project for check 5 (node P2-N134, C2)
+
+The smoke test's fifth check exercises a write against D150's fixture,
+`majodali/orchestrator-preview`, through this deployment's own
+`/mcp/majodali/orchestrator-preview` path — which this step above
+already covers once that repository is added to `MCP_PROJECTS` (its
+state file already carries the fixture leaf, P1-N002, "Fixture leaf
+for a write"; the App above is already installed on it, O-prev-1). No
+new owner action beyond adding it to the list above is needed for
+production.
+
+**The pull request's own preview run needs one more.**
+`scripts/preview-smoke-env.sh` (node P2-N207, "A new smoke-test
+setting" below) reads `WRITE_CHECK_PROJECT` as a required setting out
+of `smoke-test.sh` and looks for a repository variable named
+`PREVIEW_WRITE_CHECK_PROJECT` — set it to `majodali/orchestrator-preview`
+(the same fixture; there is one, shared by production and preview)
+once, before any pull request touching `scripts/smoke-test.sh` relies
+on its own preview run passing.
+
 ### The `live` and `preprod` aliases (node P2-N015)
 
 `$ENDPOINT` now resolves through the `live` Lambda alias, not the
@@ -1153,16 +1173,16 @@ already puts production back exactly where it was.
 ### Smoke-test failure
 
 A red run at the "Smoke test — preprod Function URL" step means
-exactly one thing: one of the four checks in `scripts/smoke-test.sh`
+exactly one thing: one of the five checks in `scripts/smoke-test.sh`
 failed against `preprod`, and the run stopped there — the "Promote —
 repoint live" step never ran, so `live` and production are already
 untouched (G5). Nothing to roll back. The step's own log names which
-check failed (`SMOKE FAILURE (check N/4, ...)`) and, for checks 2 and
-3, prints the full MCP response that failed to match, which is usually
-enough to diagnose the defect directly. Fix the defect, merge the fix
-to `main` the ordinary way, and the next `push` runs the whole pipeline
-again from the top — there is no separate "retry just the smoke test
-in CI" action; the next real deploy is the retry.
+check failed (`SMOKE FAILURE (check N/5, ...)`) and, for checks 2, 3
+and 5, prints the full MCP response that failed to match, which is
+usually enough to diagnose the defect directly. Fix the defect, merge
+the fix to `main` the ordinary way, and the next `push` runs the whole
+pipeline again from the top — there is no separate "retry just the
+smoke test in CI" action; the next real deploy is the retry.
 
 ### Running the smoke test by hand
 
@@ -1175,6 +1195,7 @@ export AWS_REGION=us-east-1              # the region from O1
 export AUTH_TOKEN_SECRET_NAME=project-orchestrator-service/mcp-auth-token
 export VIEW_TOKEN_SECRET_NAME=project-orchestrator-service/view-token
 export MCP_PROJECT=majodali/project-orchestrator
+export WRITE_CHECK_PROJECT=majodali/orchestrator-preview   # node P2-N134; needs O-N025-2
 ./scripts/smoke-test.sh
 ```
 
@@ -1182,7 +1203,7 @@ Whatever AWS credentials are already configured in the shell are what
 `aws secretsmanager get-secret-value` uses to read the bearer token —
 the same credential the operator already has for any other `aws`
 command in this runbook, not something new to set up. Each of the
-four checks prints `OK` on success or `SMOKE FAILURE (check N/4, ...)`
+five checks prints `OK` on success or `SMOKE FAILURE (check N/5, ...)`
 naming what did not match, and the script exits non-zero on the first
 failure.
 
