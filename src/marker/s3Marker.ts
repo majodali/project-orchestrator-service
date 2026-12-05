@@ -11,14 +11,21 @@
  * (the held state's version number); this node writes nothing into
  * it, and reads nothing into it here — `null` until C4 lands.
  *
- * `unexpected` is written by node P2-N025, C5
- * (src/webhook/route.ts), the only writer besides `write` itself:
- * `write` always carries it through its `data` argument (`undefined`
- * answers `null` below), so the service's own next write — the
- * commit that answers the divergence, or simply the next unrelated
- * one — clears whatever C5 set, exactly as the specification's "C5 —
- * GitHub's notifications" asks ("before any write of the service's
- * meets it").
+ * `unexpected` is written two ways: by node P2-N025, C5
+ * (src/webhook/route.ts), on a push the service did not make, and by
+ * the mirror (src/heldState/mirror.ts; this node, P2-N192, criteria
+ * 15 and 16), on a head it did not write itself or a version it could
+ * not mirror after its stated retries — the same field, the same
+ * shape of "something happened to the record that the service did
+ * not do", told apart by `kind`. Either writer reads the marker first
+ * and calls `write` with the rest of the fields carried over
+ * unchanged, the same pattern `write` always uses: `write` always
+ * carries `unexpected` through its `data` argument (`undefined`
+ * answers `null` below), so the service's own next ordinary write —
+ * the commit that answers the divergence, or simply the next
+ * unrelated one — clears whatever either writer set, exactly as the
+ * specification's "C5 — GitHub's notifications" asks ("before any
+ * write of the service's meets it").
  */
 
 import {
@@ -48,33 +55,69 @@ export interface UnexpectedCommit {
   paths: readonly string[];
 }
 
+/**
+ * What the mirror names in `unexpected` when it finds the record it
+ * cannot adopt silently (node P2-N192, criteria 15 and 16): a branch
+ * head it did not write itself (`kind: "unmirrored-head"`, naming the
+ * commit and the paths that moved since `lastMirroredSha`), or a
+ * version it could not mirror after the specification's own five
+ * retries (`kind: "mirror-failed"`, naming the error instead). Both
+ * name the version waiting on it and when the report was made; read
+ * back unchanged until a later write replaces it, so every answer in
+ * between names the same pending state — the same property
+ * `UnexpectedCommit` has beside it, told apart by `kind`, which
+ * `UnexpectedCommit` itself does not carry (it names one thing only:
+ * a push).
+ */
+export type MirrorDivergence =
+  | {
+      kind: "unmirrored-head";
+      version: number;
+      commit: string;
+      paths: string[];
+      at: string;
+    }
+  | {
+      kind: "mirror-failed";
+      version: number;
+      error: string;
+      at: string;
+    };
+
 export interface VersionMarkerData {
   sha: string;
   writtenAt: string;
   /** The last SHA the service itself wrote, carried unchanged by a
-   * C5 write (src/webhook/route.ts): one of the two ways the webhook
-   * knows a push was its own (the specification of P2-N025, "C5 —
-   * GitHub's notifications"). `null` only when the service has never
-   * written this project's marker. */
+   * C5 write (src/webhook/route.ts) or a mirror divergence write
+   * (src/heldState/mirror.ts): one of the two ways the webhook knows
+   * a push was its own (the specification of P2-N025, "C5 — GitHub's
+   * notifications"). `null` only when the service has never written
+   * this project's marker. */
   serviceSha: string | null;
-  /** Set by a C5 write to report an unexpected commit; left out (not
-   * merely `undefined` with no effect) by every write `StateStore`
-   * makes, so it always answers `null` there. */
-  unexpected?: UnexpectedCommit | null;
+  /** Set by a C5 write to report an unexpected commit, or by the
+   * mirror to report a divergence; left out (not merely `undefined`
+   * with no effect) by every write `StateStore` makes, so it always
+   * answers `null` there. */
+  unexpected?: UnexpectedCommit | MirrorDivergence | null;
 }
 
 /** Written by `StateStore` after every commit it makes (P2-N133's
  * `appendJournalLine` included: a journal-only commit still moves the
- * branch head, so the marker still needs to say so), and by the
- * webhook route (C5) on an unexpected commit. */
+ * branch head, so the marker still needs to say so), by the webhook
+ * route (C5) on an unexpected commit, and by the mirror (P2-N192) on
+ * a divergence — the latter two read the marker first
+ * (`VersionMarkerReader.read`) and carry its other fields over
+ * unchanged, the same pattern either write makes. */
 export interface VersionMarkerWriter {
   write(owner: string, repo: string, data: VersionMarkerData): Promise<void>;
 }
 
 /** Read by the view's page routes to hand the browser a URL it can
- * poll with no Lambda call (src/view/routes.ts), and by the webhook
- * route (C5) to learn the last SHA the service wrote before deciding
- * whether a push was its own. */
+ * poll with no Lambda call (src/view/routes.ts); by the webhook route
+ * (C5) to learn the last SHA the service wrote before deciding
+ * whether a push was its own; and by the mirror (P2-N192) to carry
+ * the marker's other fields over unchanged when it writes a
+ * divergence. */
 export interface VersionMarkerReader {
   presignedUrl(owner: string, repo: string): Promise<string>;
   /** The marker's current content, read directly rather than through

@@ -1092,6 +1092,142 @@ describe("a verify close whose pull request is already merged (criterion 8)", ()
   });
 });
 
+/** `planWithRule()`'s P1-N002, already `verifying` with a check node
+ * `specified` and ready, carrying one closed execute task per `prs`
+ * entry (empty for none). Builds the state directly, as
+ * `previewDispatch.test.ts`'s "dispatches each of a node's several
+ * pull requests" does, rather than driving a rework through the
+ * loop. */
+function verifyingWithChecks(prs: string[]): State {
+  const state = planWithRule();
+  state.nodes[1]!.stage = "verifying";
+  state.tasks.push(
+    ...prs.map((ref, i) =>
+      task({ id: `T10${i}`, node: "P1-N002", pr: ref, step: "execute" }),
+    ),
+  );
+  state.nodes.push(
+    node({
+      id: "P1-N003",
+      title: "Verification of The part to build",
+      kind: "check",
+      stage: "specified",
+      parent: "P1-N002",
+      outcome: "P1-N002 is verified against its outcome.",
+    }),
+  );
+  return state;
+}
+
+describe("a verify close on an owner-approves node whose pull requests are already merged (criterion 8)", () => {
+  it("does the done move in that commit, with no merge call, when every pull request is already merged", async () => {
+    const PR = "majodali/project-orchestrator#40";
+    const repo = repoWith(verifyingWithChecks([PR]));
+    const pullRequests = new FakePullRequests();
+    pullRequests.set(PR, { open: false, merged: true });
+    const app = appOver(repo, pullRequests);
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N003",
+      step: "verify",
+    });
+    const closed = await call(app, "task_close", {
+      taskId: opened.structuredContent!.taskId as string,
+      status: "closed",
+      summary: "Meets its outcome.",
+    });
+    expect(closed.isError).toBeUndefined();
+    expect(pullRequests.merges).toEqual([]);
+    const s = stateAtHead(repo);
+    expect(s.nodes.find((n) => n.id === "P1-N002")!.stage).toBe("done");
+    const check = s.nodes.find((n) => n.id === "P1-N003")!;
+    expect(check.stage).toBe("done");
+    expect(check.hold).toBeNull();
+  });
+
+  it("keeps today's behaviour, held gated, when one pull request among several is not yet merged", async () => {
+    const MERGED_PR = "majodali/project-orchestrator#40";
+    const UNMERGED_PR = "majodali/project-orchestrator#41";
+    const repo = repoWith(verifyingWithChecks([MERGED_PR, UNMERGED_PR]));
+    const pullRequests = new FakePullRequests();
+    pullRequests.set(MERGED_PR, { open: false, merged: true });
+    // UNMERGED_PR is left at FakePullRequests' default: open, unmerged.
+    const app = appOver(repo, pullRequests);
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N003",
+      step: "verify",
+    });
+    const closed = await call(app, "task_close", {
+      taskId: opened.structuredContent!.taskId as string,
+      status: "closed",
+      summary: "Meets its outcome.",
+    });
+    expect(closed.isError).toBeUndefined();
+    expect(pullRequests.merges).toEqual([]);
+    const s = stateAtHead(repo);
+    expect(s.nodes.find((n) => n.id === "P1-N002")!.stage).toBe("verifying");
+    const check = s.nodes.find((n) => n.id === "P1-N003")!;
+    expect(check.hold).toEqual({
+      kind: "gated",
+      reason: "held for: the merge rule owner-approves on P1-N002",
+    });
+  });
+
+  it("keeps today's behaviour, held gated, for a node with no pull request", async () => {
+    const repo = repoWith(verifyingWithChecks([]));
+    const pullRequests = new FakePullRequests();
+    const app = appOver(repo, pullRequests);
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N003",
+      step: "verify",
+    });
+    const closed = await call(app, "task_close", {
+      taskId: opened.structuredContent!.taskId as string,
+      status: "closed",
+      summary: "Meets its outcome.",
+    });
+    expect(closed.isError).toBeUndefined();
+    const s = stateAtHead(repo);
+    expect(s.nodes.find((n) => n.id === "P1-N002")!.stage).toBe("verifying");
+    const check = s.nodes.find((n) => n.id === "P1-N003")!;
+    expect(check.hold?.kind).toBe("gated");
+  });
+
+  it("still holds gated when a parked decision is also open, even with every pull request merged", async () => {
+    const PR = "majodali/project-orchestrator#40";
+    const state = verifyingWithChecks([PR]);
+    state.decisions.push(
+      decision({
+        id: "D900",
+        node: "P1-N002",
+        question: "Keep this bit?",
+        default: "yes",
+        parked: true,
+      }),
+    );
+    const repo = repoWith(state);
+    const pullRequests = new FakePullRequests();
+    pullRequests.set(PR, { open: false, merged: true });
+    const app = appOver(repo, pullRequests);
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N003",
+      step: "verify",
+    });
+    const closed = await call(app, "task_close", {
+      taskId: opened.structuredContent!.taskId as string,
+      status: "closed",
+      summary: "Meets its outcome.",
+    });
+    expect(closed.isError).toBeUndefined();
+    expect(pullRequests.merges).toEqual([]);
+    const s = stateAtHead(repo);
+    expect(s.nodes.find((n) => n.id === "P1-N002")!.stage).toBe("verifying");
+    const check = s.nodes.find((n) => n.id === "P1-N003")!;
+    expect(check.hold?.reason).toContain(
+      "parked decision(s) D900 open on P1-N002",
+    );
+  });
+});
+
 describe("closeDecision in isolation (criterion 9)", () => {
   it("does not finish an owner-approves node even once every parked decision closes", () => {
     const state = planWithRule();

@@ -21,11 +21,24 @@
  * sets the next visibility itself, 30, 60, 120, 300 and 600 seconds by
  * the receive count SQS reports, matching the redrive policy's five
  * receives before the dead-letter queue (template.yaml).
+ *
+ * Before any of that, this consumer compares the branch head with
+ * `lastMirroredSha` (node P2-N192, criteria 15 and 16): a head it did
+ * not itself write is a divergence — D244 makes the held state
+ * authoritative, so a hand change on the record is reported, never
+ * overwritten and never adopted. The same report covers a version
+ * this consumer still cannot mirror once its retries above are spent:
+ * both land in the version marker's `unexpected` field
+ * (src/marker/s3Marker.ts), the place C5's webhook alert was already
+ * going to use for "something happened to the record that the
+ * service did not do".
  */
 
 import { GithubFetchError } from "../planRegister/registerFetcher.js";
 import type { CommitReader } from "../planRegister/registerFetcher.js";
 import type { GitWriter } from "../planRegister/gitWriter.js";
+import type { CommitComparer } from "../planRegister/commitCompare.js";
+import type { MirrorDivergence, VersionMarker } from "../marker/s3Marker.js";
 import {
   BACKLOG_PATH,
   PLAN_PATH,
@@ -36,6 +49,25 @@ import {
 } from "../model/store.js";
 import { renderBacklog, renderPlan, renderRegister } from "../model/render.js";
 import type { VersionObjectReader, VersionTable } from "./heldStateStore.js";
+
+/** The branch head the mirror is about to build on is not the commit
+ * it last wrote itself (criterion 15). Thrown instead of committing,
+ * so `processMirrorBatch` backs this message off like any other
+ * failure — the divergence is already reported by the time this is
+ * thrown, never only logged. */
+export class DivergenceDetectedError extends Error {
+  readonly project: string;
+  readonly version: number;
+
+  constructor(project: string, version: number, head: string) {
+    super(
+      `${project} version ${version}: branch head ${head} is not the commit the mirror last wrote`,
+    );
+    this.name = "DivergenceDetectedError";
+    this.project = project;
+    this.version = version;
+  }
+}
 
 /** The explicit backoff this consumer sets on a failed attempt, by
  * receive count (1-indexed): the specification's own five figures. A
@@ -76,10 +108,13 @@ export interface MirrorVisibility {
 
 /** The per-project git clients a mirror commit needs: the same
  * `CommitReader`/`GitWriter` pair every other write goes through
- * (src/projects.ts's per-repository caches, in production). */
+ * (src/projects.ts's per-repository caches, in production), plus the
+ * compare-commits client the divergence report names changed paths
+ * with. */
 export interface MirrorGitAccess {
   readerFor(owner: string, repo: string): CommitReader;
   writerFor(owner: string, repo: string): GitWriter;
+  comparerFor(owner: string, repo: string): CommitComparer;
 }
 
 export interface MirrorDeps {
@@ -87,6 +122,14 @@ export interface MirrorDeps {
   objects: VersionObjectReader;
   git: MirrorGitAccess;
   visibility: MirrorVisibility;
+  /** Where a divergence is reported (criteria 15 and 16): read first
+   * to carry its other fields over unchanged, then written, the same
+   * pattern the webhook route (C5) uses. `undefined` on a deployment
+   * with no bucket configured yet, the same reading `StateStore.write`'s
+   * own marker gives (src/model/store.ts) — the commit is still
+   * refused, only the report is skipped. */
+  marker?: VersionMarker;
+  now?: () => Date;
 }
 
 export interface MirrorBatchResult {
@@ -112,6 +155,17 @@ export async function processMirrorBatch(
         record.messageId,
         err instanceof Error ? err.message : String(err),
       );
+      // A divergent head already reported itself inside `mirrorOne`
+      // (criterion 15); retrying never resolves it, so this attempt
+      // is not a second cause to report. Any other failure, once the
+      // stated retries are spent, is a divergence of its own
+      // (criterion 15's note 3): the version, the error and when.
+      if (
+        !(err instanceof DivergenceDetectedError) &&
+        record.receiveCount >= MIRROR_BACKOFF_SECONDS.length
+      ) {
+        await reportMirrorFailed(record, deps, err);
+      }
       await deps.visibility.extend(
         record.receiptHandle,
         backoffSecondsFor(record.receiveCount),
@@ -120,6 +174,29 @@ export async function processMirrorBatch(
     }
   }
   return { batchItemFailures };
+}
+
+/** Best-effort, like `StateStore`'s own marker write (src/model/store.ts):
+ * a reporting failure never stops the batch item from backing off and
+ * being retried, it only leaves the report stale until the next one. */
+async function reportMirrorFailed(
+  record: MirrorRecord,
+  deps: MirrorDeps,
+  err: unknown,
+): Promise<void> {
+  if (!deps.marker) return;
+  let message: MirrorMessageBody;
+  try {
+    message = JSON.parse(record.body) as MirrorMessageBody;
+  } catch {
+    return;
+  }
+  await writeDivergence(deps.marker, message, null, {
+    kind: "mirror-failed",
+    version: message.version,
+    error: err instanceof Error ? err.message : String(err),
+    at: (deps.now ?? (() => new Date()))().toISOString(),
+  });
 }
 
 async function mirrorOne(
@@ -152,6 +229,17 @@ async function mirrorOne(
   const reader = deps.git.readerFor(message.owner, message.repo);
   const writer = deps.git.writerFor(message.owner, message.repo);
   const resolved = await reader.resolveRef();
+
+  if (item?.lastMirroredSha && resolved.sha !== item.lastMirroredSha) {
+    await reportHeadDivergence(
+      deps,
+      message,
+      item.lastMirroredSha,
+      resolved.sha,
+    );
+    throw new DivergenceDetectedError(project, message.version, resolved.sha);
+  }
+
   const journal = await readOptional(reader, resolved.sha, payload.journalPath);
 
   const files = new Map<string, string>([
@@ -170,6 +258,76 @@ async function mirrorOne(
   });
 
   await deps.table.markMirrored(project, message.version, result.sha);
+}
+
+/** Names the commit and the paths that moved since `lastMirroredSha`
+ * (criterion 15) and writes the report — best-effort, the same
+ * reading `reportMirrorFailed` gives a reporting failure: the
+ * divergence is still thrown and the commit still refused either
+ * way, so a stale report is never mistaken for silence about it. */
+async function reportHeadDivergence(
+  deps: MirrorDeps,
+  message: MirrorMessageBody,
+  lastMirroredSha: string,
+  head: string,
+): Promise<void> {
+  if (!deps.marker) return;
+  try {
+    const comparer = deps.git.comparerFor(message.owner, message.repo);
+    const paths = await comparer.changedPaths(
+      message.owner,
+      message.repo,
+      lastMirroredSha,
+      head,
+    );
+    await writeDivergence(deps.marker, message, head, {
+      kind: "unmirrored-head",
+      version: message.version,
+      commit: head,
+      paths,
+      at: (deps.now ?? (() => new Date()))().toISOString(),
+    });
+  } catch (err) {
+    console.error(
+      "divergence report failed:",
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+}
+
+/** Reads the marker first, the same seam the webhook route (C5) reads
+ * (`VersionMarkerReader.read`), and writes the divergence back with
+ * every other field carried over unchanged: `sha` moves to `head`
+ * when there is one to report (an unmirrored head is new information
+ * about the branch, the same reading C5 gives its own push), and
+ * `serviceSha` never changes here — this write is never the
+ * service's own. Best-effort: never stops the caller from still
+ * throwing or backing the message off. */
+async function writeDivergence(
+  marker: VersionMarker,
+  message: MirrorMessageBody,
+  head: string | null,
+  divergence: MirrorDivergence,
+): Promise<void> {
+  try {
+    const existing = await marker.read(message.owner, message.repo);
+    await marker.write(message.owner, message.repo, {
+      sha: head ?? existing?.sha ?? "",
+      // An unmirrored head is new information about the branch
+      // (`head` given): the same reading C5 gives its own push. No
+      // head to report (a retries-exhausted failure) changes nothing
+      // about the branch, so `writtenAt` stays as it was.
+      writtenAt:
+        head !== null ? divergence.at : (existing?.writtenAt ?? divergence.at),
+      serviceSha: existing?.serviceSha ?? null,
+      unexpected: divergence,
+    });
+  } catch (err) {
+    console.error(
+      "divergence report failed:",
+      err instanceof Error ? err.message : String(err),
+    );
+  }
 }
 
 async function readOptional(

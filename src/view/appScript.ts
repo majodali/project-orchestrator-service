@@ -22,8 +22,13 @@
  *   interval — C5 removed it, the one GitHub read an open page used to
  *   cause on its own (criterion 6's "zero" target, now exact).
  * - When the marker names an unexpected commit (`unexpected`, C5) not
- *   yet shown, a banner names its SHA and the owned paths it touched,
- *   left until a later poll answers a different one or none.
+ *   yet shown, a banner names its SHA and the owned paths it touched;
+ *   when it instead names a divergence the mirror found (`unexpected`
+ *   with a `kind`, node P2-N192) — a branch head the service did not
+ *   write, or a version it could not mirror after its stated retries —
+ *   the banner names the commit and paths, or the version and the
+ *   error, the same way. Left until a later poll answers a different
+ *   one or none.
  * - When the answered SHA differs from the page's own `data-sha`, it
  *   fetches the skeleton (`data-tree-base`, node P5-N020, X3) rather
  *   than the whole page and patches each existing row's gutter mark
@@ -1177,11 +1182,43 @@ export const VIEW_APP_SCRIPT = `(function () {
     }
   }
 
-  /** An unexpected commit the marker names (node P2-N025, C5):
-   * \`{sha, at, paths}\`, or falsy to clear a banner a previous poll
-   * showed (the service's own next write clears the marker's own
+  /** The marker's \`unexpected\` field is told apart by \`kind\`
+   * (src/marker/s3Marker.ts): absent, it is C5's own \`UnexpectedCommit\`
+   * (\`{sha, at, paths}\`); with \`kind: "unmirrored-head"\` or
+   * \`"mirror-failed"\`, it is the mirror's \`MirrorDivergence\`
+   * (node P2-N192), which names a \`commit\` (not a \`sha\`), or, on a
+   * mirror failure, no commit or paths at all. One key per shape, so
+   * the banner reads correctly whichever one a poll answers. */
+  function unexpectedKey(info) {
+    if (info.kind === "mirror-failed") return "mirror-failed:" + info.version;
+    if (info.kind === "unmirrored-head") return "unmirrored-head:" + info.commit;
+    return "push:" + info.sha;
+  }
+
+  function unexpectedText(info) {
+    if (info.kind === "mirror-failed") {
+      return (
+        "Version " +
+        info.version +
+        " could not be mirrored: " +
+        info.error
+      );
+    }
+    var sha = info.kind === "unmirrored-head" ? info.commit : info.sha;
+    return (
+      "An unexpected commit, " +
+      sha.slice(0, 7) +
+      ", changed " +
+      info.paths.join(", ") +
+      " directly on GitHub, not through this service."
+    );
+  }
+
+  /** An unexpected commit or divergence the marker names (node
+   * P2-N025, C5; node P2-N192), or falsy to clear a banner a previous
+   * poll showed (the service's own next write clears the marker's own
    * field the same way, src/marker/s3Marker.ts). One banner, kept or
-   * removed by \`data-unexpected-sha\` so a repeated poll answering the
+   * removed by \`data-unexpected-key\` so a repeated poll answering the
    * same one does not duplicate it. */
   function applyUnexpected(info) {
     var shown = document.querySelector("[data-unexpected-alert]");
@@ -1189,7 +1226,8 @@ export const VIEW_APP_SCRIPT = `(function () {
       if (shown && shown.parentNode) shown.parentNode.removeChild(shown);
       return;
     }
-    if (shown && shown.getAttribute("data-unexpected-sha") === info.sha) return;
+    var key = unexpectedKey(info);
+    if (shown && shown.getAttribute("data-unexpected-key") === key) return;
     if (!shown) {
       var main = document.querySelector("main");
       if (!main) return;
@@ -1198,13 +1236,8 @@ export const VIEW_APP_SCRIPT = `(function () {
       shown.setAttribute("data-unexpected-alert", "");
       main.insertBefore(shown, main.firstChild);
     }
-    shown.setAttribute("data-unexpected-sha", info.sha);
-    shown.textContent =
-      "An unexpected commit, " +
-      info.sha.slice(0, 7) +
-      ", changed " +
-      info.paths.join(", ") +
-      " directly on GitHub, not through this service.";
+    shown.setAttribute("data-unexpected-key", key);
+    shown.textContent = unexpectedText(info);
   }
 
   /** The main poll via \`versionPath()\` (the Lambda route, same as
