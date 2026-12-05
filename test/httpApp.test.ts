@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../src/httpApp.js";
 import { githubRateLimitTrackerForTests } from "../src/planRegister/defaultFetcher.js";
+import { getServiceIdentity } from "../src/serviceInfo.js";
 
 /**
  * Integration test for the reachability slice (chunk 1 child B,
@@ -55,11 +56,32 @@ describe("GET /health", () => {
     const body = (await res.json()) as {
       status: string;
       service: string;
+      commit: string;
       githubRateLimit: unknown;
     };
     expect(body.status).toBe("ok");
     expect(body.service).toBe("project-orchestrator-service");
     expect(body.githubRateLimit).toBeNull();
+    // node P2-N229, criterion 15: the same value `service_identity`
+    // answers, no plan state alongside it.
+    expect(body.commit).toBe(getServiceIdentity().commit);
+    expect(Object.keys(body).sort()).toEqual(
+      ["status", "service", "version", "commit", "githubRateLimit"].sort(),
+    );
+  });
+
+  it("carries the build commit set from the environment (node P2-N229, criterion 15)", async () => {
+    const before = process.env.SERVICE_COMMIT;
+    process.env.SERVICE_COMMIT = "abc123def456";
+    try {
+      const app = createApp();
+      const res = await app.request("/health");
+      const body = (await res.json()) as { commit: string };
+      expect(body.commit).toBe("abc123def456");
+    } finally {
+      if (before === undefined) delete process.env.SERVICE_COMMIT;
+      else process.env.SERVICE_COMMIT = before;
+    }
   });
 
   it("carries the GitHub rate limit as last seen, without a call of its own (node P2-N179, criterion 5)", async () => {
