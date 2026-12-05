@@ -10,6 +10,7 @@
  */
 
 import { childrenOf, nodesById, openTaskByNode, pausedBy } from "./check.js";
+import { assertFenceAssignable } from "./fences.js";
 import {
   lastCloseTimestamp,
   type FiredLine,
@@ -109,6 +110,80 @@ export function openParkedDecisions(state: State, nodeId: string): Decision[] {
   return state.decisions.filter(
     (d) => d.node === nodeId && d.chosen === null && d.parked === true,
   );
+}
+
+/** The two values a node's `mergeRule` or the project's own setting
+ * may hold (docs/process/merging.md). */
+export type MergeRule = "on-green" | "owner-approves";
+
+const MERGE_RULES: readonly MergeRule[] = ["on-green", "owner-approves"];
+
+/** `orchestration/orchestrator.json`'s own `mergeRule` setting,
+ * parsed from its text (P6-N008, "The setting"): absent, or a file
+ * that does not exist (`text === null`), means `on-green`; a file
+ * that does not parse as JSON, or whose top-level `mergeRule` is
+ * anything but the two named values, is refused naming what was
+ * found — no read falls back to a default (RU-013, F1). */
+export function parseMergeRuleSetting(text: string | null): MergeRule {
+  if (text === null) return "on-green";
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (err) {
+    throw new NotFoundError(
+      `orchestration/orchestrator.json is not JSON: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new NotFoundError(
+      "orchestration/orchestrator.json is not a JSON object",
+    );
+  }
+  const value = (raw as Record<string, unknown>).mergeRule;
+  if (value === undefined) return "on-green";
+  if (MERGE_RULES.includes(value as MergeRule)) return value as MergeRule;
+  throw new NotFoundError(
+    `orchestration/orchestrator.json's mergeRule is ${JSON.stringify(value)}; must be "on-green" or "owner-approves"`,
+  );
+}
+
+/** The merge rule that actually governs a node (P6-N008, "The
+ * effective rule"): the node's own value, else the project's
+ * setting, else `on-green`. Pure, so `mutations.ts` and `check.ts`
+ * can call it without I/O; a caller that has not read the setting
+ * leaves it out, which can only under-report a deferral, never merge
+ * one that should have waited. */
+export function effectiveMergeRule(node: Node, setting?: MergeRule): MergeRule {
+  return node.mergeRule ?? setting ?? "on-green";
+}
+
+/** What defers a node's done move and merge, in order: each of its
+ * own open parked decisions, then the merge rule when it is
+ * `owner-approves` (P6-N008, "deferredCauses"; replaces
+ * `openParkedDecisions` at every seam that used to read it alone,
+ * F4). Empty when nothing defers it. */
+export function deferredCauses(
+  state: State,
+  node: Node,
+  setting?: MergeRule,
+): string[] {
+  const causes: string[] = [];
+  const parked = openParkedDecisions(state, node.id);
+  if (parked.length > 0) {
+    causes.push(
+      `parked decision(s) ${parked.map((d) => d.id).join(", ")} open on ${node.id}`,
+    );
+  }
+  if (effectiveMergeRule(node, setting) === "owner-approves") {
+    causes.push(`the merge rule owner-approves on ${node.id}`);
+  }
+  return causes;
+}
+
+/** `deferredCauses`' stable reason text, named so a test and a
+ * refusal can both read it (P6-N008, criterion 9). */
+export function deferredReason(causes: readonly string[]): string {
+  return `held for: ${causes.join("; ")}`;
 }
 
 /**
@@ -624,6 +699,7 @@ export function scopeOf(node: Node): string {
     outcome: node.outcome,
     parent: node.parent,
     repository: node.repository,
+    fence: node.fence ?? null,
     after: node.after,
     docs: node.docs,
   });
@@ -806,11 +882,22 @@ export interface CloseInput {
    * offers next: `execute` or `break down`. A `specify` step closing
    * `closed` must give it (design 1). */
   next?: Node["nextStep"];
+  /** The node's fence, delivered at a `specify` step's close with
+   * status `closed`, as `docs` and `next` are (P6-N005, child A2).
+   * Refused when the name is not in the registry, or its resolved
+   * `roles` omit `implementer`. */
+  fence?: string | null;
   session?: string;
   /** The files or the report this task showcases (P5-N056): titles
    * and paths only, checked against the pull request's tree by the
    * caller before this runs — this records whatever it is given. */
   showcase?: Task["showcase"];
+  /** What a verify close found (P6-N011, criterion 7): checked
+   * against the project's finding-kind set by the caller before this
+   * runs, since that set is a settings read this pure function
+   * cannot do — this records whatever it is given and refuses only
+   * the step. */
+  findings?: Task["findings"];
 }
 
 export interface CloseResult {
@@ -838,6 +925,7 @@ export function closeTask(
   today: string,
   timestamp: string,
   nextDecisionId: (state: State) => string,
+  setting?: MergeRule,
 ): CloseResult {
   const task = state.tasks.find((t) => t.id === input.taskId);
   if (!task) throw new NotFoundError(`no task ${input.taskId}`);
@@ -855,6 +943,11 @@ export function closeTask(
       "a specify step closing closed must give `next`, `execute` or `break down`: what the node offers once specified",
     );
   }
+  if (input.findings !== undefined && task.step !== "verify") {
+    throw new NotFoundError(
+      `refused: findings are only for a verify close, not ${task.step}. Nothing was committed.`,
+    );
+  }
 
   let status = input.status;
   let summary = input.summary;
@@ -866,7 +959,7 @@ export function closeTask(
     // The prefix must not push a summary that fitted past the limit,
     // or the write itself is refused (invariant on a task's summary).
     summary = fitWords(
-      `Scope changed during ${task.id}: the node's title, outcome, parent, repository, dependencies or documents differ from its base commit. Given status ${input.status}: ${input.summary}`,
+      `Scope changed during ${task.id}: the node's title, outcome, parent, repository, fence, dependencies or documents differ from its base commit. Given status ${input.status}: ${input.summary}`,
       SUMMARY_MAX_WORDS,
     );
     stop = `scope changed during ${task.id}; the owner confirms the result and lifts the hold`;
@@ -884,6 +977,7 @@ export function closeTask(
   if (input.pr !== undefined) task.pr = input.pr;
   if (input.ref !== undefined) task.ref = input.ref;
   if (input.showcase !== undefined) task.showcase = input.showcase;
+  if (input.findings !== undefined) task.findings = input.findings;
   if (input.tokensIn !== undefined) task.tokens.in = input.tokensIn;
   if (input.tokensOut !== undefined) task.tokens.out = input.tokensOut;
   if (
@@ -938,15 +1032,22 @@ export function closeTask(
     ) {
       node.nextStep = input.next;
     }
+    if (task.step === "specify" && input.fence !== undefined) {
+      assertFenceAssignable(state, input.fence);
+      node.fence = input.fence;
+    }
     // A verification's questions go on the node it verified: its own
     // check node is done now, and hidden. Opened before `closeOut`, so
     // a parked ask here is on the state a parked-decision check in
     // `closeOut` itself reads (P6-N010, criterion 3).
     const on = verifies ?? node;
     openAsks(on);
-    moved.push(...closeOut(state, node, task, today));
+    const closed = closeOut(state, node, task, today, setting);
+    moved.push(...closed.moved);
     if (decisions.length > 0) {
       stop = `${decisions.join(", ")} opened on ${on.id}; the owner answers in the view${on.stage === "done" ? "" : " before the next step"}`;
+    } else if (closed.stop) {
+      stop = closed.stop;
     }
   } else if (verifies !== undefined && status === "blocked") {
     // A failed verification. The hold on the check node is what hands
@@ -998,33 +1099,37 @@ export function closeTask(
   };
 }
 
-/** The move a closed step makes (the table in the plan). */
+/** The move a closed step makes (the table in the plan), and, when it
+ * defers a verify close rather than finishing the node, the `stop`
+ * that hands the session back to the owner (P6-N008, criterion 5: a
+ * deferred verify close answered none). */
 function closeOut(
   state: State,
   node: Node,
   task: Task,
   today: string,
-): string[] {
+  setting?: MergeRule,
+): { moved: string[]; stop?: string } {
   const children = childrenOf(state);
   switch (task.step) {
     case "plan":
       if (node.stage === "identified") {
         node.stage = "planned";
-        return [`${node.id} planned`];
+        return { moved: [`${node.id} planned`] };
       }
-      return [];
+      return { moved: [] };
     case "specify":
       if (node.stage === "planned") {
         node.stage = "specified";
-        return [`${node.id} specified`];
+        return { moved: [`${node.id} specified`] };
       }
-      return [];
+      return { moved: [] };
     case "break down":
       if (node.stage === "specified" || node.stage === "executing") {
         node.stage = "broken-down";
-        return [`${node.id} broken-down`];
+        return { moved: [`${node.id} broken-down`] };
       }
-      return [];
+      return { moved: [] };
     case "execute": {
       if (node.stage === "verifying") {
         // The rework: the failed check node gets a new round.
@@ -1034,34 +1139,35 @@ function closeOut(
           c.stage = "specified";
           out.push(`${c.id} specified again`);
         }
-        return out;
+        return { moved: out };
       }
       if (node.stage === "specified" || node.stage === "executing") {
         const check = enterVerifying(state, node);
-        return [`${node.id} verifying, check node ${check.id}`];
+        return { moved: [`${node.id} verifying, check node ${check.id}`] };
       }
-      return [];
+      return { moved: [] };
     }
     case "verify": {
-      if (node.kind !== "check") return [];
+      if (node.kind !== "check") return { moved: [] };
       const byId = nodesById(state);
       const parent = node.parent === null ? undefined : byId.get(node.parent);
-      if (!parent) return [];
-      // A parked decision on the verified node defers the done move
-      // and the merge together (P6-N010, F2, criterion 3): the check
-      // node is held `gated`, naming each, and the parent stays
-      // `verifying` until the last one closes (criterion 4).
-      const parked = openParkedDecisions(state, parent.id);
-      if (parked.length > 0) {
-        node.hold = {
-          kind: "gated",
-          reason: `parked decision(s) ${parked.map((d) => d.id).join(", ")} open on ${parent.id}`,
-        };
-        return [
-          `${node.id} held gated, parked decision(s) ${parked.map((d) => d.id).join(", ")}`,
-        ];
+      if (!parent) return { moved: [] };
+      // A parked decision or an owner-approves merge rule on the
+      // verified node defers the done move and the merge together
+      // (P6-N008, criterion 5; P6-N010, F2, criterion 3): the check
+      // node is held `gated`, naming each cause, and the parent stays
+      // `verifying` until none remains (criterion 4).
+      const causes = deferredCauses(state, parent, setting);
+      if (causes.length > 0) {
+        const reason = deferredReason(causes);
+        node.hold = { kind: "gated", reason };
+        const stop =
+          effectiveMergeRule(parent, setting) === "owner-approves"
+            ? `${parent.id} is verified and waits for your accept (merge rule owner-approves)`
+            : `${parent.id} is verified and waits for the owner: ${reason}`;
+        return { moved: [`${node.id} held gated, ${reason}`], stop };
       }
-      return completeNode(state, parent, today);
+      return { moved: completeNode(state, parent, today) };
     }
   }
 }
@@ -1082,10 +1188,25 @@ export interface AddInput {
   stage?: "identified" | "planned" | "specified";
   start?: Node["start"];
   note?: string;
+  /** The fence this node's work is checked against, by name, or null
+   * (the default): a `break down` step may enter a child `specified`
+   * with its fence already set (P6-N005, child A2). Refused when the
+   * name is not in the registry, or its resolved `roles` omit
+   * `implementer`. */
+  fence?: string | null;
   /** The run's stop condition (docs/process/runs.md): refused with a
    * budgeted ancestor, naming it (P6-N010, criterion 6) — a brand new
    * node has no descendants yet to carry one of its own. */
   budget?: Node["budget"];
+  /** The node's own merge rule, past the project's setting (D433): a
+   * fresh node carries no `mergeRule` unless this names one, and
+   * `owner-approves` is the only value a task alone may give it. */
+  mergeRule?: Node["mergeRule"];
+  /** The open task this add is part of, when there is one: like
+   * `node_update`, only `owner-approves` may be set under a task
+   * alone (D433). */
+  task?: string;
+  ownerInstruction?: string;
   session?: string;
 }
 
@@ -1094,6 +1215,7 @@ export function addNode(
   state: State,
   input: AddInput,
 ): { node: Node; event: WriteEvent } {
+  assertFenceAssignable(state, input.fence);
   let line: string;
   let parentMoved = "";
   let parentRepository: string | null = null;
@@ -1138,8 +1260,22 @@ export function addNode(
     docs: input.docs ?? { plan: null, spec: null },
     done: null,
     note: input.note ?? null,
+    ...(input.fence !== undefined ? { fence: input.fence } : {}),
     ...(input.budget !== undefined ? { budget: input.budget } : {}),
+    ...(input.mergeRule !== undefined ? { mergeRule: input.mergeRule } : {}),
   };
+  if (
+    node.mergeRule !== undefined &&
+    node.mergeRule !== "owner-approves" &&
+    input.task !== undefined
+  ) {
+    // A session under a task may only raise the bar (D433): node_add
+    // may set owner-approves under a task alone; on-green needs the
+    // owner's instruction or the view.
+    throw new NotFoundError(
+      "refused: a new node's merge rule may only be raised under a task; on-green needs the owner's instruction or the view. Nothing was committed.",
+    );
+  }
   if (node.budget !== undefined) {
     // A fresh node has no descendants of its own yet; only its
     // ancestors can already carry a budget (P6-N010, criterion 6).
@@ -1258,15 +1394,20 @@ export function mergesAtClose(
   state: State,
   task: Task,
   pr: string | null,
+  setting?: MergeRule,
 ): string[] {
   if (task.step === "execute") return [];
   if (task.step === "verify") {
     const check = state.nodes.find((n) => n.id === task.node);
     if (!check || check.kind !== "check" || check.parent === null) return [];
-    // A parked decision on the verified node defers the merge along
-    // with the done move (P6-N010, F2, criterion 3): both wait for it
-    // to close.
-    if (openParkedDecisions(state, check.parent).length > 0) return [];
+    const parent = state.nodes.find((n) => n.id === check.parent);
+    // A parked decision or an owner-approves merge rule on the
+    // verified node defers the merge along with the done move
+    // (P6-N008, criterion 5; P6-N010, F2, criterion 3): both wait for
+    // every deferring cause to clear.
+    if (parent && deferredCauses(state, parent, setting).length > 0) {
+      return [];
+    }
     return pullRequestsOf(state, check.parent);
   }
   return pr === null ? [] : [pr];

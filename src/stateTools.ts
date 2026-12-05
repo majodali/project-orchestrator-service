@@ -18,7 +18,7 @@ import {
   type Finding,
 } from "./model/check.js";
 import { originsOfDecisions } from "./model/decisionOrigins.js";
-import { addFence } from "./model/fences.js";
+import { addFence, insideFence, resolveFence } from "./model/fences.js";
 import {
   COST_SOURCES,
   DECISION_SUMMARY_MAX_CHARS,
@@ -32,6 +32,7 @@ import {
   holdSchema,
   nodeSchema,
   showcaseSchema,
+  findingsSchema,
   type Decision,
   type Node,
   type State,
@@ -42,14 +43,18 @@ import {
   candidates,
   closeStale,
   closeTask,
+  completeNode,
   describeUnavailable,
+  effectiveMergeRule,
   expectedHeads,
   failedCheckNode,
   mergesAtClose,
   nextDecisionId,
   nextTaskId,
   offerOn,
+  openParkedDecisions,
   openTask,
+  parseMergeRuleSetting,
   pullRequestsOf,
   recordCost,
   removeNode,
@@ -63,6 +68,7 @@ import {
   supersededPullRequestsOf,
   type CloseInput,
   type CloseResult,
+  type MergeRule,
   type OpenResult,
   type RemoveResult,
 } from "./model/loop.js";
@@ -70,8 +76,10 @@ import { buildEnvelope } from "./model/claimEnvelope.js";
 import { closeDecision, updateNode } from "./model/mutations.js";
 import {
   NotFoundError,
+  ResetStateInvalidError,
   StateStore,
   StateUnreadableError,
+  WriteAttemptsExhaustedError,
   WriteRefusedError,
   type WriteEvent,
   type WriteResult,
@@ -88,6 +96,7 @@ import {
   isGithubAllowanceLow,
 } from "./planRegister/defaultFetcher.js";
 import { getDefaultVersionMarker } from "./marker/default.js";
+import { getDefaultHeldStateWriter } from "./heldState/default.js";
 import { GithubRateLimitExceededError } from "./planRegister/githubRateLimit.js";
 import {
   flushPendingCheckSkips,
@@ -106,7 +115,9 @@ import {
   appendMergeRefusalLine,
   ensureMerged,
   mergeRefusalRawText,
+  type ChangedFile,
   type PullRequests,
+  type PullRequestState,
 } from "./planRegister/pullRequests.js";
 import type {
   PullRequestDetails,
@@ -122,14 +133,21 @@ import {
   type PreviewDeploy,
 } from "./previewDeploys.js";
 import {
+  isResettableProject,
+  loadResettableProjects,
+} from "./resettableProjects.js";
+import {
   boundReading,
   readPreview,
   type PreviewReadRuntime,
 } from "./previewReading.js";
 import { ANSWER_BUDGETS } from "./model/answerBudgets.js";
 import { GithubFetchError } from "./planRegister/registerFetcher.js";
+import { readSettingsText } from "./settingsFile.js";
 import { requirePendingDocs } from "./pendingDocs.js";
+import { appendMergeRuleFinishedLine } from "./mergeRuleJournal.js";
 import { defaultFireRuntime } from "./fire/default.js";
+import { parseMeasureSettings } from "./measure/settings.js";
 import { getFireToken } from "./fire/secrets.js";
 import {
   activePreviewReservation,
@@ -143,6 +161,9 @@ import {
   type PreviewReleasedLine,
   type PreviewReservedLine,
 } from "./fire/ledger.js";
+import { buildRunMeasures } from "./model/runMeasures.js";
+import { reduceRunMeasures } from "./model/runFiguresBudget.js";
+import { VIEW_SESSION } from "./view/parts.js";
 import {
   appendMergeWatchLines,
   runFireCheck,
@@ -184,8 +205,9 @@ import {
   type CheckKind,
 } from "./model/deferredChecks.js";
 import {
+  hashArgs,
   idempotentResultLine,
-  matchingIdempotentResult,
+  latestIdempotentResultLine,
   parseIdempotentResults,
 } from "./model/idempotency.js";
 
@@ -300,9 +322,15 @@ export function describeError(err: unknown): string {
   if (err instanceof StateUnreadableError) {
     return `${err.message}; fix the file by hand before any tool can write.\n${findingsText(err.findings)}`;
   }
+  if (err instanceof ResetStateInvalidError) {
+    return `refused: ${err.message}; nothing was committed.\n${findingsText(err.findings)}`;
+  }
   if (err instanceof NotFoundError) return err.message;
+  if (err instanceof WriteAttemptsExhaustedError) {
+    return `refused: ${err.message}`;
+  }
   if (err instanceof GitConflictError) {
-    return `${err.message}; the write was retried once and the branch moved again. Read and try again.`;
+    return `${err.message}; the write was retried and the branch kept moving. Read and try again.`;
   }
   if (err instanceof GithubAppNotConfiguredError) return err.message;
   if (err instanceof GithubRateLimitExceededError) return err.message;
@@ -453,6 +481,26 @@ function nodeDetail(n: Node, cls: string): Record<string, unknown> {
   };
 }
 
+/** The changed files of an execute close's pull request that lie
+ * outside a resolved fence (P6-N005, child A2): a rename's two paths
+ * are judged separately, each counted once. */
+function outsideFenceFiles(
+  files: ChangedFile[],
+  resolved: ReturnType<typeof resolveFence>,
+): string[] {
+  const outside = new Set<string>();
+  for (const f of files) {
+    if (!insideFence(f.filename, resolved)) outside.add(f.filename);
+    if (
+      f.previousFilename !== undefined &&
+      !insideFence(f.previousFilename, resolved)
+    ) {
+      outside.add(f.previousFilename);
+    }
+  }
+  return [...outside];
+}
+
 function today(now: () => Date): string {
   return now().toISOString().slice(0, 10);
 }
@@ -554,6 +602,8 @@ export function registerStateTools(
         writer: getDefaultGitWriter(owner, repo),
         now,
         marker: getDefaultVersionMarker(),
+        held: getDefaultHeldStateWriter(),
+        getRemainingTimeMs: options.getRemainingTimeMs,
       });
     })();
 
@@ -570,6 +620,45 @@ export function registerStateTools(
       const { owner, repo } = requireProject();
       return getDefaultPullRequestDetails(owner, repo);
     })();
+
+  /** `orchestration/orchestrator.json`'s `fenceRequired` at the
+   * project's current head (P6-N005, child A2, criterion 15): false,
+   * the default, when the file is absent, unreadable or does not
+   * carry the key. Read before a `node_add` at stage `specified` or a
+   * `specify` step's `task_close`, neither of which may leave the
+   * node without a fence when it is true. */
+  const isFenceRequired = async (): Promise<boolean> => {
+    let text: string | null;
+    try {
+      text = await store().readOrchestratorSettingsAt(await store().headSha());
+    } catch {
+      return false;
+    }
+    if (text === null) return false;
+    try {
+      return (
+        (JSON.parse(text) as { fenceRequired?: unknown }).fenceRequired === true
+      );
+    } catch {
+      return false;
+    }
+  };
+
+  /** The `measure` section of `orchestration/orchestrator.json` at the
+   * project's current head (P6-N011, child A): the defaults when the
+   * file is absent, unreadable or malformed. Read before a `verify`
+   * close carrying findings, to check each kind against the set the
+   * project fixes. */
+  const measureSettings = async () => {
+    try {
+      const text = await store().readOrchestratorSettingsAt(
+        await store().headSha(),
+      );
+      return parseMeasureSettings(text);
+    } catch {
+      return parseMeasureSettings(null);
+    }
+  };
 
   const previewDispatch = (): PreviewDispatch =>
     options.previewDispatch ??
@@ -667,19 +756,10 @@ export function registerStateTools(
       const after = await store().readStateAt(sha.sha);
       if (before.state === null || after.state === null) return true;
       if (!after.state.nodes.some((n) => n.budget !== undefined)) return true;
-      const settingsText = await (async () => {
-        try {
-          return await runtime!.settingsReader.readFileAtSha(
-            sha.sha,
-            "orchestration/orchestrator.json",
-          );
-        } catch (err) {
-          if (err instanceof GithubFetchError && err.status === 404) {
-            return null;
-          }
-          throw err;
-        }
-      })();
+      const settingsText = await readSettingsText(
+        runtime!.settingsReader,
+        sha.sha,
+      );
       await runDoneEndCheck(store(), sha.sha, before.state, after.state, {
         watchSettings: parseWatchSettings(settingsText),
         getMailboxComments: runtime.getMailboxComments,
@@ -834,18 +914,23 @@ export function registerStateTools(
     }
     if (!runtime) return null;
     try {
-      const text = await runtime.settingsReader.readFileAtSha(
-        sha,
-        "orchestration/orchestrator.json",
+      return parseTriagerSettings(
+        await readSettingsText(runtime.settingsReader, sha),
       );
-      return parseTriagerSettings(text);
-    } catch (err) {
-      if (err instanceof GithubFetchError && err.status === 404) {
-        return parseTriagerSettings(null);
-      }
+    } catch {
       return null;
     }
   };
+
+  /** The merge rule setting at one commit (P6-N008, "The setting"):
+   * read through the store, which answers the file's text or null at
+   * a 404 only — anything else, and `parseMergeRuleSetting`'s own
+   * refusal on a malformed value, is thrown, never swallowed into a
+   * default (RU-013, F1). Unlike the triager's, fire's and watch's
+   * own settings readers, there is no disabled fallback here: a
+   * caller that cannot resolve a real answer must not guess one. */
+  const readMergeRuleSettingAt = async (sha: string): Promise<MergeRule> =>
+    parseMergeRuleSetting(await store().readSettingsAt(sha));
 
   /** Runs one post-commit check by name, against one write's `sha` and
    * `parentSha` (the write that just committed, or an earlier one this
@@ -957,23 +1042,29 @@ export function registerStateTools(
     }
   };
 
-  /** `writeResult`, with every post-commit check run first — fire, the
-   * watch check, the run-done check and the triager check — bounded by
-   * the caller's own remaining time (P2-N171, criterion 1): the answer
-   * below is built the moment the commit itself is in (`result` is
-   * already final), never held for a check that is still running.
-   * Whatever does not finish in time, or fails, is named in one
-   * `checks-deferred` line (criterion 2) that a later write's own
-   * checks resume — `resumeDeferredChecks` above. Every write tool but
-   * `task_cost` returns through this: a task's measured cost never
-   * moves a node's stage, so no step is ever newly offered by it and
-   * nothing it touches can make a watch or the triager's own events
-   * come true either. */
+  /** `writeResult`, recorded to the idempotency ledger at once
+   * (P2-N206 criterion 1, `recordIdempotentResult`) and only then
+   * handed every post-commit check — fire, the watch check, the
+   * run-done check and the triager check — bounded by the caller's own
+   * remaining time (P2-N171, criterion 1): the answer is built, and
+   * recorded, the moment the commit itself is in (`result` is already
+   * final), never held for a check that is still running, and never
+   * the thing still waiting on those checks either. Whatever does not
+   * finish in time, or fails, is named in one `checks-deferred` line
+   * (criterion 2) that a later write's own checks resume —
+   * `resumeDeferredChecks` above. Every write tool but `task_cost`
+   * returns through this: a task's measured cost never moves a node's
+   * stage, so no step is ever newly offered by it and nothing it
+   * touches can make a watch or the triager's own events come true
+   * either (`task_cost` calls `recordIdempotentResult` itself). */
   const afterWrite = async (
     result: WriteResult,
     extra: Record<string, unknown>,
     session?: string,
+    idempotency?: Idempotency,
   ): Promise<ToolResult> => {
+    const final = writeResult(result, extra);
+    await recordIdempotentResult(idempotency, final);
     await resumeDeferredChecks();
     const sha = {
       sha: result.sha,
@@ -1009,7 +1100,7 @@ export function registerStateTools(
         console.error("checks-deferred append failed:", describeError(err));
       }
     }
-    return writeResult(result, extra);
+    return final;
   };
 
   /** A write to nodes or decisions by a session: under an open task,
@@ -1043,59 +1134,107 @@ export function registerStateTools(
     }
   };
 
+  /** An open write's own idempotency identity, carried from
+   * `withIdempotency` down to `afterWrite` (or, for `task_cost`,
+   * `recordIdempotentResult` directly): the tool and key the caller
+   * gave, and `argsHash` of everything else in its call. */
+  type Idempotency = { tool: string; key: string; argsHash: string };
+
+  /** `Idempotency` for `afterWrite`, or `undefined` with no key — the
+   * call site's own small bit of plumbing between `withIdempotency`'s
+   * `argsHash` and `afterWrite`'s fourth argument. */
+  const idempotencyFor = (
+    tool: string,
+    key: string | undefined,
+    argsHash: string | undefined,
+  ): Idempotency | undefined =>
+    key === undefined ? undefined : { tool, key, argsHash: argsHash! };
+
+  /** Records `final`'s own structured content to the idempotency
+   * ledger (P2-N206 criterion 1), one commit, right after the write it
+   * answers for has already landed — never only after the slow,
+   * best-effort post-commit checks (fire, watch, run-done, triager)
+   * have also run, the gap that let T733's answer go missing on
+   * eed3469 (P2-N206, the node's own note). A failure to append is
+   * logged, not thrown: a lookup miss here costs at most one needless
+   * resend, never a wrong answer, and never turns a successful write
+   * into a tool error. No-op with no `idempotency` (no key was given). */
+  const recordIdempotentResult = async (
+    idempotency: Idempotency | undefined,
+    final: ToolResult,
+  ): Promise<void> => {
+    if (idempotency === undefined) return;
+    try {
+      await store().appendJournalLine(
+        `${idempotency.tool}: idempotency key recorded`,
+        () =>
+          idempotentResultLine({
+            ts: timestamp(now),
+            tool: idempotency.tool,
+            key: idempotency.key,
+            argsHash: idempotency.argsHash,
+            result: final.structuredContent ?? {},
+          }),
+      );
+    } catch (err) {
+      console.error(
+        `idempotency record failed for ${idempotency.tool} ${idempotency.key}:`,
+        describeError(err),
+      );
+    }
+  };
+
   /** Wraps one write tool's whole call in its own `idempotencyKey`
-   * (P2-N171, criterion 3): with no key, `perform` just runs. With one,
-   * a matching, still-fresh `idempotent-result` line answers the first
-   * call's own result again, and `perform` never runs — `node_add`
-   * never adds a second node, nor does any other write tool repeat its
-   * commit. `perform`'s own success is recorded the same way right
-   * after it answers, for the next repeat to find; a failure to read
-   * or append that record is logged, not thrown — a lookup miss here
-   * costs at most one needless resend, never a wrong answer, and never
-   * turns a successful write into a tool error. */
+   * (P2-N171 criterion 3; P2-N206 criteria 1-2): with no key, `perform`
+   * just runs, given `undefined` in place of an `argsHash`. With one, a
+   * matching, still-fresh `idempotent-result` line naming the same
+   * `argsHash` (`hashArgs` of `input` minus `idempotencyKey` itself)
+   * answers the first call's own result again, and `perform` never
+   * runs — `node_add` never adds a second node, nor does any other
+   * write tool repeat its commit. The same key naming a line whose
+   * `argsHash` differs is a different call reusing the key: refused
+   * outright, never run and never answered from the old line. `perform`
+   * itself records its own result, immediately after its commit lands
+   * (`recordIdempotentResult`, called from `afterWrite` or, for
+   * `task_cost`, directly) — never here, and never only once `perform`
+   * has otherwise finished, so the record is never the one thing left
+   * waiting on the slow part of the answer. A failure to read the
+   * lookup itself is logged, not thrown — a lookup miss here costs at
+   * most one needless resend, never a wrong answer. */
   const withIdempotency = async (
     tool: string,
     key: string | undefined,
-    perform: () => Promise<ToolResult>,
+    input: Record<string, unknown>,
+    perform: (argsHash: string | undefined) => Promise<ToolResult>,
   ): Promise<ToolResult> => {
-    if (key === undefined) return perform();
+    if (key === undefined) return perform(undefined);
+    const argsOnly: Record<string, unknown> = { ...input };
+    delete argsOnly.idempotencyKey;
+    const argsHash = hashArgs(argsOnly);
     try {
       const headSha = await store().headSha();
       const journalText = await store().readJournalAt(headSha);
-      const cached = matchingIdempotentResult(
+      const latest = latestIdempotentResultLine(
         parseIdempotentResults(journalText),
         tool,
         key,
         now(),
       );
-      if (cached !== null) return ok(cached);
+      if (latest !== null) {
+        if (latest.argsHash !== undefined && latest.argsHash !== argsHash) {
+          return toolError(
+            `refused: the idempotency key ${JSON.stringify(key)} was already used for ${tool} with different arguments. Nothing was committed.`,
+          );
+        }
+        return ok(latest.result);
+      }
     } catch (err) {
       console.error(
         `idempotency lookup failed for ${tool} ${key}:`,
         describeError(err),
       );
     }
-    const result = await perform();
-    if (!result.isError && result.structuredContent) {
-      try {
-        await store().appendJournalLine(
-          `${tool}: idempotency key recorded`,
-          () =>
-            idempotentResultLine({
-              ts: timestamp(now),
-              tool,
-              key,
-              result: result.structuredContent!,
-            }),
-        );
-      } catch (err) {
-        console.error(
-          `idempotency record failed for ${tool} ${key}:`,
-          describeError(err),
-        );
-      }
-    }
-    return result;
+    return perform(argsHash);
   };
 
   server.registerTool(
@@ -1444,6 +1583,80 @@ export function registerStateTools(
   );
 
   server.registerTool(
+    "project_reset",
+    {
+      title: "Reset this project's state",
+      description:
+        "Overwrites this endpoint's own project — the state file, its " +
+        "three renderings and the journal, in one commit — with a complete " +
+        "state document given here (P2-N196). Outside the task loop: no " +
+        "task, no node. Never reads the project's own current state file, " +
+        "so it succeeds even when that file does not validate (D293's " +
+        "case). The current month's journal file ends up holding this " +
+        "reset's own state-written line alone; the previous month's file " +
+        "is emptied when it exists, never created when it does not. " +
+        "Refused, nothing committed: `repository` names a project other " +
+        "than this endpoint's own, naming both; this endpoint's own " +
+        "project is not in RESETTABLE_PROJECTS (absent or empty in " +
+        "production by default), naming it; or `state` fails to parse or " +
+        "check, naming the findings. No code here branches on a " +
+        "repository name (D067): everything repository-shaped comes from " +
+        "RESETTABLE_PROJECTS.",
+      inputSchema: {
+        repository: z
+          .string()
+          .regex(/^[\w.-]+\/[\w.-]+$/, "owner/repo")
+          .describe(
+            "The project this call means to reset: refused unless it is " +
+              "this endpoint's own project, naming both.",
+          ),
+        state: z
+          .string()
+          .min(1)
+          .describe(
+            "A complete state document — orchestration/state.json's own " +
+              "text, not a path to it.",
+          ),
+        session: z
+          .string()
+          .min(1)
+          .describe(
+            "Who is calling: recorded on the reset's own journal line.",
+          ),
+      },
+    },
+    async ({ repository, state, session }) =>
+      run(async () => {
+        const { owner, repo } = requireProject();
+        const own = `${owner}/${repo}`;
+        if (repository !== own) {
+          return toolError(
+            `refused: this endpoint's own project is ${own}, not ${repository}; ` +
+              "nothing was committed",
+          );
+        }
+        const loaded = loadResettableProjects();
+        if (!loaded.ok) {
+          return toolError(
+            `project_reset refused: ${loaded.missing.join("; ")}`,
+          );
+        }
+        if (!isResettableProject(loaded.projects, owner, repo)) {
+          return toolError(
+            `refused: ${own} is not in RESETTABLE_PROJECTS (required: ${own} ` +
+              `on the list; found: ${loaded.projects.length > 0 ? loaded.projects.join(", ") : "(empty)"}); nothing was committed`,
+          );
+        }
+        const result = await store().resetState(
+          `project_reset (${session})`,
+          state,
+          { session, note: `reset by ${session}` },
+        );
+        return writeResult(result, {});
+      }),
+  );
+
+  server.registerTool(
     "node_update",
     {
       title: "Update a node",
@@ -1489,6 +1702,17 @@ export function registerStateTools(
               "repository. Counts as the node's scope, like its title, outcome, " +
               "parent, dependencies and documents.",
           ),
+        fence: z
+          .string()
+          .regex(FENCE_NAME)
+          .nullable()
+          .optional()
+          .describe(
+            "The fence this node's work is checked against, by name, or null " +
+              "to clear it. Counts as the node's scope. Refused, naming the " +
+              "task, while an open execute task stands on this node: the " +
+              "fence is not the worker's to widen.",
+          ),
         note: z.string().nullable().optional(),
         after: z
           .array(nodeId)
@@ -1518,6 +1742,13 @@ export function registerStateTools(
           .describe(
             "The path a document will have once your task's pull request merges. The node's path is cleared now, so the pull request may move the file, and the new path is set when your task's node is done. Needs `task`, your open execute task. Not for your task's own node: that changes its scope.",
           ),
+        mergeRule: z
+          .enum(["on-green", "owner-approves"])
+          .nullable()
+          .optional()
+          .describe(
+            "Raises or clears the node's own merge rule, past the project's setting. A session under a task may only raise it to owner-approves; lowering it to on-green, or clearing it, needs the owner's instruction or the view. Not part of the node's scope.",
+          ),
         ...authorityFields,
         session: sessionField,
         idempotencyKey: idempotencyField,
@@ -1525,103 +1756,134 @@ export function registerStateTools(
     },
     async (input) =>
       run(() =>
-        withIdempotency("node_update", input.idempotencyKey, async () => {
-          let changes: string[] = [];
-          let merged: string[] = [];
-          let mergeCommits: Array<{ ref: string; sha: string }> = [];
-          let leftOut: Array<{ ref: string; replacedBy: string }> = [];
-          const paths = [input.docs?.plan, input.docs?.spec].filter(
-            (p): p is string => typeof p === "string",
-          );
-          if (paths.length > 0) {
-            // A path set now must be a file now, or the default branch
-            // would fail its check on the next commit.
-            const sha = await store().headSha();
-            for (const path of paths) {
-              if (!(await store().fileExistsAt(sha, path))) {
-                return toolError(
-                  `refused: ${path} is not a file on the default branch at ${sha}. Nothing was committed. To move a document, name its new path in docsOnMerge and move the file in your task's pull request.`,
-                );
+        withIdempotency(
+          "node_update",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            const mergeRuleSetting = await readMergeRuleSettingAt(
+              await store().headSha(),
+            );
+            let changes: string[] = [];
+            let merged: string[] = [];
+            let mergeCommits: Array<{ ref: string; sha: string }> = [];
+            let leftOut: Array<{ ref: string; replacedBy: string }> = [];
+            let finishedRule: MergeRule | undefined;
+            const paths = [input.docs?.plan, input.docs?.spec].filter(
+              (p): p is string => typeof p === "string",
+            );
+            if (paths.length > 0) {
+              // A path set now must be a file now, or the default branch
+              // would fail its check on the next commit.
+              const sha = await store().headSha();
+              for (const path of paths) {
+                if (!(await store().fileExistsAt(sha, path))) {
+                  return toolError(
+                    `refused: ${path} is not a file on the default branch at ${sha}. Nothing was committed. To move a document, name its new path in docsOnMerge and move the file in your task's pull request.`,
+                  );
+                }
               }
             }
-          }
-          // Done needs the node's pull requests merged. The merge runs as
-          // `write`'s step: only after the close has trialled clean
-          // against the invariants, and only once even if the branch
-          // moves and the write retries (P4-N073).
-          const step =
-            input.stage === "done"
-              ? async (state: State): Promise<void> => {
-                  await requirePendingDocs(
-                    store(),
-                    pullRequests,
+            // Done needs the node's pull requests merged. The merge runs as
+            // `write`'s step: only after the close has trialled clean
+            // against the invariants, and only once even if the branch
+            // moves and the write retries (P4-N073).
+            const step =
+              input.stage === "done"
+                ? async (state: State): Promise<void> => {
+                    await requirePendingDocs(
+                      store(),
+                      pullRequests,
+                      state,
+                      input.nodeId,
+                    );
+                    const ensured = await ensureMerged(
+                      pullRequests,
+                      pullRequestsOf(state, input.nodeId),
+                      undefined,
+                      expectedHeads(state, input.nodeId),
+                      supersededPullRequestsOf(state, input.nodeId),
+                    );
+                    merged = ensured.merged;
+                    mergeCommits = ensured.mergeCommits;
+                    leftOut = ensured.leftOut;
+                  }
+                : undefined;
+            let result: WriteResult;
+            try {
+              result = await guardedWrite(
+                input,
+                `${input.nodeId}: ${input.reason}`,
+                (state) => {
+                  const applied = updateNode(
                     state,
-                    input.nodeId,
+                    input,
+                    today(now),
+                    mergeRuleSetting,
                   );
-                  const ensured = await ensureMerged(
-                    pullRequests,
-                    pullRequestsOf(state, input.nodeId),
-                    undefined,
-                    expectedHeads(state, input.nodeId),
-                    supersededPullRequestsOf(state, input.nodeId),
-                  );
-                  merged = ensured.merged;
-                  mergeCommits = ensured.mergeCommits;
-                  leftOut = ensured.leftOut;
-                }
-              : undefined;
-          let result: WriteResult;
-          try {
-            result = await guardedWrite(
-              input,
-              `${input.nodeId}: ${input.reason}`,
-              (state) => {
-                const applied = updateNode(state, input, today(now));
-                changes = applied.changes;
-                return applied.event;
-              },
-              step,
-            );
-          } catch (err) {
-            if (err instanceof WriteRefusedError && merged.length > 0) {
-              throw new WriteRefusedError(err.findings, merged);
-            }
-            if (err instanceof NotMergeableError) {
-              await appendMergeRefusalLine(
-                store(),
-                err,
-                {
-                  node: input.nodeId,
-                  task: input.task ?? null,
-                  session: input.session ?? null,
+                  changes = applied.changes;
+                  if (input.stage === "done") {
+                    const n = state.nodes.find((x) => x.id === input.nodeId)!;
+                    finishedRule = effectiveMergeRule(n, mergeRuleSetting);
+                  }
+                  return applied.event;
                 },
+                step,
+              );
+            } catch (err) {
+              if (err instanceof WriteRefusedError && merged.length > 0) {
+                throw new WriteRefusedError(err.findings, merged);
+              }
+              if (err instanceof NotMergeableError) {
+                await appendMergeRefusalLine(
+                  store(),
+                  err,
+                  {
+                    node: input.nodeId,
+                    task: input.task ?? null,
+                    session: input.session ?? null,
+                  },
+                  now(),
+                );
+              }
+              throw err;
+            }
+            if (mergeCommits.length > 0) {
+              await appendMergeWatchLines(
+                store(),
+                mergeCommits,
+                input.nodeId,
+                input.task ?? null,
+                input.session ?? null,
+                now(),
+              );
+              await checkPullRequestWatches(
+                input.nodeId,
+                "pull request merged",
+              );
+            }
+            if (finishedRule === "owner-approves" && input.ownerInstruction) {
+              await appendMergeRuleFinishedLine(
+                store(),
+                input.nodeId,
+                "owner-approves",
+                "instruction",
                 now(),
               );
             }
-            throw err;
-          }
-          if (mergeCommits.length > 0) {
-            await appendMergeWatchLines(
-              store(),
-              mergeCommits,
-              input.nodeId,
-              input.task ?? null,
-              input.session ?? null,
-              now(),
+            return afterWrite(
+              result,
+              {
+                nodeId: input.nodeId,
+                changes,
+                ...(merged.length > 0 ? { merged } : {}),
+                ...(leftOut.length > 0 ? { leftOut } : {}),
+              },
+              input.session,
+              idempotencyFor("node_update", input.idempotencyKey, argsHash),
             );
-            await checkPullRequestWatches(input.nodeId, "pull request merged");
-          }
-          return afterWrite(
-            result,
-            {
-              nodeId: input.nodeId,
-              changes,
-              ...(merged.length > 0 ? { merged } : {}),
-              ...(leftOut.length > 0 ? { leftOut } : {}),
-            },
-            input.session,
-          );
-        }),
+          },
+        ),
       ),
   );
 
@@ -1954,6 +2216,7 @@ export function registerStateTools(
     includePullRequests = false,
     precomputedVerification?: PullRequestDetailsAnswer,
     outerFields: Record<string, unknown> = {},
+    mergeRuleSetting?: MergeRule,
   ): Promise<Record<string, unknown>> {
     const classes = classifyAll(state);
     const byId = new Map(state.nodes.map((n) => [n.id, n]));
@@ -1992,6 +2255,23 @@ export function registerStateTools(
           ? `https://github.com/${state.project}/blob/${sha}/${node.docs.spec}`
           : null,
       },
+      // The claim's answer, for `execute` and `verify` only (P6-N008,
+      // criterion 10): the effective rule, so a claim never has to
+      // read the setting itself to know whether its own done move and
+      // merge will wait on the owner. A verify step claims the check
+      // node, which never carries its own `mergeRule` (only a work
+      // node does): the rule that governs its close is the verified
+      // node's, its parent's.
+      ...(step === "execute" || step === "verify"
+        ? {
+            mergeRule: effectiveMergeRule(
+              step === "verify" && node.kind === "check" && node.parent
+                ? (byId.get(node.parent) ?? node)
+                : node,
+              mergeRuleSetting,
+            ),
+          }
+        : {}),
       ...(verification ? { pullRequests: verification } : {}),
     };
     return {
@@ -1999,6 +2279,13 @@ export function registerStateTools(
         ...node,
         class: classes.get(node.id),
         classLabel: NODE_CLASS_LABELS[classes.get(node.id)!],
+        // The node's own record is never reduced (D137, P2-N081): the
+        // fence's resolved `include`, `exclude` and `roles` go beside
+        // its name, not counted against the envelope's budget (P6-N005,
+        // child A2, criterion 16).
+        ...(node.fence
+          ? { fenceResolved: resolveFencePure(state, node.fence) }
+          : {}),
       },
       ...fixedFields,
       ...buildEnvelope(state, node.id, fixedFields, undefined, outerFields),
@@ -2162,6 +2449,7 @@ export function registerStateTools(
               candidates: candidateList,
               ...(firedFor !== undefined ? { firedFor } : {}),
             },
+            await readMergeRuleSettingAt(read.sha),
           ),
           candidates: candidateList,
         });
@@ -2209,80 +2497,87 @@ export function registerStateTools(
     },
     async (input) =>
       run(() =>
-        withIdempotency("task_open", input.idempotencyKey, async () => {
-          const preRead = await store().read();
-          if (preRead.state === null) {
-            return toolError(
-              `orchestration/state.json at ${preRead.sha} does not validate:\n${findingsText(preRead.findings)}`,
-            );
-          }
-          const { fired, firedSession, previewReserved, previewReleased } =
-            parseJournal(await store().readJournalAt(preRead.sha));
-          let opened: OpenResult | null = null;
-          let after: State | null = null;
-          const result = await store().write(
-            `${input.nodeId}: task opened`,
-            (state, { baseSha }) => {
-              opened = openTask(
-                state,
-                input,
-                nextTaskId(state),
-                timestamp(now),
-                baseSha,
-                fired,
-                firedSession,
+        withIdempotency(
+          "task_open",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            const preRead = await store().read();
+            if (preRead.state === null) {
+              return toolError(
+                `orchestration/state.json at ${preRead.sha} does not validate:\n${findingsText(preRead.findings)}`,
               );
-              after = state;
-              return opened.event;
-            },
-          );
-          const done = opened!;
-          const state = after!;
-          const node = state.nodes.find((n) => n.id === input.nodeId)!;
-          const verification =
-            input.step === "verify"
-              ? await verificationPullRequests(state, node, true)
-              : undefined;
-          return afterWrite(
-            result,
-            {
-              taskId: done.task.id,
-              moved: done.moved,
-              ...(await brief(
-                state,
-                node,
-                input.step,
-                [input.step],
-                done.task.role ?? "",
-                result.sha,
-                input.step === "verify",
-                verification,
-                {
-                  committed: true,
-                  branch: result.branch,
-                  sha: result.sha,
-                  parentSha: result.parentSha,
-                  warnings: result.warnings.map(
-                    (f) => `${f.subject ?? "-"}: ${f.message}`,
-                  ),
-                  taskId: done.task.id,
-                  moved: done.moved,
-                },
-              )),
-              ...(input.step === "verify"
-                ? ((await previewForVerify(
-                    state,
-                    node,
-                    verification,
-                    previewReserved,
-                    previewReleased,
-                    preRead.sha,
-                  )) ?? {})
-                : {}),
-            },
-            input.session,
-          );
-        }),
+            }
+            const { fired, firedSession, previewReserved, previewReleased } =
+              parseJournal(await store().readJournalAt(preRead.sha));
+            let opened: OpenResult | null = null;
+            let after: State | null = null;
+            const result = await store().write(
+              `${input.nodeId}: task opened`,
+              (state, { baseSha }) => {
+                opened = openTask(
+                  state,
+                  input,
+                  nextTaskId(state),
+                  timestamp(now),
+                  baseSha,
+                  fired,
+                  firedSession,
+                );
+                after = state;
+                return opened.event;
+              },
+            );
+            const done = opened!;
+            const state = after!;
+            const node = state.nodes.find((n) => n.id === input.nodeId)!;
+            const verification =
+              input.step === "verify"
+                ? await verificationPullRequests(state, node, true)
+                : undefined;
+            return afterWrite(
+              result,
+              {
+                taskId: done.task.id,
+                moved: done.moved,
+                ...(await brief(
+                  state,
+                  node,
+                  input.step,
+                  [input.step],
+                  done.task.role ?? "",
+                  result.sha,
+                  input.step === "verify",
+                  verification,
+                  {
+                    committed: true,
+                    branch: result.branch,
+                    sha: result.sha,
+                    parentSha: result.parentSha,
+                    warnings: result.warnings.map(
+                      (f) => `${f.subject ?? "-"}: ${f.message}`,
+                    ),
+                    taskId: done.task.id,
+                    moved: done.moved,
+                  },
+                  await readMergeRuleSettingAt(result.sha),
+                )),
+                ...(input.step === "verify"
+                  ? ((await previewForVerify(
+                      state,
+                      node,
+                      verification,
+                      previewReserved,
+                      previewReleased,
+                      preRead.sha,
+                    )) ?? {})
+                  : {}),
+              },
+              input.session,
+              idempotencyFor("task_open", input.idempotencyKey, argsHash),
+            );
+          },
+        ),
       ),
   );
 
@@ -2586,6 +2881,17 @@ export function registerStateTools(
           .describe(
             "What a `plan` or `specify` step closing `closed` says the node offers next. A `specify` step closing `closed` must give it.",
           ),
+        fence: z
+          .string()
+          .regex(FENCE_NAME)
+          .nullable()
+          .optional()
+          .describe(
+            "What a `specify` step closing `closed` delivers as the node's " +
+              "fence, by name, as it delivers `docs` and `next`. Refused when " +
+              "the name is not in the registry, or its resolved roles omit " +
+              "implementer.",
+          ),
         branch: z
           .string()
           .min(1)
@@ -2608,217 +2914,490 @@ export function registerStateTools(
               "is refused if it is absolute, leaves the repository, or is " +
               "not in the pull request's tree at its head.",
           ),
+        findings: findingsSchema
+          .optional()
+          .describe(
+            "What a verify close found: at most 20 entries, each a kind " +
+              "from the project's finding-kind set and one line of text " +
+              "of at most 200 characters. Refused on any step but verify, " +
+              "and when a kind is outside the set, naming the kind and " +
+              "the set. A close with none is accepted and counted as none.",
+          ),
         session: sessionField,
         idempotencyKey: idempotencyField,
       },
     },
     async (input) =>
       run(() =>
-        withIdempotency("task_close", input.idempotencyKey, async () => {
-          // The node's scope at the task's base commit, for the stop
-          // condition; a task from before the loop has no base. `base`
-          // is set once, at task_open, and never moves, so reading it
-          // ahead of `write` opens no window the way reading the task
-          // or the node for anything else would (P4-N073).
-          const base = await store().read();
-          const openTask = base.state?.tasks.find((t) => t.id === input.taskId);
-          let scopeAtBase: string | null = null;
-          if (openTask?.base) {
-            const atBase = await store().readStateAt(openTask.base);
-            const there = atBase.state?.nodes.find(
-              (n) => n.id === openTask.node,
+        withIdempotency(
+          "task_close",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            // The node's scope at the task's base commit, for the stop
+            // condition; a task from before the loop has no base. `base`
+            // is set once, at task_open, and never moves, so reading it
+            // ahead of `write` opens no window the way reading the task
+            // or the node for anything else would (P4-N073).
+            const base = await store().read();
+            const openTask = base.state?.tasks.find(
+              (t) => t.id === input.taskId,
             );
-            if (there) scopeAtBase = scopeOf(there);
-          }
-          // A mailbox is never a node's pull request (P5-N043,
-          // criterion 9): refused here, before anything else, rather
-          // than left to fail later at the merge (where it would in
-          // any case, since a mailbox is always a draft).
-          if (input.pr !== undefined) {
-            const registeredJournal = await store().readJournalAt(base.sha);
-            const mailboxes = registeredMailboxes(
-              parseWatchJournal(registeredJournal).mailboxRegistered,
-            );
-            if (mailboxes.has(input.pr)) {
-              return toolError(
-                `refused: ${input.pr} is a registered mailbox, never a node's pull request. Nothing was committed.`,
+            let scopeAtBase: string | null = null;
+            if (openTask?.base) {
+              const atBase = await store().readStateAt(openTask.base);
+              const there = atBase.state?.nodes.find(
+                (n) => n.id === openTask.node,
               );
+              if (there) scopeAtBase = scopeOf(there);
             }
-          }
-          // The pull request: opened here for a branch that has none,
-          // and merged here when this close is the done decision. Both
-          // run as `write`'s step, against the state the write itself
-          // reads, so they happen only once the close has trialled clean
-          // against the invariants, and never twice if the branch moves
-          // and the write retries (P4-N073).
-          let pr: string | undefined = input.pr;
-          let merged: string[] = [];
-          let mergeCommits: Array<{ ref: string; sha: string }> = [];
-          let leftOut: Array<{ ref: string; replacedBy: string }> = [];
-          let mergedNodeId: string | undefined;
-          let headAtClose: string | undefined;
-          const step = async (state: State): Promise<void> => {
-            const task = state.tasks.find((t) => t.id === input.taskId);
-            const headNode = state.nodes.find((n) => n.id === task?.node);
-            const accepted =
-              input.status === "closed" &&
-              task !== undefined &&
-              task.status === "open" &&
-              headNode !== undefined &&
-              !(scopeAtBase !== null && scopeAtBase !== scopeOf(headNode));
-            if (!accepted) return;
-            if (pr === undefined && task.pr === null && input.branch) {
-              pr = await pullRequests().create({
-                repo: input.repo ?? repositoryOf(headNode, state),
-                branch: input.branch,
-                title: `${headNode.id} ${task.step}: ${headNode.title}`,
-                body: `${input.summary}\n\nTask ${task.id} on node ${headNode.id}, opened by the orchestration service at task_close.`,
-              });
-            }
-            // A showcase path is read against the pull request's tree at
-            // its head, before anything merges (P5-N056, criterion 1):
-            // thrown here, this refuses the whole close with nothing
-            // committed, the same as a scope or invariant refusal would.
-            if (input.showcase !== undefined && input.showcase.length > 0) {
-              const showcasePr = pr ?? task.pr;
-              if (showcasePr === null) {
-                throw new NotFoundError(
-                  "refused: a showcase needs a pull request; give `pr` or `branch`. Nothing was committed.",
+            const mergeRuleSetting = await readMergeRuleSettingAt(base.sha);
+            // `fenceRequired` (P6-N005, child A2, criterion 15): a
+            // specify step closing `closed` may not leave the node
+            // without a fence when the project's own setting says so.
+            if (input.status === "closed" && openTask?.step === "specify") {
+              const headNodeAtBase = base.state?.nodes.find(
+                (n) => n.id === openTask.node,
+              );
+              const endsWithoutFence =
+                (input.fence !== undefined
+                  ? input.fence
+                  : (headNodeAtBase?.fence ?? null)) === null;
+              if (endsWithoutFence && (await isFenceRequired())) {
+                return toolError(
+                  "refused: orchestration/orchestrator.json's fenceRequired " +
+                    "is true; a specify step cannot close closed and leave " +
+                    "the node without a fence. Nothing was committed.",
                 );
               }
-              const parsedShowcaseRef = parsePullRequestRef(showcasePr);
-              if (parsedShowcaseRef === null) {
-                throw new NotFoundError(
-                  `${showcasePr} is not owner/repo#number`,
+            }
+            // A mailbox is never a node's pull request (P5-N043,
+            // criterion 9): refused here, before anything else, rather
+            // than left to fail later at the merge (where it would in
+            // any case, since a mailbox is always a draft).
+            if (input.pr !== undefined) {
+              const registeredJournal = await store().readJournalAt(base.sha);
+              const mailboxes = registeredMailboxes(
+                parseWatchJournal(registeredJournal).mailboxRegistered,
+              );
+              if (mailboxes.has(input.pr)) {
+                return toolError(
+                  `refused: ${input.pr} is a registered mailbox, never a node's pull request. Nothing was committed.`,
                 );
               }
-              const showcaseHeadSha = (await pullRequests().get(showcasePr))
-                .headSha;
-              for (const entry of input.showcase) {
-                try {
-                  await showcaseFiles().statFile(
-                    parsedShowcaseRef.owner,
-                    parsedShowcaseRef.repo,
-                    showcaseHeadSha,
-                    entry.path,
-                  );
-                } catch (err) {
-                  if (err instanceof ShowcaseFileNotFoundError) {
+            }
+            // The pull request: opened here for a branch that has none,
+            // and merged here when this close is the done decision. Both
+            // run as `write`'s step, against the state the write itself
+            // reads, so they happen only once the close has trialled clean
+            // against the invariants, and never twice if the branch moves
+            // and the write retries (P4-N073).
+            let pr: string | undefined = input.pr;
+            let merged: string[] = [];
+            let mergeCommits: Array<{ ref: string; sha: string }> = [];
+            let leftOut: Array<{ ref: string; replacedBy: string }> = [];
+            let mergedNodeId: string | undefined;
+            let headAtClose: string | undefined;
+            // Informational only (the specification, Also: "At blocked
+            // or needs-judgment ... the files outside the fence are
+            // named in the answer so the next task knows"): best
+            // effort, never refuses the close and never thrown past.
+            let filesOutsideFence: string[] | undefined;
+            const step = async (state: State): Promise<void> => {
+              const task = state.tasks.find((t) => t.id === input.taskId);
+              const headNode = state.nodes.find((n) => n.id === task?.node);
+              // A finding's kind is read against the project's own set
+              // (P6-N011, criterion 7), on every status, before
+              // anything commits, naming the kind and the set.
+              if (input.findings !== undefined && input.findings.length > 0) {
+                const { findingKinds } = await measureSettings();
+                for (const finding of input.findings) {
+                  if (!findingKinds.includes(finding.kind)) {
                     throw new NotFoundError(
-                      `refused: showcase entry ${JSON.stringify(entry.path)} is not in ${showcasePr}'s tree at its head (${showcaseHeadSha.slice(0, 7)}). Nothing was committed.`,
+                      `refused: finding kind ${JSON.stringify(finding.kind)} is outside the project's set (${findingKinds.join(", ")}). Nothing was committed.`,
                     );
                   }
-                  throw err;
                 }
               }
-            }
-            const toMerge = mergesAtClose(state, task, pr ?? task.pr);
-            const verified =
-              task.step === "verify" ? (headNode.parent ?? null) : null;
-            // Set before `ensureMerged` is awaited, not after: a refusal
-            // it throws still names the node a refused merge was for
-            // (P2-N163).
-            mergedNodeId = verified ?? headNode.id;
-            if (verified !== null) {
-              await requirePendingDocs(store(), pullRequests, state, verified);
-            }
-            const ensured = await ensureMerged(
-              pullRequests,
-              toMerge,
-              undefined,
-              verified === null ? new Map() : expectedHeads(state, verified),
-              verified === null
-                ? new Map()
-                : supersededPullRequestsOf(state, verified),
-            );
-            merged = ensured.merged;
-            mergeCommits = ensured.mergeCommits;
-            leftOut = ensured.leftOut;
-            // An execute step's pull request waits for its verification.
-            // Its head at this close is recorded as the task's commit:
-            // the merge later refuses a pull request that has moved on,
-            // since those commits would belong to no task.
-            const waiting = pr ?? task.pr;
-            if (task.step === "execute" && waiting !== null) {
-              headAtClose = (await pullRequests().get(waiting)).headSha;
-            }
-          };
-          let closed: CloseResult | null = null;
-          let result: WriteResult;
-          try {
-            result = await store().write(
-              `${input.taskId}: ${input.status}`,
-              (state) => {
-                closed = closeTask(
-                  state,
-                  {
-                    ...input,
-                    ...(pr === undefined ? {} : { pr }),
-                    ...(headAtClose === undefined ? {} : { ref: headAtClose }),
-                    status: input.status as CloseInput["status"],
-                  },
-                  scopeAtBase,
-                  today(now),
-                  timestamp(now),
-                  nextDecisionId,
-                );
-                if (leftOut.length > 0) {
-                  closed.event.note += `; left out ${leftOut
-                    .map((l) => `${l.ref} (superseded by ${l.replacedBy})`)
-                    .join(", ")}`;
+              const accepted =
+                input.status === "closed" &&
+                task !== undefined &&
+                task.status === "open" &&
+                headNode !== undefined &&
+                !(scopeAtBase !== null && scopeAtBase !== scopeOf(headNode));
+              if (
+                !accepted &&
+                task !== undefined &&
+                headNode !== undefined &&
+                task.step === "execute" &&
+                headNode.fence
+              ) {
+                const prRef = pr ?? task.pr;
+                if (prRef !== null) {
+                  try {
+                    const resolved = resolveFence(state, headNode.fence);
+                    const files = await pullRequests().changedFiles(prRef);
+                    filesOutsideFence = outsideFenceFiles(files, resolved);
+                  } catch {
+                    // Best effort: omitted from the answer rather than
+                    // blocking a close this check does not gate.
+                  }
                 }
-                return closed.event;
-              },
-              step,
-            );
-          } catch (err) {
-            if (err instanceof WriteRefusedError && merged.length > 0) {
-              throw new WriteRefusedError(err.findings, merged);
-            }
-            if (err instanceof NotMergeableError) {
-              await appendMergeRefusalLine(
-                store(),
-                err,
-                {
-                  node: mergedNodeId ?? openTask?.node ?? null,
-                  task: input.taskId,
-                  session: input.session ?? null,
+              }
+              if (!accepted) return;
+              if (pr === undefined && task.pr === null && input.branch) {
+                pr = await pullRequests().create({
+                  repo: input.repo ?? repositoryOf(headNode, state),
+                  branch: input.branch,
+                  title: `${headNode.id} ${task.step}: ${headNode.title}`,
+                  body: `${input.summary}\n\nTask ${task.id} on node ${headNode.id}, opened by the orchestration service at task_close.`,
+                });
+              }
+              // The base and the fence (P6-N005, child A2, The order of
+              // the checks): the base before the fence, because a wrong
+              // base makes the changed files the wrong set to judge.
+              // Execute step only; a plan, specify or break down close
+              // is checked against neither (criterion 13).
+              let prState: PullRequestState | undefined;
+              if (task.step === "execute") {
+                const prRef = pr ?? task.pr;
+                if (prRef !== null) {
+                  try {
+                    prState = await pullRequests().get(prRef);
+                  } catch (err) {
+                    throw new NotFoundError(
+                      `refused: could not read ${prRef} to check its base: ${describeError(err)}. Nothing was committed.`,
+                    );
+                  }
+                  const repo = repositoryOf(headNode, state);
+                  let defaultBranch: string;
+                  try {
+                    defaultBranch = await pullRequests().defaultBranch(repo);
+                  } catch (err) {
+                    throw new NotFoundError(
+                      `refused: could not read ${repo}'s default branch to check ${prRef}'s base: ${describeError(err)}. Nothing was committed.`,
+                    );
+                  }
+                  if (prState.baseRef !== defaultBranch) {
+                    throw new NotFoundError(
+                      `refused: ${prRef}'s base is ${prState.baseRef}, not ${repo}'s default branch (${defaultBranch}). Nothing was committed.`,
+                    );
+                  }
+                  if (headNode.fence) {
+                    const resolved = resolveFence(state, headNode.fence);
+                    let files: ChangedFile[];
+                    try {
+                      files = await pullRequests().changedFiles(prRef);
+                    } catch (err) {
+                      throw new NotFoundError(
+                        `refused: could not read ${prRef}'s changed files to check ${headNode.id}'s fence ${headNode.fence}: ${describeError(err)}. Nothing was committed.`,
+                      );
+                    }
+                    const outside = outsideFenceFiles(files, resolved);
+                    if (outside.length > 0) {
+                      const shown = outside.slice(0, 10);
+                      const more = outside.length - shown.length;
+                      throw new NotFoundError(
+                        `refused: ${prRef} touches ${outside.length} file(s) outside ${headNode.id}'s fence ${headNode.fence}: ${shown.join(", ")}${more > 0 ? `, and ${more} more` : ""}. Nothing was committed.`,
+                      );
+                    }
+                  }
+                }
+              }
+              // A showcase path is read against the pull request's tree at
+              // its head, before anything merges (P5-N056, criterion 1):
+              // thrown here, this refuses the whole close with nothing
+              // committed, the same as a scope or invariant refusal would.
+              if (input.showcase !== undefined && input.showcase.length > 0) {
+                const showcasePr = pr ?? task.pr;
+                if (showcasePr === null) {
+                  throw new NotFoundError(
+                    "refused: a showcase needs a pull request; give `pr` or `branch`. Nothing was committed.",
+                  );
+                }
+                const parsedShowcaseRef = parsePullRequestRef(showcasePr);
+                if (parsedShowcaseRef === null) {
+                  throw new NotFoundError(
+                    `${showcasePr} is not owner/repo#number`,
+                  );
+                }
+                const showcaseHeadSha = (await pullRequests().get(showcasePr))
+                  .headSha;
+                for (const entry of input.showcase) {
+                  try {
+                    await showcaseFiles().statFile(
+                      parsedShowcaseRef.owner,
+                      parsedShowcaseRef.repo,
+                      showcaseHeadSha,
+                      entry.path,
+                    );
+                  } catch (err) {
+                    if (err instanceof ShowcaseFileNotFoundError) {
+                      throw new NotFoundError(
+                        `refused: showcase entry ${JSON.stringify(entry.path)} is not in ${showcasePr}'s tree at its head (${showcaseHeadSha.slice(0, 7)}). Nothing was committed.`,
+                      );
+                    }
+                    throw err;
+                  }
+                }
+              }
+              const toMerge = mergesAtClose(
+                state,
+                task,
+                pr ?? task.pr,
+                mergeRuleSetting,
+              );
+              const verified =
+                task.step === "verify" ? (headNode.parent ?? null) : null;
+              // Set before `ensureMerged` is awaited, not after: a refusal
+              // it throws still names the node a refused merge was for
+              // (P2-N163).
+              mergedNodeId = verified ?? headNode.id;
+              if (verified !== null) {
+                await requirePendingDocs(
+                  store(),
+                  pullRequests,
+                  state,
+                  verified,
+                );
+              }
+              const ensured = await ensureMerged(
+                pullRequests,
+                toMerge,
+                undefined,
+                verified === null ? new Map() : expectedHeads(state, verified),
+                verified === null
+                  ? new Map()
+                  : supersededPullRequestsOf(state, verified),
+              );
+              merged = ensured.merged;
+              mergeCommits = ensured.mergeCommits;
+              leftOut = ensured.leftOut;
+              // An execute step's pull request waits for its verification.
+              // Its head at this close is recorded as the task's commit:
+              // the merge later refuses a pull request that has moved on,
+              // since those commits would belong to no task.
+              const waiting = pr ?? task.pr;
+              if (task.step === "execute" && waiting !== null) {
+                headAtClose =
+                  prState?.headSha ??
+                  (await pullRequests().get(waiting)).headSha;
+              }
+            };
+            let closed: CloseResult | null = null;
+            let result: WriteResult;
+            try {
+              result = await store().write(
+                `${input.taskId}: ${input.status}`,
+                (state) => {
+                  closed = closeTask(
+                    state,
+                    {
+                      ...input,
+                      ...(pr === undefined ? {} : { pr }),
+                      ...(headAtClose === undefined
+                        ? {}
+                        : { ref: headAtClose }),
+                      status: input.status as CloseInput["status"],
+                    },
+                    scopeAtBase,
+                    today(now),
+                    timestamp(now),
+                    nextDecisionId,
+                    mergeRuleSetting,
+                  );
+                  if (leftOut.length > 0) {
+                    closed.event.note += `; left out ${leftOut
+                      .map((l) => `${l.ref} (superseded by ${l.replacedBy})`)
+                      .join(", ")}`;
+                  }
+                  return closed.event;
                 },
+                step,
+              );
+            } catch (err) {
+              if (err instanceof WriteRefusedError && merged.length > 0) {
+                throw new WriteRefusedError(err.findings, merged);
+              }
+              if (err instanceof NotMergeableError) {
+                await appendMergeRefusalLine(
+                  store(),
+                  err,
+                  {
+                    node: mergedNodeId ?? openTask?.node ?? null,
+                    task: input.taskId,
+                    session: input.session ?? null,
+                  },
+                  now(),
+                );
+              }
+              throw err;
+            }
+            const done = closed!;
+            if (mergeCommits.length > 0) {
+              await appendMergeWatchLines(
+                store(),
+                mergeCommits,
+                mergedNodeId!,
+                input.taskId,
+                input.session ?? null,
                 now(),
               );
+              await checkPullRequestWatches(
+                mergedNodeId!,
+                "pull request merged",
+              );
             }
-            throw err;
-          }
-          const done = closed!;
-          if (mergeCommits.length > 0) {
-            await appendMergeWatchLines(
-              store(),
-              mergeCommits,
-              mergedNodeId!,
-              input.taskId,
-              input.session ?? null,
-              now(),
+            return afterWrite(
+              result,
+              {
+                taskId: done.task.id,
+                status: done.task.status,
+                nodeId: done.node.id,
+                nodeStage: done.node.stage,
+                pr: done.task.pr,
+                merged,
+                leftOut,
+                moved: done.moved,
+                decisionsOpened: done.decisions,
+                stop: done.stop,
+                ...(filesOutsideFence !== undefined
+                  ? { filesOutsideFence }
+                  : {}),
+              },
+              input.session,
+              idempotencyFor("task_close", input.idempotencyKey, argsHash),
             );
-            await checkPullRequestWatches(mergedNodeId!, "pull request merged");
-          }
-          return afterWrite(
-            result,
-            {
-              taskId: done.task.id,
-              status: done.task.status,
-              nodeId: done.node.id,
-              nodeStage: done.node.stage,
-              pr: done.task.pr,
-              merged,
-              leftOut,
-              moved: done.moved,
-              decisionsOpened: done.decisions,
-              stop: done.stop,
-            },
-            input.session,
-          );
-        }),
+          },
+        ),
       ),
+  );
+
+  /** At most this many nodes `merge_rule_check` examines a pass
+   * (P6-N008, "The notice"), as `MERGE_WATCH_READ_CAP` bounds the
+   * merge watch's own. */
+  const MERGE_RULE_CHECK_CAP = 10;
+
+  /** The check node holding `nodeId` gated, when it carries one. */
+  const gatedCheckOf = (state: State, nodeId: string): Node | undefined =>
+    state.nodes.find(
+      (c) =>
+        c.parent === nodeId && c.kind === "check" && c.hold?.kind === "gated",
+    );
+
+  /** The work nodes held for the merge rule (P6-N008, "The notice"):
+   * `verifying`, with a check child held `gated`, whose effective
+   * rule is `owner-approves` — whether or not a parked decision also
+   * holds the same check node. Oldest hold first, read from the last
+   * closed `verify` task on the check node. */
+  const heldForMergeRule = (state: State, setting: MergeRule): Node[] =>
+    state.nodes
+      .filter(
+        (n) =>
+          n.kind === "work" &&
+          n.stage === "verifying" &&
+          effectiveMergeRule(n, setting) === "owner-approves" &&
+          gatedCheckOf(state, n.id) !== undefined,
+      )
+      .map((n) => {
+        const check = gatedCheckOf(state, n.id)!;
+        const closedTimes = state.tasks
+          .filter((t) => t.node === check.id && t.closed !== null)
+          .map((t) => t.closed!)
+          .sort();
+        return {
+          node: n,
+          heldSince: closedTimes[closedTimes.length - 1] ?? "",
+        };
+      })
+      .sort((a, b) => (a.heldSince < b.heldSince ? -1 : 1))
+      .map((x) => x.node);
+
+  server.registerTool(
+    "merge_rule_check",
+    {
+      title: "Notice a hand merge",
+      description:
+        "For each node held for the merge rule, oldest hold first and at " +
+        "most ten a pass, reads its pull requests through the App and " +
+        "finishes it — lifts the hold, marks the check node and the node " +
+        "done with the date, and climbs, one commit per node finished — " +
+        "when every one of them answers merged. A held node with no pull " +
+        "request, one with some unmerged, one whose pull request was " +
+        "closed unmerged, or one also held by a parked decision stays " +
+        "held, its reason unchanged. A no-op where none is held. Meant " +
+        "for the triager's hourly Schedule-triggered run (D441).",
+      inputSchema: { session: sessionField },
+    },
+    async (input) =>
+      run(async () => {
+        const read0 = await store().read();
+        if (read0.state === null) {
+          return toolError(
+            `orchestration/state.json at ${read0.sha} does not validate:\n${findingsText(read0.findings)}`,
+          );
+        }
+        const setting = await readMergeRuleSettingAt(read0.sha);
+        const candidateIds = heldForMergeRule(read0.state, setting)
+          .slice(0, MERGE_RULE_CHECK_CAP)
+          .map((n) => n.id);
+        const finished: string[] = [];
+        const stillHeld: string[] = [];
+        for (const nodeId of candidateIds) {
+          const read = await store().read();
+          if (read.state === null) break;
+          const node = read.state.nodes.find((n) => n.id === nodeId);
+          if (!node || node.stage !== "verifying") continue;
+          // A parked decision on the same node also defers it: the
+          // move runs only when neither cause remains (criterion 9),
+          // and decision_close is the one path that clears that one.
+          if (openParkedDecisions(read.state, nodeId).length > 0) {
+            stillHeld.push(nodeId);
+            continue;
+          }
+          const refs = pullRequestsOf(read.state, nodeId);
+          let allMerged = refs.length > 0;
+          for (const ref of refs) {
+            // F7: reads each ref's own state directly, never
+            // `ensureMerged`, which throws on one closed unmerged
+            // rather than leaving it held.
+            if (!(await pullRequests().get(ref)).merged) {
+              allMerged = false;
+              break;
+            }
+          }
+          if (!allMerged) {
+            stillHeld.push(nodeId);
+            continue;
+          }
+          let moved: string[] = [];
+          const result = await store().write(
+            `${nodeId}: merge rule finished, hand merge noticed`,
+            (state) => {
+              const n = state.nodes.find((x) => x.id === nodeId)!;
+              const check = gatedCheckOf(state, n.id);
+              if (check) check.hold = null;
+              moved = completeNode(state, n, today(now));
+              return {
+                task: null,
+                node: n.id,
+                session: input.session ?? null,
+                note: `merge_rule_check ${n.id}: hand merge noticed (${moved.join("; ")})`,
+              };
+            },
+          );
+          await afterWrite(result, {}, input.session);
+          await appendMergeRuleFinishedLine(
+            store(),
+            nodeId,
+            "owner-approves",
+            "hand-merge",
+            now(),
+          );
+          finished.push(nodeId);
+        }
+        return ok({ finished, stillHeld });
+      }),
   );
 
   server.registerTool(
@@ -2845,13 +3424,23 @@ export function registerStateTools(
     },
     async (input) =>
       run(() =>
-        withIdempotency("task_cost", input.idempotencyKey, async () => {
-          const result = await store().write(
-            `${input.taskId}: cost recorded`,
-            (state) => recordCost(state, input).event,
-          );
-          return writeResult(result, { taskId: input.taskId });
-        }),
+        withIdempotency(
+          "task_cost",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            const result = await store().write(
+              `${input.taskId}: cost recorded`,
+              (state) => recordCost(state, input).event,
+            );
+            const final = writeResult(result, { taskId: input.taskId });
+            await recordIdempotentResult(
+              idempotencyFor("task_cost", input.idempotencyKey, argsHash),
+              final,
+            );
+            return final;
+          },
+        ),
       ),
   );
 
@@ -2926,8 +3515,22 @@ export function registerStateTools(
         stage: z.enum(["identified", "planned", "specified"]).optional(),
         start: z.enum(["auto", "approve"]).optional(),
         note: z.string().optional(),
+        fence: z
+          .string()
+          .regex(FENCE_NAME)
+          .nullable()
+          .optional()
+          .describe(
+            "The fence this node's work is checked against, by name. Refused " +
+              "when the name is not in the registry, or its resolved roles omit " +
+              "implementer. For a break down step entering a child specified " +
+              "with its fence already set.",
+          ),
         budget: nodeSchema.shape.budget.describe(
           "The run's stop condition. Refused with a budgeted ancestor, naming it.",
+        ),
+        mergeRule: nodeSchema.shape.mergeRule.describe(
+          "The node's own merge rule, past the project's setting. A task alone may only set owner-approves; on-green needs the owner's instruction or the view.",
         ),
         ...authorityFields,
         session: sessionField,
@@ -2936,19 +3539,40 @@ export function registerStateTools(
     },
     async (input) =>
       run(() =>
-        withIdempotency("node_add", input.idempotencyKey, async () => {
-          let id = "";
-          const result = await guardedWrite(
-            input,
-            `${input.parentId ?? input.line ?? "plan"}: node added`,
-            (state) => {
-              const added = addNode(state, input);
-              id = added.node.id;
-              return added.event;
-            },
-          );
-          return afterWrite(result, { nodeId: id }, input.session);
-        }),
+        withIdempotency(
+          "node_add",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            if (
+              input.stage === "specified" &&
+              (input.fence ?? null) === null &&
+              (await isFenceRequired())
+            ) {
+              return toolError(
+                "refused: orchestration/orchestrator.json's fenceRequired is " +
+                  "true; a node cannot enter specified without a fence. " +
+                  "Nothing was committed.",
+              );
+            }
+            let id = "";
+            const result = await guardedWrite(
+              input,
+              `${input.parentId ?? input.line ?? "plan"}: node added`,
+              (state) => {
+                const added = addNode(state, input);
+                id = added.node.id;
+                return added.event;
+              },
+            );
+            return afterWrite(
+              result,
+              { nodeId: id },
+              input.session,
+              idempotencyFor("node_add", input.idempotencyKey, argsHash),
+            );
+          },
+        ),
       ),
   );
 
@@ -2991,29 +3615,35 @@ export function registerStateTools(
     },
     async (input) =>
       run(() =>
-        withIdempotency("node_remove", input.idempotencyKey, async () => {
-          let removed: RemoveResult | null = null;
-          const result = await guardedWrite(
-            input,
-            `${input.nodeId} removed: ${input.reason}`,
-            (state) => {
-              removed = removeNode(state, input);
-              return removed.event;
-            },
-          );
-          const done = removed!;
-          return afterWrite(
-            result,
-            {
-              removed: done.nodes,
-              tasks: done.tasks,
-              decisions: done.decisions,
-              unlinked: done.unlinked,
-              moved: done.moved,
-            },
-            input.session,
-          );
-        }),
+        withIdempotency(
+          "node_remove",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            let removed: RemoveResult | null = null;
+            const result = await guardedWrite(
+              input,
+              `${input.nodeId} removed: ${input.reason}`,
+              (state) => {
+                removed = removeNode(state, input);
+                return removed.event;
+              },
+            );
+            const done = removed!;
+            return afterWrite(
+              result,
+              {
+                removed: done.nodes,
+                tasks: done.tasks,
+                decisions: done.decisions,
+                unlinked: done.unlinked,
+                moved: done.moved,
+              },
+              input.session,
+              idempotencyFor("node_remove", input.idempotencyKey, argsHash),
+            );
+          },
+        ),
       ),
   );
 
@@ -3091,21 +3721,31 @@ export function registerStateTools(
     },
     async (input) =>
       run(() =>
-        withIdempotency("fence_add", input.idempotencyKey, async () => {
-          let name = "";
-          let fence: unknown;
-          const result = await guardedWrite(
-            input,
-            `fence ${input.name} added`,
-            (state) => {
-              const added = addFence(state, input);
-              name = input.name;
-              fence = added.fence;
-              return added.event;
-            },
-          );
-          return afterWrite(result, { name, fence }, input.session);
-        }),
+        withIdempotency(
+          "fence_add",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            let name = "";
+            let fence: unknown;
+            const result = await guardedWrite(
+              input,
+              `fence ${input.name} added`,
+              (state) => {
+                const added = addFence(state, input);
+                name = input.name;
+                fence = added.fence;
+                return added.event;
+              },
+            );
+            return afterWrite(
+              result,
+              { name, fence },
+              input.session,
+              idempotencyFor("fence_add", input.idempotencyKey, argsHash),
+            );
+          },
+        ),
       ),
   );
 
@@ -3181,83 +3821,95 @@ export function registerStateTools(
     },
     async (input) =>
       run(() =>
-        withIdempotency("decision_open", input.idempotencyKey, async () => {
-          let id = "";
-          const result = await guardedWrite(
-            input,
-            `${input.nodeId ?? "project"}: decision opened`,
-            (state) => {
-              let old: Decision | undefined;
-              if (input.replaces !== undefined) {
-                old = state.decisions.find((x) => x.id === input.replaces);
-                if (!old)
-                  throw new NotFoundError(`no decision ${input.replaces}`);
-                if (old.chosen === null) {
+        withIdempotency(
+          "decision_open",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            let id = "";
+            const result = await guardedWrite(
+              input,
+              `${input.nodeId ?? "project"}: decision opened`,
+              (state) => {
+                let old: Decision | undefined;
+                if (input.replaces !== undefined) {
+                  old = state.decisions.find((x) => x.id === input.replaces);
+                  if (!old)
+                    throw new NotFoundError(`no decision ${input.replaces}`);
+                  if (old.chosen === null) {
+                    throw new NotFoundError(
+                      `refused: ${input.replaces} is open; only a closed decision can be replaced`,
+                    );
+                  }
+                  if (old.replacedBy) {
+                    throw new NotFoundError(
+                      `refused: ${input.replaces} is already replaced by ${old.replacedBy}, which governs`,
+                    );
+                  }
+                }
+                const resolvedNode =
+                  input.nodeId !== undefined
+                    ? input.nodeId
+                    : (old?.node ?? null);
+                const resolvedNodeRecord =
+                  resolvedNode === null
+                    ? undefined
+                    : state.nodes.find((x) => x.id === resolvedNode);
+                if (resolvedNode !== null && !resolvedNodeRecord) {
+                  throw new NotFoundError(`no node ${resolvedNode}`);
+                }
+                if (
+                  input.parked &&
+                  resolvedNodeRecord &&
+                  resolvedNodeRecord.stage === "done"
+                ) {
                   throw new NotFoundError(
-                    `refused: ${input.replaces} is open; only a closed decision can be replaced`,
+                    `refused: ${resolvedNodeRecord.id} is done; a parked decision is never opened on a done node. Nothing was committed.`,
                   );
                 }
-                if (old.replacedBy) {
+                const question =
+                  input.question !== undefined ? input.question : old?.question;
+                if (question === undefined) {
                   throw new NotFoundError(
-                    `refused: ${input.replaces} is already replaced by ${old.replacedBy}, which governs`,
+                    "refused: question is required unless `replaces` names a decision to inherit it from",
                   );
                 }
-              }
-              const resolvedNode =
-                input.nodeId !== undefined ? input.nodeId : (old?.node ?? null);
-              const resolvedNodeRecord =
-                resolvedNode === null
-                  ? undefined
-                  : state.nodes.find((x) => x.id === resolvedNode);
-              if (resolvedNode !== null && !resolvedNodeRecord) {
-                throw new NotFoundError(`no node ${resolvedNode}`);
-              }
-              if (
-                input.parked &&
-                resolvedNodeRecord &&
-                resolvedNodeRecord.stage === "done"
-              ) {
-                throw new NotFoundError(
-                  `refused: ${resolvedNodeRecord.id} is done; a parked decision is never opened on a done node. Nothing was committed.`,
-                );
-              }
-              const question =
-                input.question !== undefined ? input.question : old?.question;
-              if (question === undefined) {
-                throw new NotFoundError(
-                  "refused: question is required unless `replaces` names a decision to inherit it from",
-                );
-              }
-              id = nextDecisionId(state);
-              const decision: Decision = {
-                id,
-                node: resolvedNode,
-                question,
-                ...(input.summary ? { summary: input.summary } : {}),
-                options: input.options ?? [],
-                default: input.default,
-                chosen: null,
-                decided: null,
-                rationale: input.rationale ?? null,
-                answeredBy: null,
-                ownerWords: null,
-                standing: false,
-                source: input.source ?? null,
-                replaces: input.replaces ?? null,
-                replacedBy: null,
-                ...(input.parked ? { parked: true } : {}),
-              };
-              state.decisions.push(decision);
-              return {
-                task: null,
-                node: resolvedNode,
-                session: input.session ?? null,
-                note: `decision_open ${id}: ${question}${input.replaces ? `, replacing ${input.replaces}` : ""}`,
-              };
-            },
-          );
-          return afterWrite(result, { decisionId: id }, input.session);
-        }),
+                id = nextDecisionId(state);
+                const decision: Decision = {
+                  id,
+                  node: resolvedNode,
+                  question,
+                  ...(input.summary ? { summary: input.summary } : {}),
+                  options: input.options ?? [],
+                  default: input.default,
+                  chosen: null,
+                  decided: null,
+                  rationale: input.rationale ?? null,
+                  answeredBy: null,
+                  ownerWords: null,
+                  standing: false,
+                  source: input.source ?? null,
+                  replaces: input.replaces ?? null,
+                  replacedBy: null,
+                  ...(input.parked ? { parked: true } : {}),
+                };
+                state.decisions.push(decision);
+                return {
+                  task: null,
+                  node: resolvedNode,
+                  session: input.session ?? null,
+                  note: `decision_open ${id}: ${question}${input.replaces ? `, replacing ${input.replaces}` : ""}`,
+                };
+              },
+            );
+            return afterWrite(
+              result,
+              { decisionId: id },
+              input.session,
+              idempotencyFor("decision_open", input.idempotencyKey, argsHash),
+            );
+          },
+        ),
       ),
   );
 
@@ -3289,148 +3941,169 @@ export function registerStateTools(
     },
     async (input) =>
       run(() =>
-        withIdempotency("decision_close", input.idempotencyKey, async () => {
-          // The one authority `decision_close` alone offers besides a
-          // task or the owner's words (P5-N044, specification criterion
-          // 13): a decision whose own kind is on `triager.mayClose`,
-          // verified fresh here rather than trusted from whenever the
-          // decision itself was opened — the one kind D334 keeps can
-          // turn eligible later than the report that raised it.
-          const read = await store().read();
-          if (read.state === null) {
-            return toolError(
-              `orchestration/state.json at ${read.sha} does not validate`,
-            );
-          }
-          const decision = read.state.decisions.find(
-            (d) => d.id === input.decisionId,
-          );
-          let mayCloseVerified = false;
-          if (decision && decision.chosen === null) {
-            const triagerSettings = await readTriagerSettingsAt(read.sha);
-            if (
-              triagerSettings &&
-              triagerSettings.enabled &&
-              triagerSettings.mayClose.length > 0
-            ) {
-              const journalText = await store().readJournalAt(read.sha);
-              const { fired, firedSession } = parseJournal(journalText);
-              const taskOpens = parseTaskOpens(journalText);
-              const authorizedAnswer = mayCloseAuthorizedAnswer(
-                decision.question,
-                triagerSettings.mayClose,
-                { fired, firedSession, taskOpens },
+        withIdempotency(
+          "decision_close",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            // The one authority `decision_close` alone offers besides a
+            // task or the owner's words (P5-N044, specification criterion
+            // 13): a decision whose own kind is on `triager.mayClose`,
+            // verified fresh here rather than trusted from whenever the
+            // decision itself was opened — the one kind D334 keeps can
+            // turn eligible later than the report that raised it.
+            const read = await store().read();
+            if (read.state === null) {
+              return toolError(
+                `orchestration/state.json at ${read.sha} does not validate`,
               );
-              mayCloseVerified = authorizedAnswer === input.chosen;
             }
-          }
-          if (mayCloseVerified && input.ownerInstruction !== undefined) {
-            return toolError(
-              "refused: this decision is eligible to close under triager.mayClose; " +
-                "an ownerInstruction may not accompany that close (CLAUDE.md, " +
-                "Delegated tasks). Nothing was committed.",
+            const decision = read.state.decisions.find(
+              (d) => d.id === input.decisionId,
             );
-          }
-
-          let node: string | null = null;
-          let merged: string[] = [];
-          let mergeCommits: Array<{ ref: string; sha: string }> = [];
-          let leftOut: Array<{ ref: string; replacedBy: string }> = [];
-          // Closing the last parked decision on a verifying node finishes
-          // the deferred close (P6-N010, criterion 4): the merge runs as
-          // `write`'s step, against the condition `closeDecision` itself
-          // checks, so nothing irreversible happens for a close the
-          // invariants would refuse.
-          const finishes =
-            decision !== undefined &&
-            decision.parked === true &&
-            decision.node !== null &&
-            read.state.decisions.filter(
-              (d) =>
-                d.node === decision.node &&
-                d.chosen === null &&
-                d.parked === true &&
-                d.id !== decision.id,
-            ).length === 0 &&
-            read.state.nodes.find((n) => n.id === decision.node)?.stage ===
-              "verifying";
-          const step = finishes
-            ? async (state: State): Promise<void> => {
-                const nodeId = decision!.node!;
-                await requirePendingDocs(store(), pullRequests, state, nodeId);
-                const ensured = await ensureMerged(
-                  pullRequests,
-                  pullRequestsOf(state, nodeId),
-                  undefined,
-                  expectedHeads(state, nodeId),
-                  supersededPullRequestsOf(state, nodeId),
+            let mayCloseVerified = false;
+            if (decision && decision.chosen === null) {
+              const triagerSettings = await readTriagerSettingsAt(read.sha);
+              if (
+                triagerSettings &&
+                triagerSettings.enabled &&
+                triagerSettings.mayClose.length > 0
+              ) {
+                const journalText = await store().readJournalAt(read.sha);
+                const { fired, firedSession } = parseJournal(journalText);
+                const taskOpens = parseTaskOpens(journalText);
+                const authorizedAnswer = mayCloseAuthorizedAnswer(
+                  decision.question,
+                  triagerSettings.mayClose,
+                  { fired, firedSession, taskOpens },
                 );
-                merged = ensured.merged;
-                mergeCommits = ensured.mergeCommits;
-                leftOut = ensured.leftOut;
+                mayCloseVerified = authorizedAnswer === input.chosen;
               }
-            : undefined;
-          let result: WriteResult;
-          try {
-            result = await guardedWrite(
-              {
-                ...input,
-                mayCloseVerified:
-                  mayCloseVerified &&
-                  input.task === undefined &&
-                  input.ownerInstruction === undefined,
-              },
-              `${input.decisionId}: ${input.chosen}`,
-              (state) => {
-                const applied = closeDecision(
-                  state,
-                  { ...input, answeredBy: input.session ?? null },
-                  today(now),
-                );
-                node = applied.decision.node;
-                return applied.event;
-              },
-              step,
-            );
-          } catch (err) {
-            if (err instanceof WriteRefusedError && merged.length > 0) {
-              throw new WriteRefusedError(err.findings, merged);
             }
-            if (err instanceof NotMergeableError) {
-              await appendMergeRefusalLine(
-                store(),
-                err,
+            if (mayCloseVerified && input.ownerInstruction !== undefined) {
+              return toolError(
+                "refused: this decision is eligible to close under triager.mayClose; " +
+                  "an ownerInstruction may not accompany that close (CLAUDE.md, " +
+                  "Delegated tasks). Nothing was committed.",
+              );
+            }
+
+            let node: string | null = null;
+            let merged: string[] = [];
+            let mergeCommits: Array<{ ref: string; sha: string }> = [];
+            let leftOut: Array<{ ref: string; replacedBy: string }> = [];
+            const mergeRuleSetting = await readMergeRuleSettingAt(read.sha);
+            const decisionNode =
+              decision?.node !== null && decision?.node !== undefined
+                ? read.state.nodes.find((n) => n.id === decision.node)
+                : undefined;
+            // Closing the last parked decision on a verifying node finishes
+            // the deferred close (P6-N008, criterion 9; P6-N010, criterion
+            // 4) — but only when no other cause still defers it, an
+            // owner-approves merge rule among them (F4): the merge runs as
+            // `write`'s step, against the condition `closeDecision` itself
+            // checks, so nothing irreversible happens for a close the
+            // invariants would refuse.
+            const finishes =
+              decision !== undefined &&
+              decision.parked === true &&
+              decision.node !== null &&
+              read.state.decisions.filter(
+                (d) =>
+                  d.node === decision.node &&
+                  d.chosen === null &&
+                  d.parked === true &&
+                  d.id !== decision.id,
+              ).length === 0 &&
+              decisionNode !== undefined &&
+              effectiveMergeRule(decisionNode, mergeRuleSetting) !==
+                "owner-approves" &&
+              decisionNode.stage === "verifying";
+            const step = finishes
+              ? async (state: State): Promise<void> => {
+                  const nodeId = decision!.node!;
+                  await requirePendingDocs(
+                    store(),
+                    pullRequests,
+                    state,
+                    nodeId,
+                  );
+                  const ensured = await ensureMerged(
+                    pullRequests,
+                    pullRequestsOf(state, nodeId),
+                    undefined,
+                    expectedHeads(state, nodeId),
+                    supersededPullRequestsOf(state, nodeId),
+                  );
+                  merged = ensured.merged;
+                  mergeCommits = ensured.mergeCommits;
+                  leftOut = ensured.leftOut;
+                }
+              : undefined;
+            let result: WriteResult;
+            try {
+              result = await guardedWrite(
                 {
-                  node: decision?.node ?? null,
-                  task: input.task ?? null,
-                  session: input.session ?? null,
+                  ...input,
+                  mayCloseVerified:
+                    mayCloseVerified &&
+                    input.task === undefined &&
+                    input.ownerInstruction === undefined,
                 },
+                `${input.decisionId}: ${input.chosen}`,
+                (state) => {
+                  const applied = closeDecision(
+                    state,
+                    { ...input, answeredBy: input.session ?? null },
+                    today(now),
+                    mergeRuleSetting,
+                  );
+                  node = applied.decision.node;
+                  return applied.event;
+                },
+                step,
+              );
+            } catch (err) {
+              if (err instanceof WriteRefusedError && merged.length > 0) {
+                throw new WriteRefusedError(err.findings, merged);
+              }
+              if (err instanceof NotMergeableError) {
+                await appendMergeRefusalLine(
+                  store(),
+                  err,
+                  {
+                    node: decision?.node ?? null,
+                    task: input.task ?? null,
+                    session: input.session ?? null,
+                  },
+                  now(),
+                );
+              }
+              throw err;
+            }
+            if (mergeCommits.length > 0) {
+              await appendMergeWatchLines(
+                store(),
+                mergeCommits,
+                node!,
+                input.task ?? null,
+                input.session ?? null,
                 now(),
               );
+              await checkPullRequestWatches(node!, "pull request merged");
             }
-            throw err;
-          }
-          if (mergeCommits.length > 0) {
-            await appendMergeWatchLines(
-              store(),
-              mergeCommits,
-              node!,
-              input.task ?? null,
-              input.session ?? null,
-              now(),
+            return afterWrite(
+              result,
+              {
+                decisionId: input.decisionId,
+                nodeId: node,
+                ...(merged.length > 0 ? { merged, leftOut } : {}),
+              },
+              input.session,
+              idempotencyFor("decision_close", input.idempotencyKey, argsHash),
             );
-            await checkPullRequestWatches(node!, "pull request merged");
-          }
-          return afterWrite(
-            result,
-            {
-              decisionId: input.decisionId,
-              nodeId: node,
-              ...(merged.length > 0 ? { merged, leftOut } : {}),
-            },
-            input.session,
-          );
-        }),
+          },
+        ),
       ),
   );
 
@@ -3509,6 +4182,32 @@ export function registerStateTools(
             started !== undefined && node.budget !== undefined
               ? budgetStatus(state, node, started.ts, now())
               : undefined;
+          let measuresField: Record<string, unknown> = {};
+          if (started !== undefined) {
+            const until = ended?.ts ?? now().toISOString();
+            const fireParsed = parseJournal(journalText);
+            const settings = await measureSettings();
+            const { owner, repo } = requireProject();
+            const measures = buildRunMeasures({
+              state,
+              node,
+              number,
+              scope,
+              tasksUnder,
+              pullRequests,
+              journalText,
+              parsed,
+              mergeWatchOpens: fireParsed.mergeWatchOpens,
+              firedSession: fireParsed.firedSession,
+              fired: fireParsed.fired,
+              started: started.ts,
+              until,
+              project: `${owner}/${repo}`,
+              viewSessionLabel: VIEW_SESSION,
+              settings,
+            });
+            measuresField = { measures: reduceRunMeasures(measures) };
+          }
           return ok({
             node: node.id,
             number,
@@ -3525,6 +4224,7 @@ export function registerStateTools(
             ...(ended === undefined && liveStatus
               ? { figuresSoFar: liveStatus.figures }
               : {}),
+            ...measuresField,
             nodes: [...scope],
             tasks: tasksUnder.map((t) => ({
               id: t.id,

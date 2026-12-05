@@ -77,8 +77,10 @@ decision 2 of the rebuild plan, never a personal access token.
    and opens one for a branch that has none; and **Checks:
    Read-only**, so the view's header can show the check status of
    the commit it reads (without it the header says "unavailable" and
-   everything else works). No webhook is needed — uncheck "Active"
-   under Webhook, or leave the URL blank.
+   everything else works). Leave the Webhook section as it is for
+   now — uncheck "Active" or leave the URL blank — the service's own
+   route needs the deployed endpoint (Step 3) before it can be
+   pointed at it: see "Configure the GitHub webhook" under Step 3.
 2. Generate a private key for the App (App settings → **Generate a
    private key**) — this downloads a `.pem` file once; it cannot be
    downloaded again later.
@@ -125,6 +127,44 @@ export VIEW_TOKEN_SECRET_NAME=project-orchestrator-service/view-token   # from O
 `VIEW_TOKEN_SECRET_NAME` names the web view's token (node P2-N021).
 Without it the script warns, and `sam deploy` refuses the update for
 the missing `ViewTokenSecretName` parameter, which has no default.
+
+### Configure the GitHub webhook (O-N025-3, node P2-N025, C5)
+
+The App's Webhook (left unconfigured in Step 2, since the endpoint did
+not exist yet) now points at the service's own signed route,
+`POST /github/webhook`: a push to a served project's default branch
+that touches an owned path and that the service did not make shows in
+the view as an alert on the next poll (criterion 18). This is **owner
+action O-N025-3** — a credential only the owner holds — done once per
+App, any time after this step's first deploy.
+
+1. Mint the secret and store it, the same pattern as Step 1's token,
+   under the `agent/project-orchestrator*` prefix the function's
+   execution role already reads (template.yaml's `ReadFireTokens`
+   statement, shared with the fire and triager tokens — no template
+   change for this):
+
+   ```sh
+   WEBHOOK_SECRET=$(openssl rand -base64 32)
+   aws secretsmanager create-secret \
+     --region "$AWS_REGION" \
+     --name agent/project-orchestrator/github-webhook \
+     --secret-string "$WEBHOOK_SECRET"
+   ```
+
+2. On the App's settings page (Step 2) → **Webhook**: check
+   **Active**, set **Webhook URL** to `$ENDPOINT/github/webhook` and
+   **Content type** to `application/json`, and paste `$WEBHOOK_SECRET`
+   into **Secret**. Under **Permissions & events** → **Subscribe to
+   events**, check **Push** only.
+
+**Verify:** the App's **Advanced** settings page, **Recent Deliveries**
+— GitHub sends one test delivery when you save the webhook, and it
+shows **200**. A push to a served project's default branch that an
+agent session, not this App, makes by hand (R10's exercise) shows a
+`200` delivery here too, and the pushed project's version marker
+object (`version/<owner>/<repo>.json` in `PlanStateBucket`) carries a
+fresh `unexpected`.
 
 ### Adding a project (node P2-N054)
 
@@ -825,6 +865,37 @@ smoke test's bearer token) and
 `sam deploy` itself to resolve `template.yaml`'s dynamic reference,
 not only for the smoke test) — do not grant only the first and assume
 the second is covered by something else.
+
+### O7, amended — add the plan-state bucket statement (node P2-N188)
+
+Node P2-N135 added `PlanStateBucket` to `template.yaml` without this
+page's O7 policy granting any action on it, so every deploy that
+creates or updates the stack from that commit on fails `CREATE_FAILED`
+on `PlanStateBucket`, 403, `s3:CreateBucket` denied (the full event is
+quoted in `docs/deploy-role-permissions.md`'s `PlanStateBucketManagement`
+entry). Apply the fix to the deploy role already in production, and to
+its preview counterpart, which fails the identical way:
+
+1. AWS console → **IAM** → **Roles** →
+   `project-orchestrator-service-deploy` → **Permissions**.
+2. Open the policy that holds
+   [`docs/deploy-role-permissions.md`](deploy-role-permissions.md)'s
+   statements → **Edit** → **JSON**.
+3. Add that document's `PlanStateBucketManagement` statement, verbatim,
+   with your region and account ID (this statement needs no `<REGION>`
+   substitution — S3 bucket ARNs carry none).
+4. **Next** → **Save changes**.
+5. Repeat steps 1–4 for `project-orchestrator-service-preview-deploy`,
+   using
+   [`docs/deploy-role-permissions-preview.md`](deploy-role-permissions-preview.md)'s
+   own `PlanStateBucketManagement` entry (the same actions, a
+   different `Resource`).
+
+**Verify:** re-run the failed workflow run (or push a new commit, or
+dispatch `.github/workflows/preview.yml` again) and confirm
+`PlanStateBucket` reaches `CREATE_COMPLETE` (or, on a later change,
+`UPDATE_COMPLETE`) rather than `CREATE_FAILED`, on both the production
+and the preview stack.
 
 ### O8 — the deploy workflow's repository variables
 
@@ -1636,6 +1707,16 @@ real test is never a dispatch against the pull request that makes it:
 it is the first dispatch against a later, unrelated open pull request,
 or the next scheduled run, once the change is on `main`.
 
+**A new smoke-test setting.** A pull request that makes
+`scripts/smoke-test.sh` require a new environment variable needs no
+change to `preview.yml` itself: `scripts/preview-smoke-env.sh` reads
+the required-variable list out of the _deployed ref's own_ copy of
+`smoke-test.sh`, before the smoke test runs. Each name other than
+`SERVICE_URL` and `AWS_REGION`, which the workflow already computes,
+is set from the repository variable of the same name prefixed
+`PREVIEW_` (node P2-N207) — so the owner adds only that repository
+variable, and the pull request's own preview run passes unchanged.
+
 **A first creation that fails.** If the stack's first `CreateStack`
 fails partway — a policy that does not yet match the role's actual
 resource names is one way this happens — CloudFormation's rollback can
@@ -1935,3 +2016,60 @@ confirmed against a live Checks tab. Confirm by opening the first pull
 request that carries this workflow, waiting for the four checks to
 appear, and cross-checking their names against this list before
 ticking them in branch protection.
+
+## Checks on every push to main (node P2-N205)
+
+Each pull request's checks (Build, Lint, Test, Format, Browser checks)
+pass alone, but did not run again once two pull requests merged
+together: on 2026-12-03,
+majodali/project-orchestrator-service#123 and #139 each merged clean,
+and `main` did not compile from commit `4ef313f` at 23:20Z until
+`eed3469` at 23:55Z, unseen, because `.github/workflows/checks.yml`
+runs on a pull request only.
+
+`.github/workflows/main-checks.yml` runs the same five jobs again, on
+every `push` to `main`, under the same `permissions: contents: read`
+and no OIDC token, so it cannot deploy. It is a separate file from
+`.github/workflows/deploy.yml`, which alone holds the OIDC permission
+and the deploy credentials; both trigger on the same `push` event but
+share no `concurrency` group, so GitHub Actions runs them as two
+independent workflow runs and this file never delays `deploy.yml`'s
+own run. `SAM validate --lint` is not repeated here: it checks
+`template.yaml` against the pull request's own content, which a push
+to `main` does not change again.
+
+**How a failure is reported.** This workflow raises nothing itself.
+Each of its jobs becomes an ordinary check run on the commit `push`
+fired for — the same commit the service's own merge produced, when the
+push is that merge. The merge watch
+(`src/fire/mergeWatch.ts`, node P2-N080 of the coordinating
+repository) already reads every check run on a commit the service
+merged, through `GET /repos/{owner}/{repo}/commits/{sha}/check-runs`,
+and already opens one decision on the node that merge completed when
+any of them fails, naming the repository, the commit and each failing
+check by name. That decision is the "post-merge check" the owner
+already sees on the view's landing page and the node's own page
+(`src/view/mergeWatchFailures.ts`); this node adds no second channel.
+
+**Why a second failure of the same cause is not raised again.** A
+merge watch opens once per merge commit and closes once, however many
+times it is read (P2-N080's criterion 10: "at most one decision per
+watch"). The jobs this file adds do not change that: they widen what
+the single read of a commit's check runs can find failing, they do
+not add a second read or a second watch. A `main` that stays broken
+across several merges opens one decision per merge commit, which is
+one per new cause (a new commit, built from whatever was merged into
+it), not a repeat of the same one.
+
+**Branch protection is unaffected.** These jobs run on `push`, not on
+`pull_request`, so GitHub never offers them in the branch-protection
+check-name picker and the six required checks above are unchanged.
+Job names are reused verbatim (`Build`, `Lint`, `Format`, `Test`,
+`Browser checks`) because they coexist on different commits: this
+workflow never runs on a pull request's head commit, and
+`checks.yml` never runs on a push.
+
+**Whether the service should merge only against a current `main`**
+(GitHub's "require branches to be up to date", or a merge queue) is
+not decided or built here; it is an open question for the owner,
+asked at this node's close.

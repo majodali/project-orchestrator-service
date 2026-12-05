@@ -108,14 +108,15 @@ export function classifyNode(
   if (node.stage === "broken-down") return "in-progress";
   if (node.stage === "verifying") {
     // The check node carries the work; a failed check node hands the
-    // node back for rework, which starts automatically.
-    const failed = [...byId.values()].some(
-      (c) =>
-        c.parent === node.id &&
-        c.kind === "check" &&
-        c.stage !== "done" &&
-        c.hold?.kind === "blocked",
+    // node back for rework, which starts automatically. A check node
+    // held `gated` — a parked decision or an owner-approves merge
+    // rule deferring the done move — is the owner's to answer, not
+    // in-progress work (F5, P6-N008 criterion 12; P6-N010).
+    const checkChildren = [...byId.values()].filter(
+      (c) => c.parent === node.id && c.kind === "check" && c.stage !== "done",
     );
+    if (checkChildren.some((c) => c.hold?.kind === "gated")) return "gated";
+    const failed = checkChildren.some((c) => c.hold?.kind === "blocked");
     if (!failed) return "in-progress";
   }
   if (node.after.some((d) => byId.get(d)?.stage !== "done")) return "waiting";
@@ -140,10 +141,20 @@ export function pausedBy(
   return undefined;
 }
 
-/** Why a node waits on the owner: its hold's reason, or, for a ready
- * node that needs a go-ahead, that its start needs approval. */
-export function attentionReason(node: Node): string {
+/** Why a node waits on the owner: its hold's reason; its own gated
+ * check child's hold reason, when `byId` is given and the node
+ * itself carries none (F5: a `verifying` node's deferred done move
+ * holds the check child, not the node); or, for a ready node that
+ * needs a go-ahead, that its start needs approval. */
+export function attentionReason(node: Node, byId?: Map<string, Node>): string {
   if (node.hold) return node.hold.reason;
+  if (byId) {
+    const gatedCheck = [...byId.values()].find(
+      (c) =>
+        c.parent === node.id && c.kind === "check" && c.hold?.kind === "gated",
+    );
+    if (gatedCheck?.hold) return gatedCheck.hold.reason;
+  }
   return "start needs the owner's approval";
 }
 
@@ -884,10 +895,19 @@ export function checkState(value: unknown): {
     );
   }
 
-  // 13-15. Named fences (P6-N005, child A1). Invariant 12 — every
-  // node's `fence` names a key of `fences` — is added by child A2
-  // together with the node field itself (D442); no node carries one
-  // yet, so there is nothing for it to check here.
+  // 12. Every node's `fence` names a key of `fences` (P6-N005, child
+  // A2, D442: left for this child to add alongside the node field).
+  for (const n of state.nodes) {
+    if (
+      n.fence !== undefined &&
+      n.fence !== null &&
+      !(n.fence in (state.fences ?? {}))
+    ) {
+      find("violation", 12, n.id, `fence ${n.fence} is not a fence`);
+    }
+  }
+
+  // 13-15. Named fences (P6-N005, child A1).
   for (const [fenceId, fence] of Object.entries(state.fences ?? {})) {
     if (fence.derivesFrom === null) continue;
     if (!(fence.derivesFrom in (state.fences ?? {}))) {

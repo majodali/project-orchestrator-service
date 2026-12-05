@@ -1,16 +1,20 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  hashArgs,
   idempotentResultLine,
   IDEMPOTENCY_WINDOW_MINUTES,
+  latestIdempotentResultLine,
   matchingIdempotentResult,
   parseIdempotentResults,
 } from "../src/model/idempotency.js";
 
 /**
- * The idempotency ledger (P2-N171, criterion 3): a repeat call naming
- * the same tool and key, within ten minutes, is answered from its
- * `idempotent-result` line instead of running the write again.
+ * The idempotency ledger (P2-N171 criterion 3; P2-N206 criteria 1-2): a
+ * repeat call naming the same tool and key, within ten minutes, is
+ * answered from its `idempotent-result` line instead of running the
+ * write again; the same key naming a line whose `argsHash` differs is a
+ * different call reusing the key.
  */
 
 describe("parseIdempotentResults", () => {
@@ -104,5 +108,58 @@ describe("matchingIdempotentResult", () => {
     expect(matchingIdempotentResult(lines, "node_add", "abc", NOW)).toEqual({
       nodeId: "SECOND",
     });
+  });
+});
+
+describe("hashArgs", () => {
+  it("hashes the same arguments the same way whatever order their keys were given in", () => {
+    expect(hashArgs({ a: 1, b: { c: 2, d: 3 } })).toBe(
+      hashArgs({ b: { d: 3, c: 2 }, a: 1 }),
+    );
+  });
+
+  it("hashes different arguments differently", () => {
+    expect(hashArgs({ a: 1 })).not.toBe(hashArgs({ a: 2 }));
+  });
+
+  it("ignores a key's own undefined value, the same as JSON.stringify would", () => {
+    expect(hashArgs({ a: 1, b: undefined })).toBe(hashArgs({ a: 1 }));
+  });
+});
+
+describe("latestIdempotentResultLine (criterion 2)", () => {
+  const NOW = new Date("2026-10-30T12:00:00Z");
+
+  it("carries the line's own argsHash through parsing", () => {
+    const lines = parseIdempotentResults(
+      idempotentResultLine({
+        ts: "2026-10-30T11:55:00Z",
+        tool: "node_add",
+        key: "abc",
+        argsHash: hashArgs({ title: "A node" }),
+        result: { nodeId: "P1-N001" },
+      }),
+    );
+    expect(latestIdempotentResultLine(lines, "node_add", "abc", NOW)).toEqual({
+      ts: "2026-10-30T11:55:00Z",
+      tool: "node_add",
+      key: "abc",
+      argsHash: hashArgs({ title: "A node" }),
+      result: { nodeId: "P1-N001" },
+    });
+  });
+
+  it("carries no argsHash for a line written before this field existed", () => {
+    const lines = parseIdempotentResults(
+      idempotentResultLine({
+        ts: "2026-10-30T11:55:00Z",
+        tool: "node_add",
+        key: "abc",
+        result: { nodeId: "P1-N001" },
+      }),
+    );
+    expect(
+      latestIdempotentResultLine(lines, "node_add", "abc", NOW)!.argsHash,
+    ).toBeUndefined();
   });
 });

@@ -77,7 +77,29 @@ export interface PullRequests {
    * bypass it, bounded; or which permission is missing when the App's
    * own permissions do not allow the read. Never throws. */
   rulesForBranch(ref: string, branch: string): Promise<RulesEvaluation>;
+  /** Every file `ref` changes, paged at 100, every page read, a
+   * rename carrying both `filename` and `previousFilename` (P6-N005,
+   * child A2, the specification's "The GitHub reads"). Throws when
+   * GitHub cannot be read, or when the pull request changed more than
+   * `MAX_CHANGED_FILES` files, the endpoint's own cap. */
+  changedFiles(ref: string): Promise<ChangedFile[]>;
+  /** The default branch of `repo`, `owner/name` (the specification's
+   * "The GitHub reads"). Throws when GitHub cannot be read. */
+  defaultBranch(repo: string): Promise<string>;
 }
+
+/** One file an execute close's pull request changed (the
+ * specification, The GitHub reads): `previousFilename` is set only
+ * for a rename, which touches both paths. */
+export interface ChangedFile {
+  filename: string;
+  previousFilename?: string;
+}
+
+/** The endpoint's own cap on a pull request's changed files (the
+ * specification, The GitHub reads): past it, a close is refused
+ * naming the cap rather than judged against a partial list (RU-013). */
+export const MAX_CHANGED_FILES = 3000;
 
 export class PullRequestError extends Error {
   readonly status: number;
@@ -540,11 +562,7 @@ export class GithubAppPullRequests implements PullRequests {
     if (!/^[\w.-]+\/[\w.-]+$/.test(request.repo)) {
       throw new PullRequestError(`${request.repo} is not owner/repo`, 400, "");
     }
-    const repoRes = await this.call("GET", `/repos/${request.repo}`);
-    if (!repoRes.ok)
-      return this.fail(`could not read ${request.repo}`, repoRes);
-    const base = ((await repoRes.json()) as { default_branch: string })
-      .default_branch;
+    const base = await this.defaultBranch(request.repo);
     const res = await this.call("POST", `/repos/${request.repo}/pulls`, {
       head: request.branch,
       base,
@@ -559,6 +577,52 @@ export class GithubAppPullRequests implements PullRequests {
     }
     const body = (await res.json()) as { number: number };
     return `${request.repo}#${body.number}`;
+  }
+
+  async defaultBranch(repo: string): Promise<string> {
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) {
+      throw new PullRequestError(`${repo} is not owner/repo`, 400, "");
+    }
+    const res = await this.call("GET", `/repos/${repo}`);
+    if (!res.ok) return this.fail(`could not read ${repo}`, res);
+    const body = (await res.json()) as { default_branch: string };
+    return body.default_branch;
+  }
+
+  async changedFiles(ref: string): Promise<ChangedFile[]> {
+    const p = parsePullRequestRef(ref);
+    if (!p)
+      throw new PullRequestError(`${ref} is not owner/repo#number`, 400, "");
+    const out: ChangedFile[] = [];
+    for (let page = 1; ; page += 1) {
+      const res = await this.call(
+        "GET",
+        `/repos/${p.owner}/${p.repo}/pulls/${p.number}/files?per_page=100&page=${page}`,
+      );
+      if (!res.ok) {
+        return this.fail(`could not read ${ref}'s changed files`, res);
+      }
+      const body = (await res.json()) as Array<{
+        filename: string;
+        previous_filename?: string;
+      }>;
+      for (const f of body) {
+        out.push(
+          f.previous_filename !== undefined
+            ? { filename: f.filename, previousFilename: f.previous_filename }
+            : { filename: f.filename },
+        );
+      }
+      if (out.length > MAX_CHANGED_FILES) {
+        throw new PullRequestError(
+          `${ref} changed more than ${MAX_CHANGED_FILES} files, the endpoint's own cap; a close cannot judge them all`,
+          0,
+          "",
+        );
+      }
+      if (body.length < 100) break;
+    }
+    return out;
   }
 }
 

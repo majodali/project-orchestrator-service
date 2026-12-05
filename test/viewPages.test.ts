@@ -201,6 +201,7 @@ describe("the tree page", () => {
     // both read as absent and the page shows none.
     expect(repo.readCalls).toEqual([
       { sha: SHA_A, path: "orchestration/state.json" },
+      { sha: SHA_A, path: "orchestration/orchestrator.json" },
       { sha: SHA_A, path: journalPathFor(previousMonth(NOW)) },
       { sha: SHA_A, path: journalPathFor(NOW) },
     ]);
@@ -275,7 +276,14 @@ describe("the tree page", () => {
 
   it("shows every node in its tree with its mark and identifier, one line each (node P5-N063, C1, criterion 4; node P5-N064, C2, criterion 3)", async () => {
     const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
-    const tree = html.slice(html.indexOf("data-tree"));
+    // Bounded at the panel (node P5-N068, C6): with nothing selected
+    // it now carries the owner's queue, which badges its own nodes
+    // the same way a tree row does, and would otherwise be counted
+    // twice by the open-ended match below.
+    const tree = html.slice(
+      html.indexOf("data-tree"),
+      html.indexOf("<aside data-node-panel"),
+    );
     const ids = [
       "P1-N001",
       "P1-N002",
@@ -306,10 +314,17 @@ describe("the tree page", () => {
       null, // parked
     ]);
     // The outcome sentence, the hold's reason, the stage word and the
-    // "N … below" flags are gone from the row (the specification's
-    // "What is removed from the page"): the node panel carries the
-    // outcome and the hold's reason instead (test/viewNodePanel.test.ts).
-    expect(tree).not.toContain("data-outcome");
+    // "N … below" flags are gone from the row's visible text (the
+    // specification's "What is removed from the page"): the node
+    // panel carries the outcome and the hold's reason instead
+    // (test/viewNodePanel.test.ts). The outcome itself now sits on
+    // each row as `data-outcome`, read only by the search box (node
+    // P5-N067, C5, ../src/view/appScript.ts), so this narrows from "no
+    // data-outcome anywhere" to "present only as an attribute, never
+    // as visible text" (D451, RU-014 by analogy).
+    expect(tree).toContain("data-outcome=");
+    const treeWithoutOutcomeAttrs = tree.replace(/ data-outcome="[^"]*"/g, "");
+    expect(treeWithoutOutcomeAttrs).not.toContain("exists and works");
     expect(tree).not.toContain("data-hold");
     expect(tree).not.toContain('class="stage"');
     expect(tree).not.toContain('class="flag');

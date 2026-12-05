@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type {
   APIGatewayProxyEventV2,
+  APIGatewayProxyResult,
   ApiGatewayRequestContextV2,
   LambdaContext,
 } from "hono/aws-lambda";
@@ -99,14 +100,17 @@ describe("Lambda handler against an API Gateway v2 event", () => {
   });
 
   it("answers GET /health with 200 when rawPath has no stage segment — the shape the deployed $default-stage HTTP API actually sends", async () => {
-    const result = await handler(v2Event("/health", "GET"), LAMBDA_CONTEXT);
+    const result = (await handler(
+      v2Event("/health", "GET"),
+      LAMBDA_CONTEXT,
+    )) as APIGatewayProxyResult;
     expect(result.statusCode).toBe(200);
     const body = JSON.parse(result.body) as { status: string };
     expect(body.status).toBe("ok");
   });
 
   it("answers POST /mcp/:owner/:repo (bearer-authenticated) with 200 when rawPath has no stage segment", async () => {
-    const result = await handler(
+    const result = (await handler(
       v2Event(
         "/mcp/majodali/project-orchestrator",
         "POST",
@@ -123,7 +127,7 @@ describe("Lambda handler against an API Gateway v2 event", () => {
         }),
       ),
       LAMBDA_CONTEXT,
-    );
+    )) as APIGatewayProxyResult;
     expect(result.statusCode).toBe(200);
     const body = JSON.parse(result.body) as {
       result: { tools: Array<{ name: string }> };
@@ -132,10 +136,39 @@ describe("Lambda handler against an API Gateway v2 event", () => {
   });
 
   it("documents the original defect: a rawPath carrying a stage segment 404s — why the HTTP API's stage must stay pinned to $default, not a named stage", async () => {
-    const result = await handler(
+    const result = (await handler(
       v2Event("/prod/health", "GET"),
       LAMBDA_CONTEXT,
-    );
+    )) as APIGatewayProxyResult;
     expect(result.statusCode).toBe(404);
+  });
+});
+
+/**
+ * node P2-N025, C4 (P2-N190): the same exported `handler` is also the
+ * mirror's queue consumer — an SQS event must never reach the Hono
+ * app (which has no route for it and would 404/500), and an
+ * unconfigured deployment (no HELD_STATE table/queue set) must still
+ * answer safely rather than throw.
+ */
+describe("Lambda handler against an SQS event (the mirror consumer, node P2-N190)", () => {
+  it("dispatches to the mirror consumer, never the Hono app, and reports every message as a batch item failure when the held state's resources are not configured", async () => {
+    const result = await handler({
+      Records: [
+        {
+          messageId: "msg-1",
+          receiptHandle: "receipt-1",
+          body: JSON.stringify({
+            owner: "majodali",
+            repo: "project-orchestrator",
+            version: 1,
+          }),
+          eventSource: "aws:sqs",
+        },
+      ],
+    });
+    expect(result).toEqual({
+      batchItemFailures: [{ itemIdentifier: "msg-1" }],
+    });
   });
 });

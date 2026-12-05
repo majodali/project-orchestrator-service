@@ -21,6 +21,8 @@ import type {
 import { GithubFetchError } from "../../src/planRegister/registerFetcher.js";
 import {
   MergeCallRefused,
+  PullRequestError,
+  type ChangedFile,
   type PullRequestState,
   type PullRequests,
   type RulesEvaluation,
@@ -34,6 +36,7 @@ import type {
 import { PreviewDispatchError } from "../../src/planRegister/previewDispatch.js";
 import type { PreviewDispatch } from "../../src/planRegister/previewDispatch.js";
 import type {
+  StoredVersionMarker,
   VersionMarker,
   VersionMarkerData,
 } from "../../src/marker/s3Marker.js";
@@ -258,6 +261,49 @@ export class FakePullRequests implements PullRequests {
     });
     return `${request.repo}#${900 + this.created.length}`;
   }
+
+  /** `defaultBranch`'s answer for a repository not named here is
+   * `"main"`, matching `get`'s own default `baseRef` (P6-N005, child
+   * A2). */
+  readonly defaultBranches = new Map<string, string>();
+
+  setDefaultBranch(repo: string, branch: string): void {
+    this.defaultBranches.set(repo, branch);
+  }
+
+  /** `changedFiles`'s answer for a `ref` not named here is `[]`. */
+  readonly changedFilesByRef = new Map<string, ChangedFile[]>();
+
+  setChangedFiles(ref: string, files: ChangedFile[]): void {
+    this.changedFilesByRef.set(ref, files);
+  }
+
+  /** A `ref` or `repo` named here fails its next `changedFiles` or
+   * `defaultBranch` call, as GitHub unreadable (P6-N005, child A2,
+   * criterion 14). */
+  readonly unreadable = new Set<string>();
+
+  failRead(refOrRepo: string): void {
+    this.unreadable.add(refOrRepo);
+  }
+
+  async changedFiles(ref: string): Promise<ChangedFile[]> {
+    if (this.unreadable.has(ref)) {
+      throw new PullRequestError(
+        `could not read ${ref}'s changed files`,
+        500,
+        "",
+      );
+    }
+    return this.changedFilesByRef.get(ref) ?? [];
+  }
+
+  async defaultBranch(repo: string): Promise<string> {
+    if (this.unreadable.has(repo)) {
+      throw new PullRequestError(`could not read ${repo}`, 500, "");
+    }
+    return this.defaultBranches.get(repo) ?? "main";
+  }
 }
 
 /**
@@ -354,10 +400,17 @@ export class FakeVersionMarker implements VersionMarker {
     data: VersionMarkerData;
   }> = [];
   readonly presignCalls: Array<{ owner: string; repo: string }> = [];
-  /** Set to make the next `write` or `presignedUrl` call throw, as a
-   * real AWS failure would — cleared after it throws once. */
+  /** The marker's own current content, by `owner/repo` (node P2-N025,
+   * C5): merged with the same defaults `S3VersionMarker.write` applies
+   * (`version`/`unexpected` default to `null`), so `read` after a
+   * `write` behaves the same way the real S3 object would. */
+  readonly content = new Map<string, StoredVersionMarker>();
+  /** Set to make the next `write`, `presignedUrl` or `read` call
+   * throw, as a real AWS failure would — cleared after it throws
+   * once. */
   failNextWrite: string | undefined;
   failNextPresign: string | undefined;
+  failNextRead: string | undefined;
 
   async write(
     owner: string,
@@ -370,6 +423,11 @@ export class FakeVersionMarker implements VersionMarker {
       throw new Error(reason);
     }
     this.writes.push({ owner, repo, data });
+    this.content.set(`${owner}/${repo}`, {
+      version: null,
+      unexpected: null,
+      ...data,
+    });
   }
 
   async presignedUrl(owner: string, repo: string): Promise<string> {
@@ -380,6 +438,15 @@ export class FakeVersionMarker implements VersionMarker {
       throw new Error(reason);
     }
     return `https://fake-bucket.s3.fake-region.amazonaws.com/version/${owner}/${repo}.json?X-Amz-Signature=fake`;
+  }
+
+  async read(owner: string, repo: string): Promise<StoredVersionMarker | null> {
+    if (this.failNextRead !== undefined) {
+      const reason = this.failNextRead;
+      this.failNextRead = undefined;
+      throw new Error(reason);
+    }
+    return this.content.get(`${owner}/${repo}`) ?? null;
   }
 }
 
