@@ -19,7 +19,11 @@
         "spec": null
       },
       "done": null,
-      "note": "The fixture's own root (D293's reset state)."
+      "note": "The fixture's own root (D293's reset state). Carries a budget so this project's own run exists for P6-N011's criterion 2 to read (D526: that criterion is read against a run of this fixture project, not of majodali/project-orchestrator); the far `until` date means the run is never ended by the budget itself.",
+      "budget": {
+        "pullRequests": null,
+        "until": "2099-12-31"
+      }
     },
     {
       "id": "P1-N002",
