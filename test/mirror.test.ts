@@ -291,6 +291,248 @@ function handDivergedRepo(
   return { repo: fake, lastMirroredSha, handSha };
 }
 
+/** The commit this node's own criterion 16 actually made, by hand,
+ * directly on the live fixture repository's `main` — bypassing the
+ * service entirely, never through `task_open`/a write tool:
+ * https://github.com/majodali/orchestrator-preview/commit/32ffa8df88ea64d0e801e06c691ee14d95dfc5bf,
+ * one parent,
+ * https://github.com/majodali/orchestrator-preview/commit/ca2e13e58c948c086c165323e069b90d602bd39c.
+ * GitHub's own compare of the two, read live
+ * (`gh api repos/majodali/orchestrator-preview/compare/ca2e13e58c948c086c165323e069b90d602bd39c...32ffa8df88ea64d0e801e06c691ee14d95dfc5bf`,
+ * not simulated), answered `"status": "ahead"`, `"ahead_by": 1`, one
+ * file, `orchestration/state.json`, `"status": "modified"`. What
+ * follows is that real commit's own two file contents, replayed
+ * through the hermetic `FakeRepository`/`FakeCommitComparer` seam
+ * every other case in this file uses — so `npm test` needs no network
+ * call or GitHub credential — never invented content standing in for
+ * a commit that was never made. */
+function realFixtureDivergence(
+  owner: string,
+  repo: string,
+): { repo: FakeRepository; lastMirroredSha: string; handSha: string } {
+  const fake = new FakeRepository(owner, repo);
+  const lastMirroredSha = "ca2e13e58c948c086c165323e069b90d602bd39c";
+  const handSha = "32ffa8df88ea64d0e801e06c691ee14d95dfc5bf";
+  fake.setFile(
+    lastMirroredSha,
+    "orchestration/state.json",
+    REAL_FIXTURE_STATE_BEFORE,
+  );
+  fake.setFile(handSha, "orchestration/state.json", REAL_FIXTURE_STATE_AFTER);
+  fake.heads.set("main", handSha);
+  return { repo: fake, lastMirroredSha, handSha };
+}
+
+const REAL_FIXTURE_STATE_BEFORE = `{
+  "schema": 0,
+  "project": "majodali/orchestrator-preview",
+  "nodes": [
+    {
+      "id": "P1-N001",
+      "kind": "work",
+      "title": "The fixture plan this preview exercises",
+      "outcome": "The fixture carries one leaf offering each step a preview exercise needs, reset by every preview deploy (P2-N196).",
+      "stage": "broken-down",
+      "parent": null,
+      "repository": null,
+      "after": [],
+      "hold": null,
+      "start": "auto",
+      "nextStep": "execute",
+      "docs": {
+        "plan": null,
+        "spec": null
+      },
+      "done": null,
+      "note": "The fixture's own root (D293's reset state)."
+    },
+    {
+      "id": "P1-N002",
+      "kind": "work",
+      "title": "Fixture leaf for a write",
+      "outcome": null,
+      "stage": "identified",
+      "parent": "P1-N001",
+      "repository": null,
+      "after": [],
+      "hold": null,
+      "start": "auto",
+      "nextStep": "execute",
+      "docs": {
+        "plan": null,
+        "spec": null
+      },
+      "done": null,
+      "note": "Offers plan, to a planner exercise (docs/runbook.md, O-prev-7)."
+    },
+    {
+      "id": "P1-N003",
+      "kind": "work",
+      "title": "Fixture leaf offering break down",
+      "outcome": "A fixture leaf a planner takes break down on.",
+      "stage": "specified",
+      "parent": "P1-N001",
+      "repository": null,
+      "after": [],
+      "hold": null,
+      "start": "auto",
+      "nextStep": "break down",
+      "docs": {
+        "plan": null,
+        "spec": null
+      },
+      "done": null,
+      "note": null
+    },
+    {
+      "id": "P1-N004",
+      "kind": "work",
+      "title": "Fixture leaf claimed in another repository",
+      "outcome": null,
+      "stage": "identified",
+      "parent": "P1-N001",
+      "repository": "majodali/project-orchestrator-service",
+      "after": [],
+      "hold": null,
+      "start": "auto",
+      "nextStep": "execute",
+      "docs": {
+        "plan": null,
+        "spec": null
+      },
+      "done": null,
+      "note": null
+    },
+    {
+      "id": "P1-N005",
+      "kind": "work",
+      "title": "Fixture leaf offering execute",
+      "outcome": "A fixture leaf an implementer takes execute on.",
+      "stage": "specified",
+      "parent": "P1-N001",
+      "repository": null,
+      "after": [],
+      "hold": null,
+      "start": "auto",
+      "nextStep": "execute",
+      "docs": {
+        "plan": null,
+        "spec": null
+      },
+      "done": null,
+      "note": null
+    }
+  ],
+  "tasks": [],
+  "decisions": []
+}
+`;
+
+const REAL_FIXTURE_STATE_AFTER = `{
+  "schema": 0,
+  "project": "majodali/orchestrator-preview",
+  "nodes": [
+    {
+      "id": "P1-N001",
+      "kind": "work",
+      "title": "The fixture plan this preview exercises",
+      "outcome": "The fixture carries one leaf offering each step a preview exercise needs, reset by every preview deploy (P2-N196).",
+      "stage": "broken-down",
+      "parent": null,
+      "repository": null,
+      "after": [],
+      "hold": null,
+      "start": "auto",
+      "nextStep": "execute",
+      "docs": {
+        "plan": null,
+        "spec": null
+      },
+      "done": null,
+      "note": "The fixture's own root (D293's reset state)."
+    },
+    {
+      "id": "P1-N002",
+      "kind": "work",
+      "title": "Fixture leaf for a write",
+      "outcome": null,
+      "stage": "identified",
+      "parent": "P1-N001",
+      "repository": null,
+      "after": [],
+      "hold": null,
+      "start": "auto",
+      "nextStep": "execute",
+      "docs": {
+        "plan": null,
+        "spec": null
+      },
+      "done": null,
+      "note": "Offers plan, to a planner exercise (docs/runbook.md, O-prev-7)."
+    },
+    {
+      "id": "P1-N003",
+      "kind": "work",
+      "title": "Fixture leaf offering break down",
+      "outcome": "A fixture leaf a planner takes break down on.",
+      "stage": "specified",
+      "parent": "P1-N001",
+      "repository": null,
+      "after": [],
+      "hold": null,
+      "start": "auto",
+      "nextStep": "break down",
+      "docs": {
+        "plan": null,
+        "spec": null
+      },
+      "done": null,
+      "note": "P2-N192 criterion 16 exercise: this line was added by a hand-made commit, not through the service, to prove the mirror's divergence detection against this fixture."
+    },
+    {
+      "id": "P1-N004",
+      "kind": "work",
+      "title": "Fixture leaf claimed in another repository",
+      "outcome": null,
+      "stage": "identified",
+      "parent": "P1-N001",
+      "repository": "majodali/project-orchestrator-service",
+      "after": [],
+      "hold": null,
+      "start": "auto",
+      "nextStep": "execute",
+      "docs": {
+        "plan": null,
+        "spec": null
+      },
+      "done": null,
+      "note": null
+    },
+    {
+      "id": "P1-N005",
+      "kind": "work",
+      "title": "Fixture leaf offering execute",
+      "outcome": "A fixture leaf an implementer takes execute on.",
+      "stage": "specified",
+      "parent": "P1-N001",
+      "repository": null,
+      "after": [],
+      "hold": null,
+      "start": "auto",
+      "nextStep": "execute",
+      "docs": {
+        "plan": null,
+        "spec": null
+      },
+      "done": null,
+      "note": null
+    }
+  ],
+  "tasks": [],
+  "decisions": []
+}
+`;
+
 describe("divergence (node P2-N192, criteria 15 and 16)", () => {
   it("criterion 15: a head the mirror did not write is reported — the commit, the paths and the version — and is neither overwritten nor adopted", async () => {
     const { repo, lastMirroredSha, handSha } = handDivergedRepo();
@@ -354,7 +596,7 @@ describe("divergence (node P2-N192, criteria 15 and 16)", () => {
     const fixtureOwner = "majodali";
     const fixtureRepo = "orchestrator-preview";
     const fixtureProject = `${fixtureOwner}/${fixtureRepo}`;
-    const { repo, lastMirroredSha, handSha } = handDivergedRepo(
+    const { repo, lastMirroredSha, handSha } = realFixtureDivergence(
       fixtureOwner,
       fixtureRepo,
     );
