@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   failedWatchesForNode,
   openFailedWatches,
+  runIdsOf,
   type FailedWatch,
 } from "../src/view/mergeWatchFailures.js";
 import { decision } from "./support/states.js";
@@ -137,5 +138,69 @@ describe("failedWatchesForNode", () => {
     };
     const b: FailedWatch = { ...a, node: "P2-N002", decision: "D011" };
     expect(failedWatchesForNode([a, b], "P2-N001")).toEqual([a]);
+  });
+});
+
+describe("runIdsOf (node P2-N234)", () => {
+  function watch(
+    failing: readonly { name: string; detailsUrl: string | null }[],
+  ): FailedWatch {
+    return {
+      repository: REPO,
+      sha: SHA_1,
+      node: "P2-N001",
+      pr: `${REPO}#1`,
+      decision: "D010",
+      failing,
+    };
+  }
+
+  it("reads the run id out of a check's own details URL", () => {
+    expect(
+      runIdsOf(
+        watch([
+          {
+            name: "build",
+            detailsUrl:
+              "https://github.com/majodali/project-orchestrator-service/actions/runs/47214781659/job/123",
+          },
+        ]),
+      ),
+    ).toEqual(["47214781659"]);
+  });
+
+  it("answers each distinct run id once, in the order first seen", () => {
+    expect(
+      runIdsOf(
+        watch([
+          {
+            name: "build",
+            detailsUrl: "https://github.com/x/y/actions/runs/111/job/1",
+          },
+          {
+            name: "lint",
+            detailsUrl: "https://github.com/x/y/actions/runs/111/job/2",
+          },
+          {
+            name: "deploy",
+            detailsUrl: "https://github.com/x/y/actions/runs/222/job/3",
+          },
+        ]),
+      ),
+    ).toEqual(["111", "222"]);
+  });
+
+  it("skips a check with no details URL, or one that does not name a run", () => {
+    expect(
+      runIdsOf(
+        watch([
+          { name: "no-link", detailsUrl: null },
+          {
+            name: "not-a-run-url",
+            detailsUrl: "https://github.com/x/y/pull/9",
+          },
+        ]),
+      ),
+    ).toEqual([]);
   });
 });

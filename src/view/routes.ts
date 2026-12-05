@@ -37,6 +37,12 @@
  *   POST /view/<owner>/<repo>/node/<node ID>/action  one lifecycle
  *        action on a node (approve its start, lift its hold, accept
  *        its review), committed through that project's store alone
+ *   POST /view/<owner>/<repo>/node/<node ID>/operation  one operation
+ *        from the fixed allowlist (node P2-N234; ./operations.js):
+ *        `rerun-failed-run`, GitHub's rerun-failed-jobs through the
+ *        App, is its only member in this slice. Records the call in
+ *        the journal alone, exactly as "Discuss with the assistant"
+ *        above does — never a write of orchestration/state.json.
  *   GET  /view/<owner>/<repo>/version  that project's default branch's
  *        SHA, for a live page's script to poll (P2-N057; the interval,
  *        P5-N002, criterion 1); answered from a short per-project
@@ -145,9 +151,12 @@ import {
   getDefaultGitWriter,
   getDefaultPullRequestDetails,
   getDefaultPullRequests,
+  getDefaultRerunFailedRun,
   getDefaultShowcaseFiles,
   isGithubAllowanceLow,
 } from "../planRegister/defaultFetcher.js";
+import type { RerunFailedRun } from "../planRegister/rerunFailedRun.js";
+import { isOperation, operationStartedLine } from "./operations.js";
 import {
   flushPendingCheckSkips,
   recordSkippedCheck,
@@ -299,6 +308,9 @@ export interface ProjectOverride {
   /** Test-only: the mailbox comment client (P5-N051, "Discuss with
    * the assistant"). Production uses the App. */
   mailboxComments?: MailboxComments;
+  /** Test-only: the `rerun-failed-run` operation's dispatcher (node
+   * P2-N234). Production uses the App. */
+  rerunFailedRun?: RerunFailedRun;
   /** Test-only: the version marker (node P2-N025, C3). Production
    * builds one over the configured bucket, or serves no marker URL
    * and writes none when `STATE_BUCKET_NAME` is unset
@@ -344,6 +356,10 @@ export interface ViewOptions {
    * the mailbox's own repository (never necessarily this view's own
    * project). */
   mailboxComments?: (owner: string, repo: string) => MailboxComments;
+  /** Test-only: the `rerun-failed-run` operation's dispatcher (node
+   * P2-N234), for a project no `projects` entry overrides. Production
+   * uses the App, keyed by the node's own project. */
+  rerunFailedRun?: (owner: string, repo: string) => RerunFailedRun;
   /** Test-only: per-project overrides, for a test over more than one
    * project (P2-N057). */
   projects?: ProjectOverride[];
@@ -377,6 +393,7 @@ const SIGN_IN_PATH = "/view/sign-in";
 const DECISION_CLOSE = /^\/view\/[^/]+\/[^/]+\/decision\/[^/]+\/close$/;
 const DECISION_DISCUSS = /^\/view\/[^/]+\/[^/]+\/decision\/[^/]+\/discuss$/;
 const NODE_ACTION = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/action$/;
+const NODE_OPERATION = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/operation$/;
 /** The live page's background focus post (P6-N011, "The time the
  * view was in focus"): `navigator.sendBeacon`, never the action
  * forms' script. */
@@ -399,6 +416,7 @@ function acceptsPost(path: string): boolean {
     DECISION_CLOSE.test(path) ||
     DECISION_DISCUSS.test(path) ||
     NODE_ACTION.test(path) ||
+    NODE_OPERATION.test(path) ||
     FOCUS_POST.test(path) ||
     NODE_ATTENTION.test(path) ||
     NODE_REVERTED.test(path)
@@ -927,6 +945,16 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     if (override) return override;
     if (options.mailboxComments) return options.mailboxComments(owner, repo);
     return getDefaultMailboxComments(owner, repo);
+  }
+
+  /** The `rerun-failed-run` operation's dispatcher for one repository
+   * (node P2-N234): a project's own override first, then the
+   * deployment-wide test override, then the App. */
+  function rerunFailedRunFn(owner: string, repo: string): RerunFailedRun {
+    const override = overrideFor(owner, repo)?.rerunFailedRun;
+    if (override) return override;
+    if (options.rerunFailedRun) return options.rerunFailedRun(owner, repo);
+    return getDefaultRerunFailedRun(owner, repo);
   }
 
   function fireRuntimeFn(owner: string, repo: string): FireRuntime | undefined {
@@ -1970,6 +1998,12 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
             [],
             setting,
             journalText,
+            journalText != null
+              ? failedWatchesForNode(
+                  openFailedWatches(journalText, state.decisions),
+                  node.id,
+                )
+              : [],
           )
         : null,
       tree: buildSkeleton(state, result.sha, fetchedAt, now().getTime()),
@@ -2249,6 +2283,93 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       );
     } catch (err) {
       return writeFailed(c, err, back);
+    }
+  });
+
+  // The operations allowlist (node P2-N234; the specification of
+  // p2-n223-aws-operations.md, criterion 10): one fixed name,
+  // `rerun-failed-run`, naming the node it runs on and no free
+  // command — refused, naming why, for a name outside the allowlist, a
+  // project outside the deployment's list (resolveProject, the same
+  // check every route above runs), a missing view cookie or a
+  // cross-site post (both already refused by `cookieGuard` and
+  // `methodGuard` above `acceptsPost`, V17). Writes one
+  // `operation-started` journal event (criterion 12) through
+  // `appendJournalLine`, exactly as "Discuss with the assistant" does
+  // — never a write of `orchestration/state.json` — and never throws:
+  // a refusal to start is named in the answer the script shows beside
+  // the button.
+  app.post("/view/:owner/:repo/node/:id/operation", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) {
+      return c.json({ error: resolved.message }, resolved.status);
+    }
+    const id = c.req.param("id");
+    const form = await postedForm(c);
+    const operation = formField(form, "operation");
+    if (!isOperation(operation)) {
+      return c.json(
+        {
+          operation: {
+            started: false,
+            message: `${JSON.stringify(operation)} is not an operation this view offers. Nothing was started.`,
+          },
+        },
+        400,
+      );
+    }
+    const runId = formField(form, "runId");
+    if (!/^\d+$/.test(runId)) {
+      return c.json(
+        {
+          operation: {
+            started: false,
+            message:
+              "runId must be the run's own numeric identifier. Nothing was started.",
+          },
+        },
+        400,
+      );
+    }
+    try {
+      // rerun-failed-run is the allowlist's only member in this slice
+      // (the specification's "The names, fixed once"): GitHub's
+      // rerun-failed-jobs endpoint, through the App, with the
+      // `Actions: Read and write` it already holds — no new App
+      // permission, the function itself holding no AWS power at all
+      // (D544).
+      const { status } = await rerunFailedRunFn(owner, repo).rerun(
+        owner,
+        repo,
+        runId,
+      );
+      await projectStoreFn(owner, repo, c).appendJournalLine(
+        `${id}: ${operation} started on run ${runId}`,
+        () =>
+          operationStartedLine({
+            ts: now()
+              .toISOString()
+              .replace(/\.\d{3}Z$/, "Z"),
+            operation,
+            project: `${owner}/${repo}`,
+            node: id,
+            run: runId,
+            session: VIEW_SESSION,
+            status,
+          }),
+      );
+      return c.json({
+        operation: { started: true, message: `Restarting run ${runId}.` },
+      });
+    } catch (err) {
+      return c.json({
+        operation: {
+          started: false,
+          message: err instanceof Error ? err.message : String(err),
+        },
+      });
     }
   });
 

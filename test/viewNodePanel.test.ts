@@ -827,6 +827,56 @@ describe("an open decision's own summary and its context (P5-N051)", () => {
     expect(context).toContain('data-decision-form="D001"');
   });
 
+  it("carries the rerun-failed-run button beside a merge-watch-failed decision's summary, not only inside its context (node P2-N234)", async () => {
+    const state = sampleState();
+    state.decisions.push(
+      decision({
+        id: "D100",
+        node: "P1-N003",
+        question: "Post-merge check failed: …",
+        default: "rerun the failed run",
+      }),
+    );
+    const journal = [
+      JSON.stringify({
+        event: "merge-watch",
+        ts: "2026-10-29T10:00:00Z",
+        repository: "majodali/project-orchestrator-service",
+        sha: "1".repeat(40),
+        pr: "majodali/project-orchestrator-service#9",
+        node: "P1-N003",
+        task: null,
+        session: null,
+      }),
+      JSON.stringify({
+        event: "merge-watch-failed",
+        ts: "2026-10-29T10:05:00Z",
+        repository: "majodali/project-orchestrator-service",
+        sha: "1".repeat(40),
+        decision: "D100",
+        failing: [
+          {
+            name: "CI",
+            detailsUrl:
+              "https://github.com/majodali/project-orchestrator-service/actions/runs/77",
+          },
+        ],
+      }),
+    ].join("\n");
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    repo.setFile(SHA_A, journalPathFor(NOW), journal);
+
+    const { html } = await get(appOver(repo), panelPath("P1-N003"));
+    const beforeContext = html.slice(
+      html.indexOf('data-decision="D100"'),
+      html.indexOf("<details", html.indexOf('data-decision="D100"')),
+    );
+    expect(beforeContext).toContain('data-operation="rerun-failed-run"');
+    expect(beforeContext).toContain('data-run="77"');
+  });
+
   it("says no task is recorded when the journal carries none for the decision", async () => {
     const { html } = await get(
       appOver(repoWithJournal("")),

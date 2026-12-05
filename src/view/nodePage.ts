@@ -24,7 +24,12 @@ import {
   type QuietTaskBadge,
 } from "../model/quietTaskBadges.js";
 import type { Project } from "../projects.js";
-import { committedLine, decisionForm, nodeActionsSection } from "./actions.js";
+import {
+  committedLine,
+  decisionForm,
+  decisionRerunForms,
+  nodeActionsSection,
+} from "./actions.js";
 import type { PageCommit } from "./html.js";
 import {
   blobUrl,
@@ -118,7 +123,12 @@ function documentsField(node: Node, commit: PageCommit): string {
     : '<span class="note">none</span>';
 }
 
-function decisionRow(d: Decision, owner: string, repo: string): string {
+function decisionRow(
+  d: Decision,
+  owner: string,
+  repo: string,
+  failedWatches: readonly FailedWatch[],
+): string {
   const status =
     d.chosen === null
       ? `<span class="badge c-gated">open</span> ${d.default ? `default: ${richSpan(d.default)}` : ""}`
@@ -139,7 +149,7 @@ function decisionRow(d: Decision, owner: string, repo: string): string {
   const replaces = d.replaces
     ? `<br><span class="note" data-replaces>replaces <a href="#${escapeHtml(d.replaces)}">${escapeHtml(d.replaces)}</a></span>`
     : "";
-  return `<li id="${escapeHtml(d.id)}" data-decision="${escapeHtml(d.id)}"><span class="id">${escapeHtml(d.id)}</span> ${richSpan(d.question)}<br>${status}${d.rationale ? `<br>${richSpan(d.rationale, "note")}` : ""}${answeredBy}${ownerWords}${replaces}${replacedBy}${source}${decisionForm(d, owner, repo)}</li>`;
+  return `<li id="${escapeHtml(d.id)}" data-decision="${escapeHtml(d.id)}"><span class="id">${escapeHtml(d.id)}</span> ${richSpan(d.question)}<br>${status}${d.rationale ? `<br>${richSpan(d.rationale, "note")}` : ""}${answeredBy}${ownerWords}${replaces}${replacedBy}${source}${decisionRerunForms(d, failedWatches, owner, repo)}${decisionForm(d, owner, repo)}</li>`;
 }
 
 function decisionsSection(
@@ -147,6 +157,7 @@ function decisionsSection(
   state: State,
   owner: string,
   repo: string,
+  failedWatches: readonly FailedWatch[],
 ): string {
   const own = state.decisions.filter((d) => d.node === node.id);
   if (own.length === 0) return "";
@@ -156,8 +167,8 @@ function decisionsSection(
     "<section data-decisions>",
     "<h2>Decisions</h2>",
     '<ul class="plain">',
-    ...open.map((d) => decisionRow(d, owner, repo)),
-    ...closed.map((d) => decisionRow(d, owner, repo)),
+    ...open.map((d) => decisionRow(d, owner, repo, failedWatches)),
+    ...closed.map((d) => decisionRow(d, owner, repo, failedWatches)),
     "</ul>",
     "</section>",
   ].join("\n");
@@ -241,6 +252,7 @@ export function renderNodeMain(
   liveWatches: readonly LiveWatch[] = [],
   setting?: MergeRule,
   journalText?: string | null,
+  failedWatches: readonly FailedWatch[] = [],
 ): string {
   const byId = nodesById(state);
   const classes = classifyAll(state);
@@ -338,7 +350,7 @@ export function renderNodeMain(
     "</section>",
     "</div>",
     nodeActionsSection(node, state, commit.owner, commit.repo, setting),
-    decisionsSection(node, state, commit.owner, commit.repo),
+    decisionsSection(node, state, commit.owner, commit.repo, failedWatches),
     tasksSection(node, state, commit, journalText),
     liveWatchesSection(liveWatches),
   ].join("\n");
@@ -373,6 +385,7 @@ export function renderNodePage(
       liveWatches,
       setting,
       journalText,
+      failedWatches,
     ),
     "</main>",
   ].join("\n");

@@ -8,7 +8,7 @@ import { NODE_CLASS_LABELS, type NodeClass } from "../model/check.js";
 import type { LiveWatch } from "../watch/ledger.js";
 import { describeCondition } from "../watch/schema.js";
 import { escapeHtml, viewLink, type PageCommit } from "./html.js";
-import type { FailedWatch } from "./mergeWatchFailures.js";
+import { runIdsOf, type FailedWatch } from "./mergeWatchFailures.js";
 
 /** A project's own view paths live under this base (P2-N057, criterion
  * 2): `/view/<owner>/<repo>`. */
@@ -42,6 +42,50 @@ export function nodeRevertedPath(
   id: string,
 ): string {
   return `${projectPath(owner, repo)}/node/${encodeURIComponent(id)}/reverted`;
+}
+
+export function nodeOperationPath(
+  owner: string,
+  repo: string,
+  id: string,
+): string {
+  return `${projectPath(owner, repo)}/node/${encodeURIComponent(id)}/operation`;
+}
+
+/** One button that starts the `rerun-failed-run` operation (P2-N223,
+ * C2) for one run: posts the operation's fixed name and the run's own
+ * id, no other field, to the node's own operation route — never a
+ * free command. Shown wherever a failing run's id is known: beside
+ * the merge-watch-failed report (`failedWatchLine`, below) and beside
+ * the decision P2-N080 opens for it (./actions.ts,
+ * `decisionRerunForms`). */
+function rerunFailedRunForm(
+  owner: string,
+  repo: string,
+  nodeId: string,
+  runId: string,
+): string {
+  return [
+    `<form class="operate" method="post" action="${escapeHtml(nodeOperationPath(owner, repo, nodeId))}" data-operation="rerun-failed-run" data-run="${escapeHtml(runId)}">`,
+    `<input type="hidden" name="operation" value="rerun-failed-run">`,
+    `<input type="hidden" name="runId" value="${escapeHtml(runId)}">`,
+    `<button type="submit">Rerun run ${escapeHtml(runId)}</button>`,
+    "</form>",
+  ].join("");
+}
+
+/** One `rerunFailedRunForm` per distinct run id (`runIdsOf`, below):
+ * more than one when a push's failing checks span more than one
+ * workflow run. */
+export function rerunFailedRunForms(
+  owner: string,
+  repo: string,
+  nodeId: string,
+  runIds: readonly string[],
+): string {
+  return runIds
+    .map((runId) => rerunFailedRunForm(owner, repo, nodeId, runId))
+    .join("");
 }
 
 export function nodeHref(
@@ -250,7 +294,13 @@ function failedWatchLine(w: FailedWatch, commit: PageCommit): string {
               : escapeHtml(f.name),
           )
           .join(", ");
-  return `<li data-merge-watch-failed="${escapeHtml(w.decision)}"><code>${escapeHtml(w.repository)}</code>@<code>${escapeHtml(w.sha.slice(0, 7))}</code>: <span class="checks-failing">${failing}</span>, node <a href="${escapeHtml(nodeHref(commit.owner, commit.repo, w.node, commit.requestedRef))}">${escapeHtml(w.node)}</a></li>`;
+  const rerun = rerunFailedRunForms(
+    commit.owner,
+    commit.repo,
+    w.node,
+    runIdsOf(w),
+  );
+  return `<li data-merge-watch-failed="${escapeHtml(w.decision)}"><code>${escapeHtml(w.repository)}</code>@<code>${escapeHtml(w.sha.slice(0, 7))}</code>: <span class="checks-failing">${failing}</span>, node <a href="${escapeHtml(nodeHref(commit.owner, commit.repo, w.node, commit.requestedRef))}">${escapeHtml(w.node)}</a>${rerun}</li>`;
 }
 
 /** Every open `merge-watch-failed` report beside the commit-check line

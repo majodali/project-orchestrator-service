@@ -61,8 +61,14 @@ import type {
 import {
   decisionDiscussForm,
   decisionForm,
+  decisionRerunForms,
   nodeActionForms,
 } from "./actions.js";
+import {
+  failedWatchesForNode,
+  openFailedWatches,
+  type FailedWatch,
+} from "./mergeWatchFailures.js";
 import type { PageCommit } from "./html.js";
 import { blobUrl, escapeHtml, richText } from "./html.js";
 import {
@@ -214,11 +220,13 @@ function openDecisionRow(
   repo: string,
   pullRequests: PullRequestPanelInfo[] | undefined,
   showcaseLink: ((taskId: string, path: string) => string) | undefined,
+  failedWatches: readonly FailedWatch[],
 ): string {
   const summary = decisionSummaryText(d);
   return [
     `<li id="${escapeHtml(d.id)}" data-decision="${escapeHtml(d.id)}">`,
     `<span class="id">${escapeHtml(d.id)}</span> ${richSpan(summary)}`,
+    decisionRerunForms(d, failedWatches, owner, repo),
     decisionDiscussForm(d, owner, repo),
     `<details data-decision-context>`,
     "<summary>View context</summary>",
@@ -247,6 +255,7 @@ function needsSection(
   origins: Map<string, DecisionOrigin>,
   showcaseLink: ((taskId: string, path: string) => string) | undefined,
   hasRunStarted: boolean,
+  failedWatches: readonly FailedWatch[],
   setting?: MergeRule,
 ): string {
   const hold = node.hold
@@ -268,7 +277,7 @@ function needsSection(
   );
   const decisionsHtml =
     open.length > 0
-      ? `<p class="note">Open decisions:</p><ul class="plain" data-panel-decisions>${open.map((d) => openDecisionRow(d, state, origins.get(d.id), owner, repo, pullRequests, showcaseLink)).join("")}</ul>`
+      ? `<p class="note">Open decisions:</p><ul class="plain" data-panel-decisions>${open.map((d) => openDecisionRow(d, state, origins.get(d.id), owner, repo, pullRequests, showcaseLink, failedWatches)).join("")}</ul>`
       : "";
   const nothing =
     hold === "" && actions === "" && attention === "" && decisionsHtml === "";
@@ -960,6 +969,13 @@ export function renderNodePanel(
     node.budget !== undefined && journalText != null
       ? parseRunJournal(journalText).runStarted.some((r) => r.node === node.id)
       : false;
+  const failedWatches =
+    journalText != null
+      ? failedWatchesForNode(
+          openFailedWatches(journalText, state.decisions),
+          node.id,
+        )
+      : [];
   return [
     `<div class="panel" data-node-panel-content data-node-panel-for="${escapeHtml(node.id)}">`,
     panelHeader(node, cls, commit),
@@ -973,6 +989,7 @@ export function renderNodePanel(
       origins,
       showcaseLink,
       hasRunStarted,
+      failedWatches,
       setting,
     ),
     criteriaSection(node, state, children, commit, pullRequests),

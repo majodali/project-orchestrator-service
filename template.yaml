@@ -977,6 +977,16 @@ Resources:
       RouteKey: "POST /view/{owner}/{repo}/node/{id}/reverted"
       Target: !Sub "integrations/${McpIntegration}"
 
+  # node P2-N234 — the operations allowlist's own route: a journal-only
+  # write, never orchestration/state.json, the same route shape as the
+  # three above.
+  ViewNodeOperationRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "POST /view/{owner}/{repo}/node/{id}/operation"
+      Target: !Sub "integrations/${McpIntegration}"
+
   # node P5-N056 — a showcase entry's own bytes, authenticated by its
   # own signed `{token}` segment rather than the view cookie
   # (src/view/viewAuth.ts's `signShowcaseToken` doc comment, criterion

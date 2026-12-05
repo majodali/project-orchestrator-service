@@ -21,13 +21,18 @@ import {
   type Offer,
 } from "../model/loop.js";
 import type { Decision, Node, State } from "../model/schema.js";
+import { runIdsOf, type FailedWatch } from "./mergeWatchFailures.js";
 import {
   commitUrl,
   escapeHtml,
   richText,
   type RepoCoordinates,
 } from "./html.js";
-import { projectPath, type PullRequestPanelInfo } from "./parts.js";
+import {
+  projectPath,
+  rerunFailedRunForms,
+  type PullRequestPanelInfo,
+} from "./parts.js";
 
 /** The value of the `chosen` radio that takes the answer from the
  * `other` text field. */
@@ -55,6 +60,24 @@ export function decisionDiscussPath(
   id: string,
 ): string {
   return `${projectPath(owner, repo)}/decision/${encodeURIComponent(id)}/discuss`;
+}
+
+/** The rerun button(s) for the one open decision a merge watch's
+ * failure opened (P2-N080), found by `d.id` among `failedWatches` —
+ * nothing for a decision no watch names, one already closed, or a
+ * watch whose failing checks name no run id. */
+export function decisionRerunForms(
+  d: Decision,
+  failedWatches: readonly FailedWatch[],
+  owner: string,
+  repo: string,
+): string {
+  if (d.chosen !== null) return "";
+  const watch = failedWatches.find((w) => w.decision === d.id);
+  if (!watch) return "";
+  const runIds = runIdsOf(watch);
+  if (runIds.length === 0) return "";
+  return rerunFailedRunForms(owner, repo, watch.node, runIds);
 }
 
 /**
