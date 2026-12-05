@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { HeldStateStore } from "../src/heldState/heldStateStore.js";
-import { StateStore } from "../src/model/store.js";
+import { STATE_PATH, StateStore } from "../src/model/store.js";
 import {
   FakeMirrorQueue,
   FakeVersionObjectStore,
@@ -184,7 +184,78 @@ describe("StateStore.write and the held state (HELD_STATE=mirror)", () => {
     errorSpy.mockRestore();
   });
 
-  it("does not call the held writer for a journal-only appendJournalLine commit (outside this node's criteria)", async () => {
+  it("takes a held-state version for a journal-only appendJournalLine commit too (P2-N226, criterion 1)", async () => {
+    const repo = repoWithState();
+    const { store: writer, table, objects, queue } = held();
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+      held: writer,
+    });
+
+    const result = await store.appendJournalLine("a journal-only write", () =>
+      JSON.stringify({ event: "fired" }),
+    );
+
+    const item = await table.read(`${repo.owner}/${repo.repo}`);
+    expect(item).not.toBeNull();
+    expect(item!.version).toBe(1);
+    expect(item!.mirroredVersion).toBe(1);
+    expect(item!.lastMirroredSha).toBe(result.sha);
+    expect(queue.messages).toEqual([
+      { owner: repo.owner, repo: repo.repo, version: 1 },
+    ]);
+    const payload = await objects.getVersion(repo.owner, repo.repo, 1);
+    expect(payload.sha).toBe(result.sha);
+    // The state is unchanged by a journal-only commit: the version's
+    // payload carries the same document that was already at the head.
+    expect(JSON.parse(payload.state)).toEqual(baseState());
+  });
+
+  it("criterion 3: appendJournalLine makes no extra read, and takes no version, with no held writer configured (the setting off)", async () => {
+    const repo = repoWithState();
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+    });
+
+    const result = await store.appendJournalLine("a journal-only write", () =>
+      JSON.stringify({ event: "fired" }),
+    );
+
+    expect(result.sha).toBeDefined();
+    expect(repo.commits).toHaveLength(1);
+    expect(repo.readCalls.some((c) => c.path === STATE_PATH)).toBe(false);
+  });
+
+  it("never throws, and still commits the journal, when the held writer fails on an appendJournalLine commit", async () => {
+    const repo = repoWithState();
+    const failingHeld = {
+      recordMirrored: vi
+        .fn()
+        .mockRejectedValue(new Error("DynamoDB is unavailable")),
+    };
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+      held: failingHeld,
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const result = await store.appendJournalLine("a journal-only write", () =>
+      JSON.stringify({ event: "fired" }),
+    );
+
+    expect(result.sha).toBeDefined();
+    expect(repo.commits).toHaveLength(1);
+    expect(errorSpy).toHaveBeenCalled();
+    errorSpy.mockRestore();
+  });
+
+  it("criterion 4: a write, a journal-only action and another write mirror three consecutive versions in order", async () => {
     const repo = repoWithState();
     const { store: writer, queue } = held();
     const store = new StateStore({
@@ -194,10 +265,18 @@ describe("StateStore.write and the held state (HELD_STATE=mirror)", () => {
       held: writer,
     });
 
+    await store.write("first", (state) => {
+      state.nodes[0]!.note = "one";
+      return { task: null, node: "P2-N001", session: null, note: "one" };
+    });
     await store.appendJournalLine("a journal-only write", () =>
       JSON.stringify({ event: "fired" }),
     );
+    await store.write("second", (state) => {
+      state.nodes[0]!.note = "two";
+      return { task: null, node: "P2-N001", session: null, note: "two" };
+    });
 
-    expect(queue.messages).toHaveLength(0);
+    expect(queue.messages.map((m) => m.version)).toEqual([1, 2, 3]);
   });
 });
