@@ -11,10 +11,22 @@ Authorization Reference citations, the `CloudFormationSamTransform` and
 function-URL findings, and the two genuine `Resource: "*"` cases); this
 document only states what differs and why.
 
+> **Amended 2026-12-05 (node P2-N222).** Three statements are added
+> below — `HeldStateTableManagement`, `HeldStateMirrorQueueManagement`,
+> and `HeldStateMirrorEventSourceMappingManagement` — for the same four
+> resources the production document's own 2026-12-05 amendment adds
+> statements for (`HeldStateTable`, `HeldStateMirrorDeadLetterQueue`,
+> `HeldStateMirrorQueue`, `HeldStateMirrorEventSourceMapping`), which
+> every `workflow_dispatch` run of `preview.yml` against a commit
+> descended from node P2-N190's merge has failed to create (the
+> unread Deploy-step failure of 2026-12-05T02:32Z this node's own note
+> records). Read the production document's own entries for these
+> three Sids first; this section only states what differs.
+
 ## What this policy does not grant, beyond what the production document already lists
 
 - **No reach into the production stack, `stack/project-orchestrator-service/*`, or anything named `project-orchestrator-service-<non-preview>`.** Every scoped statement below carries the `-preview-` or `-preview` resource segment; there is no statement here with the bare `project-orchestrator-service-*` prefix the production policy uses.
-- **No DynamoDB statement at all.** The production policy's `DynamoDbLeaseTables` statement is a K-011 remnant for the two lease tables `template.yaml` no longer declares; the preview stack was never created with them, so this role needs no DynamoDB action, now or for that migration.
+- **A DynamoDB statement, unlike before (node P2-N222).** The production policy's `DynamoDbLeaseTables` statement is a K-011 remnant for the two lease tables `template.yaml` no longer declares, which the preview stack was never created with — that reasoning still holds, and this role grants no action on anything named like those two tables. But `HeldStateTable` (node P2-N190) is not a K-011 remnant: it is created in the preview stack exactly as it is in production, so `HeldStateTableManagement` below is a real, needed grant, not a mistaken copy of the legacy one.
 - **The three preview secrets only**, under the exact names D151's amendment fixed: `project-orchestrator-service-preview/mcp-auth-token`, `project-orchestrator-service-preview/github-app-private-key`, `project-orchestrator-service-preview/view-token`. Never the three production secret names.
 
 ## The policy
@@ -122,6 +134,51 @@ the filled-in version (S-001).
         "s3:GetLifecycleConfiguration"
       ],
       "Resource": "arn:aws:s3:::project-orchestrator-service-previ-planstatebucket-*"
+    },
+    {
+      "Sid": "HeldStateTableManagement",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:CreateTable",
+        "dynamodb:DescribeTable",
+        "dynamodb:UpdateTable",
+        "dynamodb:DeleteTable",
+        "dynamodb:TagResource",
+        "dynamodb:UntagResource",
+        "dynamodb:ListTagsOfResource"
+      ],
+      "Resource": "arn:aws:dynamodb:<REGION>:<ACCOUNT_ID>:table/project-orchestrator-service-preview-*"
+    },
+    {
+      "Sid": "HeldStateMirrorQueueManagement",
+      "Effect": "Allow",
+      "Action": [
+        "sqs:CreateQueue",
+        "sqs:DeleteQueue",
+        "sqs:GetQueueAttributes",
+        "sqs:SetQueueAttributes",
+        "sqs:GetQueueUrl",
+        "sqs:TagQueue",
+        "sqs:UntagQueue",
+        "sqs:ListQueueTags"
+      ],
+      "Resource": "arn:aws:sqs:<REGION>:<ACCOUNT_ID>:project-orchestrator-service-preview-HeldStateMirror*"
+    },
+    {
+      "Sid": "HeldStateMirrorEventSourceMappingManagement",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:CreateEventSourceMapping",
+        "lambda:GetEventSourceMapping",
+        "lambda:UpdateEventSourceMapping",
+        "lambda:DeleteEventSourceMapping"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringLike": {
+          "lambda:FunctionArn": "arn:aws:lambda:<REGION>:<ACCOUNT_ID>:function:project-orchestrator-service-preview-*:live"
+        }
+      }
     },
     {
       "Sid": "LambdaFunctionAliasesAndFunctionUrls",
@@ -273,6 +330,56 @@ The action list and its sourcing are exactly the production
 document's `PlanStateBucketManagement` entry (read that document's own
 entry for the full derivation); only the `Resource` differs, for the
 naming-caveat reason below.
+
+`HeldStateTableManagement`'s action list and sourcing are exactly the
+production document's own entry of the same name: no
+`TimeToLiveSpecification` on `HeldStateTable` here either, so the same
+seven actions, no TTL pair. `Resource` differs only in carrying the
+`-preview-` segment, under the same unconfirmed, broad naming-caveat
+hedge the production entry gives for this statement — no preview run
+has yet isolated a `CreateTable` denial on its own the way the queue
+and bucket failures below and above did, because the rollback a
+`CreateQueue` or `CreateBucket` denial causes cancels every resource
+still mid-create in the same stack update, this table included.
+
+`HeldStateMirrorQueueManagement`'s action list is exactly the
+production document's own entry, confirmed the same independent way:
+every SQS action it grants has resource type `queue*`, required.
+Unlike `PlanStateBucketManagement` and `HeldStateTableManagement`
+above, this session has no preview-specific failed run to read: the
+node's own note records that the preview deploy of 2026-12-05T02:32Z
+failed at its Deploy step too, but that failure is unread. `Resource`
+here is given at the full, un-truncated
+`project-orchestrator-service-preview-HeldStateMirror*` prefix — but
+the same 80-character FIFO queue-name limit the naming caveat below
+applies to `PlanStateBucketManagement`'s bucket name may apply here
+too: `project-orchestrator-service-preview` (36) + `-` +
+`HeldStateMirrorDeadLetterQueue` (30) + `-` + a 12-character generated
+suffix + `.fifo` (5) sums to 85, five over the limit, by the same
+arithmetic the naming caveat section below works through for the
+execution role name and the bucket name. If that arithmetic is right,
+CloudFormation would cut five characters from the stack-name segment
+the same way it already does for those two, and this `Resource` would
+need narrowing to whatever that cut prefix actually is — unconfirmed,
+because the one preview run that would show it was never read. This is
+flagged here rather than silently presented as confirmed; reading that
+run's own event (or the next preview deploy's) settles it the same way
+run `47220556610` settled `PlanStateBucketManagement`'s own prefix
+above.
+
+`HeldStateMirrorEventSourceMappingManagement`'s action list and
+`Condition` shape are exactly the production document's own entry:
+`CreateEventSourceMapping`, `GetEventSourceMapping`,
+`UpdateEventSourceMapping`, and `DeleteEventSourceMapping`, each
+scoped by `StringLike` on `lambda:FunctionArn` rather than by
+`Resource`, since an event source mapping's own ARN carries a
+CloudFormation-generated UUID no prefix predicts (see the production
+entry for the full Service Authorization Reference citations). The
+condition value here names the preview function's own qualified ARN,
+`project-orchestrator-service-preview-*:live` — not cut, the same
+reason `LambdaFunctionAliasesAndFunctionUrls` above is not: the
+function name stays under Lambda's 64-character limit at 61
+characters, per the naming caveat section below.
 
 ## The naming caveat (carried from the production document, and the 64-character cut it does not hit)
 
