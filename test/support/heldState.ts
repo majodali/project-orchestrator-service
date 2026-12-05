@@ -15,6 +15,8 @@ import type {
 import { HeldStateConflictError } from "../../src/heldState/heldStateStore.js";
 import type { HeldVersionPayload } from "../../src/heldState/heldStateStore.js";
 import type { MirrorVisibility } from "../../src/heldState/mirror.js";
+import type { CommitComparer } from "../../src/planRegister/commitCompare.js";
+import type { FakeRepository } from "./view.js";
 
 /** An in-memory version table: one item per project, conflicts raised
  * only when a test asks for them (`failTakeOnce`). */
@@ -119,5 +121,31 @@ export class FakeMirrorVisibility implements MirrorVisibility {
 
   async extend(receiptHandle: string, seconds: number): Promise<void> {
     this.extensions.push({ receiptHandle, seconds });
+  }
+}
+
+/** The divergence report's "the paths" (criterion 15), read off a
+ * `FakeRepository`'s own file snapshots at the two commits rather
+ * than a real GitHub compare call: every path whose content differs
+ * or that exists on only one side. */
+export class FakeCommitComparer implements CommitComparer {
+  constructor(private readonly repo: FakeRepository) {}
+
+  async changedPaths(
+    _owner: string,
+    _repoName: string,
+    base: string,
+    head: string,
+  ): Promise<string[]> {
+    const baseFiles = this.repo.files.get(base) ?? new Map<string, string>();
+    const headFiles = this.repo.files.get(head) ?? new Map<string, string>();
+    const paths = new Set<string>();
+    for (const [path, content] of headFiles) {
+      if (baseFiles.get(path) !== content) paths.add(path);
+    }
+    for (const path of baseFiles.keys()) {
+      if (!headFiles.has(path)) paths.add(path);
+    }
+    return [...paths].sort();
   }
 }
