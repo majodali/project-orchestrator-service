@@ -2671,6 +2671,12 @@ export function registerStateTools(
             let leftOut: Array<{ ref: string; replacedBy: string }> = [];
             let mergedNodeId: string | undefined;
             let headAtClose: string | undefined;
+            // Criterion 8 (P6-N008): true only when every one of the
+            // verified node's pull requests is already merged on
+            // GitHub and no parked decision also defers it — set
+            // below, inside `step`, before the merge rule's own
+            // deferral would otherwise hold the check node gated.
+            let alreadyMerged = false;
             // Informational only (the specification, Also: "At blocked
             // or needs-judgment ... the files outside the fence are
             // named in the answer so the next task knows"): best
@@ -2814,6 +2820,39 @@ export function registerStateTools(
                   }
                 }
               }
+              // Criterion 8 (P6-N008): a verify close whose pull
+              // requests are already merged does the done move in
+              // this commit rather than holding gated for the merge
+              // rule — the rule's purpose is served once every pull
+              // request is merged, hand-merge included. A parked
+              // decision still defers the node regardless of merge
+              // state (criterion 9), so this reads only when none is
+              // open. One GET per pull request, through the same App
+              // client `ensureMerged` and `merge_rule_check` already
+              // use (F7): no new grant.
+              if (task.step === "verify" && headNode.kind === "check") {
+                const parent =
+                  headNode.parent === null
+                    ? undefined
+                    : state.nodes.find((n) => n.id === headNode.parent);
+                if (
+                  parent &&
+                  openParkedDecisions(state, parent.id).length === 0 &&
+                  effectiveMergeRule(parent, mergeRuleSetting) ===
+                    "owner-approves"
+                ) {
+                  const refs = pullRequestsOf(state, parent.id);
+                  if (refs.length > 0) {
+                    alreadyMerged = true;
+                    for (const ref of refs) {
+                      if (!(await pullRequests().get(ref)).merged) {
+                        alreadyMerged = false;
+                        break;
+                      }
+                    }
+                  }
+                }
+              }
               const toMerge = mergesAtClose(
                 state,
                 task,
@@ -2878,6 +2917,7 @@ export function registerStateTools(
                     timestamp(now),
                     nextDecisionId,
                     mergeRuleSetting,
+                    alreadyMerged,
                   );
                   if (leftOut.length > 0) {
                     closed.event.note += `; left out ${leftOut
