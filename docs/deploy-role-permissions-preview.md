@@ -23,6 +23,20 @@ document only states what differs and why.
 > records). Read the production document's own entries for these
 > three Sids first; this section only states what differs.
 
+> **Corrected 2026-12-05 (node P2-N222, rework after task T850's failed
+> verification).** Applying the statements above live, the owner found
+> two errors specific to this document. `HeldStateMirrorEventSourceMappingManagement`'s
+> condition used the `StringLike` operator where IAM requires `ArnLike`
+> — the owner's words: "Use \"ArnLike\" operator rather than
+> \"StringLike\" operator"; see the production document's own entry for
+> why, and this document's own entry below for the same correction.
+> `ApiGatewayV2AuthoringHasNoResourceLevelPermissions` listed
+> `apigateway:TagResource` and `apigateway:UntagResource`, which IAM
+> refused outright: the owner's words, "The actions
+> \"apigateway:TagResource\" and \"apigateway:UntagResource\" don't
+> exist." They are removed below; that statement's own entry now names
+> the actions that do apply instead.
+
 ## What this policy does not grant, beyond what the production document already lists
 
 - **No reach into the production stack, `stack/project-orchestrator-service/*`, or anything named `project-orchestrator-service-<non-preview>`.** Every scoped statement below carries the `-preview-` or `-preview` resource segment; there is no statement here with the bare `project-orchestrator-service-*` prefix the production policy uses.
@@ -175,7 +189,7 @@ the filled-in version (S-001).
       ],
       "Resource": "*",
       "Condition": {
-        "StringLike": {
+        "ArnLike": {
           "lambda:FunctionArn": "arn:aws:lambda:<REGION>:<ACCOUNT_ID>:function:project-orchestrator-service-preview-*:live"
         }
       }
@@ -260,9 +274,7 @@ the filled-in version (S-001).
         "apigateway:GET",
         "apigateway:PATCH",
         "apigateway:DELETE",
-        "apigateway:PUT",
-        "apigateway:TagResource",
-        "apigateway:UntagResource"
+        "apigateway:PUT"
       ],
       "Resource": "*"
     },
@@ -280,34 +292,52 @@ the filled-in version (S-001).
 }
 ```
 
-`CloudFormationSamManagedArtifactStack` and the two `Resource: "*"`
-statements for `cloudformation:GetTemplateSummary` are identical to the
-production policy's — the managed artifact bucket's own stack has no
-narrower, resource-level form to scope to (see the production
-document's own entries for these `Sid`s for the citations); sharing
-the one managed bucket across both stacks is the same `--resolve-s3`
-default both deploys use, not a widening introduced here.
+`CloudFormationSamManagedArtifactStack`, `SamManagedArtifactBucket`,
+and the two `Resource: "*"` statements for
+`cloudformation:GetTemplateSummary` are identical to the production
+policy's — the managed artifact bucket's own stack has no narrower,
+resource-level form to scope to (see the production document's own
+entries for these `Sid`s for the citations, `SamManagedArtifactBucket`'s
+included — its own entry there now also says why IAM's redundant-ARN
+warning on this statement is correct but harmless, and why both
+`Resource` entries stay); sharing the one managed bucket across both
+stacks is the same `--resolve-s3` default both deploys use, not a
+widening introduced here.
 
-`ApiGatewayV2AuthoringHasNoResourceLevelPermissions` carries three
-actions — `apigateway:PUT`, `apigateway:TagResource` and
-`apigateway:UntagResource` — the production document's copy of this
+`ApiGatewayV2AuthoringHasNoResourceLevelPermissions` carries one
+action, `apigateway:PUT`, the production document's copy of this
 statement does not. HTTP API authoring has no resource-level
 permissions at all (the same citation the production document gives
-for its four actions), so there is no narrower form to scope any of
-these seven to either. `PUT` creates the `HttpApi` resource itself
-(`AWS::ApiGatewayV2::Api`); `TagResource` and `UntagResource` apply
-`template.yaml`'s `Tags: Stage: !Ref Stage` to the API and its default
-stage. Preview runs 4 and 5 (2026-11-28) each failed on one of these
-three while creating the stack from nothing — `not authorized to
-perform: apigateway:PUT` creating `HttpApi`, then `not authorized to
-perform: apigateway:TagResource` creating the default stage — and the
-owner applied them to the role directly. The production deploy role
-has only ever updated a stack the owner first created by hand with
-their own login, so it has never exercised creating one from nothing
-and this gap was never found there. Whether
-`docs/deploy-role-permissions.md` should gain the same three actions,
-for the same reason, is a question for the owner (this document does
-not decide another document's policy).
+for its four actions), so there is no narrower form to scope it to
+either. `PUT` creates the `HttpApi` resource itself
+(`AWS::ApiGatewayV2::Api`). Preview run 4 (2026-11-28) failed with
+`not authorized to perform: apigateway:PUT` creating `HttpApi` while
+creating the stack from nothing, and the owner applied it to the role
+directly. The production deploy role has only ever updated a stack
+the owner first created by hand with their own login, so it has never
+exercised creating one from nothing and this gap was never found
+there. Whether `docs/deploy-role-permissions.md` should gain the same
+action, for the same reason, is a question for the owner (this
+document does not decide another document's policy).
+
+> **Corrected 2026-12-05 (rework after task T850).** This statement
+> previously also carried `apigateway:TagResource` and
+> `apigateway:UntagResource`, applied for preview run 5's own
+> `apigateway:TagResource` denial creating the default stage. IAM
+> refused both actions outright when the owner tried
+> to apply them: neither exists. The AWS Service Authorization
+> Reference's own actions table for Amazon API Gateway Management V2
+> (read again 2026-12-05) lists no `TagResource` or `UntagResource`
+> action at all — tagging an `Api` or a `Stage` is one of the same
+> HTTP-verb actions this statement already grants: the reference's own
+> API-operation mapping gives `TagResource` as `apigateway:POST`,
+> `apigateway:PUT`, and `apigateway:PATCH` together, and `UntagResource`
+> as `apigateway:DELETE` and `apigateway:PATCH` together, each already
+> present above (`PATCH` creates the default stage's tags; `POST` and
+> `PUT` create the API's own). No action is added back: the five
+> actions already listed already cover both operations, the same
+> "every authoring call maps to one of these four [five, after `PUT`]
+> verbs" reasoning the production document gives for its own four.
 
 `PlanStateBucketManagement` is needed here too, confirmed rather than
 inferred: every `workflow_dispatch` run of `preview.yml` against a
@@ -371,11 +401,12 @@ above.
 `Condition` shape are exactly the production document's own entry:
 `CreateEventSourceMapping`, `GetEventSourceMapping`,
 `UpdateEventSourceMapping`, and `DeleteEventSourceMapping`, each
-scoped by `StringLike` on `lambda:FunctionArn` rather than by
+scoped by `ArnLike` on `lambda:FunctionArn` rather than by
 `Resource`, since an event source mapping's own ARN carries a
 CloudFormation-generated UUID no prefix predicts (see the production
-entry for the full Service Authorization Reference citations). The
-condition value here names the preview function's own qualified ARN,
+entry for the full Service Authorization Reference citations,
+including why `ArnLike`, not `StringLike`, is the correct operator for
+this condition key). The condition value here names the preview function's own qualified ARN,
 `project-orchestrator-service-preview-*:live` — not cut, the same
 reason `LambdaFunctionAliasesAndFunctionUrls` above is not: the
 function name stays under Lambda's 64-character limit at 61

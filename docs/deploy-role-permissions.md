@@ -39,6 +39,18 @@ it is derived from reading both, resource by resource, on
 > the preview one) does not yet list a covering statement for, rather
 > than leaving that only to the next real deploy.
 
+> **Corrected 2026-12-05 (node P2-N222, rework after task T850's failed
+> verification).** Applying the statement above live, the owner found
+> one error this document had: `HeldStateMirrorEventSourceMappingManagement`'s
+> condition used the `StringLike` operator where IAM requires `ArnLike`.
+> The owner's words: "Use \"ArnLike\" operator rather than \"StringLike\"
+> operator." See that statement's own entry below for why. IAM also
+> warned, without refusing, that `SamManagedArtifactBucket`'s two
+> `Resource` entries are redundant with each other; the owner left both
+> as applied, and that statement's own entry below now says why, rather
+> than leaving the document silent on a warning a future reader would
+> otherwise have to re-diagnose.
+
 A pull request that adds a resource type to `template.yaml` updates
 this page and names the owner action in `docs/runbook.md` before it
 merges (node P2-N188 is the gap that made this a written rule, not
@@ -381,7 +393,7 @@ in.
       ],
       "Resource": "*",
       "Condition": {
-        "StringLike": {
+        "ArnLike": {
           "lambda:FunctionArn": "arn:aws:lambda:<REGION>:<ACCOUNT_ID>:function:project-orchestrator-service-*:live"
         }
       }
@@ -591,6 +603,29 @@ published anywhere in the developer guide to confirm which of these
 it actually sets. This is the one statement in this policy where I
 chose a defensibly-scoped-but-unverified action list over a documented
 one, flagged honestly rather than presented as sourced.
+
+> **Noted 2026-12-05 (rework after task T850).** Applying this
+> statement, IAM's policy validator warned that the second `Resource`
+> entry, `arn:aws:s3:::aws-sam-cli-managed-default-*/*`, is already
+> matched by the first, `arn:aws:s3:::aws-sam-cli-managed-default-*` —
+> a warning, not a refusal, and the owner left both entries as written
+> rather than dropping the second. The warning is correct, and specific
+> to this statement's wildcard position: the usual bucket-plus-object
+> ARN pair (the same shape `PlanStateBucketManagement`'s own entry
+> above would use if it needed object-level actions) has no wildcard in
+> the bucket-ARN form, so that form matches only the bucket itself and
+> the `/*` form is doing real, separate work. Here the wildcard sits
+> inside the bucket _name_, and IAM matches `*` against any character
+> including `/`, so `aws-sam-cli-managed-default-*` already matches
+> `aws-sam-cli-managed-default-anything/anything-after-a-slash` too —
+> the second entry adds no grant the first does not already give. Nothing
+> breaks by keeping it: IAM evaluates each `Resource` entry
+> independently, and a wholly subsumed entry is inert, not conflicting.
+> Both entries stay because this is the bucket-plus-object-contents
+> pair every other bucket statement in this policy and the preview
+> document's own copy of it uses, and narrowing it to one entry here
+> alone would make this the one exception without changing what the
+> role can do.
 
 ### `PlanStateBucketManagement` — a gap this document had, found in production (node P2-N188)
 
@@ -861,11 +896,22 @@ with only the random suffix varying between attempts. The statement's
 > own name already carries elsewhere in this document, qualified
 > `:live` — rather than leaving them at a bare, unscoped `Resource: "*"`
 > the way the two genuinely unscopable actions elsewhere in this policy
-> are. `StringLike`, not `StringEquals`, because the function-name
-> segment is a wildcard, not a literal
-> (`IamAttachOnlyTheLambdaBasicExecutionManagedPolicy`'s own `ArnEquals`
-> above is a literal comparison for exactly this reason: no wildcard
-> belongs in an equality operator). `ListEventSourceMappings` is left
+> are.
+>
+> **Corrected 2026-12-05 (rework after task T850).** This document
+> originally gave the condition as `StringLike`, reasoned (wrongly) from
+> the function-name segment being a wildcard rather than a literal. IAM
+> requires `ArnLike` here, not `StringLike`: the AWS Service
+> Authorization Reference's own condition-keys table for AWS Lambda
+> (read again 2026-12-05) lists `lambda:FunctionArn`'s **Type** as `ARN`,
+> not `String` — an ARN-typed condition key takes the `Arn*` family of
+> operators (`ArnEquals`, `ArnLike`, and their `Not` forms), the same
+> way a plain string-typed key takes `String*`. `ArnLike`, not
+> `ArnEquals`, because the function-name segment is a wildcard, not a
+> literal (`IamAttachOnlyTheLambdaBasicExecutionManagedPolicy`'s own
+> `ArnEquals` above is a literal comparison for exactly this reason: no
+> wildcard belongs in an equality operator). The owner's words: "Use
+> \"ArnLike\" operator rather than \"StringLike\" operator." `ListEventSourceMappings` is left
 > out: nothing in `scripts/deploy.sh` or a `sam deploy` run against one
 > known resource ever needs to enumerate every mapping in the account,
 > the same reason `DynamoDbLeaseTables` above grants no `ListTables`.
