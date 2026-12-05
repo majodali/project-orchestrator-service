@@ -916,7 +916,9 @@ export interface CloseResult {
  * Records a task's result and runs the close-out. `scopeAtBase` is
  * the node's scope at the task's base commit, when the caller could
  * read it; a scope that changed since closes the task as
- * `needs-judgment` whatever status was given.
+ * `needs-judgment` whatever status was given. `alreadyMerged`, read
+ * by the caller before this runs, is `closeOut`'s own (P6-N008,
+ * criterion 8).
  */
 export function closeTask(
   state: State,
@@ -926,6 +928,7 @@ export function closeTask(
   timestamp: string,
   nextDecisionId: (state: State) => string,
   setting?: MergeRule,
+  alreadyMerged?: boolean,
 ): CloseResult {
   const task = state.tasks.find((t) => t.id === input.taskId);
   if (!task) throw new NotFoundError(`no task ${input.taskId}`);
@@ -1042,7 +1045,7 @@ export function closeTask(
     // `closeOut` itself reads (P6-N010, criterion 3).
     const on = verifies ?? node;
     openAsks(on);
-    const closed = closeOut(state, node, task, today, setting);
+    const closed = closeOut(state, node, task, today, setting, alreadyMerged);
     moved.push(...closed.moved);
     if (decisions.length > 0) {
       stop = `${decisions.join(", ")} opened on ${on.id}; the owner answers in the view${on.stage === "done" ? "" : " before the next step"}`;
@@ -1102,13 +1105,20 @@ export function closeTask(
 /** The move a closed step makes (the table in the plan), and, when it
  * defers a verify close rather than finishing the node, the `stop`
  * that hands the session back to the owner (P6-N008, criterion 5: a
- * deferred verify close answered none). */
+ * deferred verify close answered none). `alreadyMerged`, read by the
+ * caller before this runs, is true only when every one of the
+ * verified node's pull requests is already merged on GitHub and no
+ * parked decision defers it: the merge rule's deferral is then moot,
+ * and the done move runs in this commit instead of holding gated
+ * (P6-N008, criterion 8). A parked decision alone still defers it, so
+ * the caller never sets this true while one is open. */
 function closeOut(
   state: State,
   node: Node,
   task: Task,
   today: string,
   setting?: MergeRule,
+  alreadyMerged?: boolean,
 ): { moved: string[]; stop?: string } {
   const children = childrenOf(state);
   switch (task.step) {
@@ -1158,7 +1168,7 @@ function closeOut(
       // node is held `gated`, naming each cause, and the parent stays
       // `verifying` until none remains (criterion 4).
       const causes = deferredCauses(state, parent, setting);
-      if (causes.length > 0) {
+      if (causes.length > 0 && !alreadyMerged) {
         const reason = deferredReason(causes);
         node.hold = { kind: "gated", reason };
         const stop =
