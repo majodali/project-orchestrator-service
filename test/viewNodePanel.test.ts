@@ -875,6 +875,9 @@ describe("an open decision's own summary and its context (P5-N051)", () => {
     );
     expect(beforeContext).toContain('data-operation="rerun-failed-run"');
     expect(beforeContext).toContain('data-run="77"');
+    expect(beforeContext).toContain(
+      '<input type="hidden" name="repository" value="majodali/project-orchestrator-service">',
+    );
   });
 
   it("says no task is recorded when the journal carries none for the decision", async () => {

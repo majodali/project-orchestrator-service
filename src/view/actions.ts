@@ -77,7 +77,7 @@ export function decisionRerunForms(
   if (!watch) return "";
   const runIds = runIdsOf(watch);
   if (runIds.length === 0) return "";
-  return rerunFailedRunForms(owner, repo, watch.node, runIds);
+  return rerunFailedRunForms(owner, repo, watch.node, runIds, watch.repository);
 }
 
 /**

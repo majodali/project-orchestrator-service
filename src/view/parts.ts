@@ -53,9 +53,14 @@ export function nodeOperationPath(
 }
 
 /** One button that starts the `rerun-failed-run` operation (P2-N223,
- * C2) for one run: posts the operation's fixed name and the run's own
- * id, no other field, to the node's own operation route — never a
- * free command. Shown wherever a failing run's id is known: beside
+ * C2) for one run: posts the operation's fixed name, the run's own
+ * id and the run's own repository, no other field, to the node's own
+ * operation route — never a free command. The run's repository is
+ * the watch's own (`FailedWatch.repository`), not necessarily the
+ * page's: a node's work can be in another repository than the
+ * project whose page shows it, so the button must name the
+ * repository the run actually belongs to or the rerun 404s there
+ * (P2-N234 rework). Shown wherever a failing run's id is known: beside
  * the merge-watch-failed report (`failedWatchLine`, below) and beside
  * the decision P2-N080 opens for it (./actions.ts,
  * `decisionRerunForms`). */
@@ -64,11 +69,13 @@ function rerunFailedRunForm(
   repo: string,
   nodeId: string,
   runId: string,
+  repository: string,
 ): string {
   return [
     `<form class="operate" method="post" action="${escapeHtml(nodeOperationPath(owner, repo, nodeId))}" data-operation="rerun-failed-run" data-run="${escapeHtml(runId)}">`,
     `<input type="hidden" name="operation" value="rerun-failed-run">`,
     `<input type="hidden" name="runId" value="${escapeHtml(runId)}">`,
+    `<input type="hidden" name="repository" value="${escapeHtml(repository)}">`,
     `<button type="submit">Rerun run ${escapeHtml(runId)}</button>`,
     "</form>",
   ].join("");
@@ -76,15 +83,16 @@ function rerunFailedRunForm(
 
 /** One `rerunFailedRunForm` per distinct run id (`runIdsOf`, below):
  * more than one when a push's failing checks span more than one
- * workflow run. */
+ * workflow run, every one of the same watch's own repository. */
 export function rerunFailedRunForms(
   owner: string,
   repo: string,
   nodeId: string,
   runIds: readonly string[],
+  repository: string,
 ): string {
   return runIds
-    .map((runId) => rerunFailedRunForm(owner, repo, nodeId, runId))
+    .map((runId) => rerunFailedRunForm(owner, repo, nodeId, runId, repository))
     .join("");
 }
 
@@ -299,6 +307,7 @@ function failedWatchLine(w: FailedWatch, commit: PageCommit): string {
     commit.repo,
     w.node,
     runIdsOf(w),
+    w.repository,
   );
   return `<li data-merge-watch-failed="${escapeHtml(w.decision)}"><code>${escapeHtml(w.repository)}</code>@<code>${escapeHtml(w.sha.slice(0, 7))}</code>: <span class="checks-failing">${failing}</span>, node <a href="${escapeHtml(nodeHref(commit.owner, commit.repo, w.node, commit.requestedRef))}">${escapeHtml(w.node)}</a>${rerun}</li>`;
 }

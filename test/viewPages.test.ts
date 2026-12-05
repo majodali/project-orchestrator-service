@@ -680,6 +680,17 @@ describe("the tree page", () => {
       `action="/view/${OWNER}/${REPO}/node/P1-N002/operation"`,
     );
   });
+
+  it("names the run's own repository in the button, not the page's project, when they differ (node P2-N234 rework)", async () => {
+    const { html } = await get(
+      appOver(failedWatchRepo()),
+      `/view/${OWNER}/${REPO}`,
+    );
+    expect(WATCH_REPO).not.toBe(`${OWNER}/${REPO}`);
+    expect(html).toContain(
+      `<input type="hidden" name="repository" value="${WATCH_REPO}">`,
+    );
+  });
 });
 
 describe("the highlights panel (P5-N052)", () => {
@@ -1339,6 +1350,14 @@ describe("the node page", () => {
       t.includes("D100"),
     )!;
     expect(decisionRow).toContain("Rerun run 9");
+    const decisionStart = html.indexOf('data-decision="D100"');
+    const decisionSection = html.slice(
+      decisionStart,
+      html.indexOf("</li>", decisionStart),
+    );
+    expect(decisionSection).toContain(
+      `<input type="hidden" name="repository" value="${WATCH_REPO}">`,
+    );
   });
 
   it("shows nothing on a node the failed watch does not name, or once the owner has answered it", async () => {

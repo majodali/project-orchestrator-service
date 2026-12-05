@@ -136,6 +136,52 @@ describe("POST /view/<owner>/<repo>/node/<id>/operation", () => {
     expect(fake.calls).toEqual([]);
   });
 
+  it("reruns on the run's own repository when the form names one other than the view's project (node P2-N234 rework)", async () => {
+    const fake = new FakeRerunFailedRun();
+    const app = appOver(fake);
+    const { res, operation } = await post(
+      app,
+      operationPath(OWNER, REPO, "P1-N006"),
+      {
+        operation: "rerun-failed-run",
+        runId: "47214781659",
+        repository: "majodali/project-orchestrator-service",
+      },
+    );
+    expect(res.status).toBe(200);
+    expect(operation?.started).toBe(true);
+    expect(fake.calls).toEqual([
+      {
+        owner: "majodali",
+        repo: "project-orchestrator-service",
+        runId: "47214781659",
+      },
+    ]);
+  });
+
+  it("falls back to the view's own project when the form carries no repository", async () => {
+    const fake = new FakeRerunFailedRun();
+    const app = appOver(fake);
+    await post(app, operationPath(OWNER, REPO, "P1-N006"), {
+      operation: "rerun-failed-run",
+      runId: "1",
+    });
+    expect(fake.calls).toEqual([{ owner: OWNER, repo: REPO, runId: "1" }]);
+  });
+
+  it("refuses a malformed repository field, naming why, and calls nothing", async () => {
+    const fake = new FakeRerunFailedRun();
+    const { res, operation } = await post(
+      appOver(fake),
+      operationPath(OWNER, REPO, "P1-N006"),
+      { operation: "rerun-failed-run", runId: "1", repository: "not-a-repo" },
+    );
+    expect(res.status).toBe(400);
+    expect(operation?.started).toBe(false);
+    expect(operation?.message).toContain("repository");
+    expect(fake.calls).toEqual([]);
+  });
+
   it("refuses a project outside the deployment's list", async () => {
     const fake = new FakeRerunFailedRun();
     const { res } = await post(
@@ -220,6 +266,26 @@ describe("the journal line an accepted operation writes", () => {
       run: "555",
       session: "the owner, in the view",
       status: 201,
+    });
+  });
+
+  it("names the view's own project, not the rerun's repository, when they differ (node P2-N234 rework)", async () => {
+    const r = repo();
+    const store = new StateStore({ reader: r, writer: r, now: () => NOW });
+    const fake = new FakeRerunFailedRun();
+    const app = createApp({
+      view: { reader: r, store, now: () => NOW, rerunFailedRun: () => fake },
+    });
+    await post(app, operationPath(OWNER, REPO, "P1-N006"), {
+      operation: "rerun-failed-run",
+      runId: "555",
+      repository: "majodali/project-orchestrator-service",
+    });
+    const [commit] = r.commits;
+    const line = JSON.parse(commit!.files.get(journalPathFor(NOW))!.trim());
+    expect(line).toMatchObject({
+      project: `${OWNER}/${REPO}`,
+      run: "555",
     });
   });
 });

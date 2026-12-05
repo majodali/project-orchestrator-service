@@ -2333,6 +2333,26 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         400,
       );
     }
+    // The run's own repository (node P2-N234 rework): a node's work
+    // can be in another repository than the project whose page shows
+    // it, so the button names it and this route reruns there, never on
+    // the view's own owner/repo regardless. Missing (an old cached
+    // page) falls back to the view's own project, as before.
+    const repositoryField = formField(form, "repository");
+    const target = repositoryField
+      ? parseProjectId(repositoryField)
+      : { owner, repo };
+    if (!target) {
+      return c.json(
+        {
+          operation: {
+            started: false,
+            message: `repository must be the run's own "<owner>/<repo>". Nothing was started.`,
+          },
+        },
+        400,
+      );
+    }
     try {
       // rerun-failed-run is the allowlist's only member in this slice
       // (the specification's "The names, fixed once"): GitHub's
@@ -2340,11 +2360,10 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       // `Actions: Read and write` it already holds — no new App
       // permission, the function itself holding no AWS power at all
       // (D544).
-      const { status } = await rerunFailedRunFn(owner, repo).rerun(
-        owner,
-        repo,
-        runId,
-      );
+      const { status } = await rerunFailedRunFn(
+        target.owner,
+        target.repo,
+      ).rerun(target.owner, target.repo, runId);
       await projectStoreFn(owner, repo, c).appendJournalLine(
         `${id}: ${operation} started on run ${runId}`,
         () =>
