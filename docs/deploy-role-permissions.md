@@ -23,6 +23,22 @@ it is derived from reading both, resource by resource, on
 > the stack uses and may be removed from the role. The text below is
 > otherwise left as written on 2026-09-01.
 
+> **Amended 2026-12-05 (node P2-N222).** Three statements are added
+> below — `HeldStateTableManagement`, `HeldStateMirrorQueueManagement`,
+> and `HeldStateMirrorEventSourceMappingManagement` — for the four
+> resources node P2-N190 added to `template.yaml` (`HeldStateTable`,
+> `HeldStateMirrorDeadLetterQueue`, `HeldStateMirrorQueue`,
+> `HeldStateMirrorEventSourceMapping`) with no role change, which
+> rolled every production deploy since back to the previous commit
+> (`ad4689d`, `74c911f`, `16d3544`; `sqs:CreateQueue` denied, quoted in
+> full at `HeldStateMirrorQueueManagement`'s own entry below). See each
+> statement's own entry for its derivation, and for how it reconciles
+> with the first-draft fix the owner already applied live outside this
+> document. `test/deployRolePermissionCoverage.test.ts` now fails a
+> pull request that adds a resource type here which this document (or
+> the preview one) does not yet list a covering statement for, rather
+> than leaving that only to the next real deploy.
+
 A pull request that adds a resource type to `template.yaml` updates
 this page and names the owner action in `docs/runbook.md` before it
 merges (node P2-N188 is the gap that made this a written rule, not
@@ -37,6 +53,16 @@ Read this before applying it, so the blast radius is visible:
   belong solely to the Lambda function's own execution role
   (`template.yaml`'s `DynamoDBCrudPolicy` statements), which this
   deploy role creates but never assumes.
+- **No message data-plane access to the mirror queues, and no
+  read/write access to the held state table's items.**
+  `SendMessage` / `ReceiveMessage` / `DeleteMessage` /
+  `ChangeMessageVisibility` on `HeldStateMirrorQueue`, and `GetItem` /
+  `UpdateItem` on `HeldStateTable`, belong solely to the Lambda
+  function's own execution role (`template.yaml`'s
+  `ReadWriteMirrorQueue` and `ReadWriteHeldStateTable` statements),
+  which this deploy role creates but never assumes — the same split
+  the lease-table bullet above states for the two legacy tables (node
+  P2-N222).
 - **No ability to invoke the function or call its Function URL.**
   Deploying and promoting never requires `lambda:InvokeFunction` or
   `lambda:InvokeFunctionUrl` — the smoke test (child D) calls the
@@ -100,6 +126,17 @@ Read this before applying it, so the blast radius is visible:
 - GitHub, "Security hardening your deployments" — OIDC in AWS, for
   the trust-policy condition-key shape —
   <https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-aws>
+- Read again 2026-12-05 (node P2-N222), for `HeldStateTableManagement`,
+  `HeldStateMirrorQueueManagement`, and
+  `HeldStateMirrorEventSourceMappingManagement`:
+  - AWS Service Authorization Reference, Amazon SQS — <https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonsqs.html>
+    (every SQS action's own resource type, and the `CreateQueue` /
+    `TagQueue` API-operation mapping)
+  - AWS Service Authorization Reference, AWS Lambda — <https://docs.aws.amazon.com/service-authorization/latest/reference/list_awslambda.html>
+    (the event source mapping actions, the `eventSourceMapping`
+    resource type's ARN, and the `lambda:FunctionArn` condition key)
+  - The failed run logs quoted at `HeldStateMirrorQueueManagement`'s
+    own entry (`ad4689d`, `74c911f`, `16d3544`)
 - `template.yaml` and `scripts/deploy.sh` on this branch
   (`p2-n016-deploy-prerequisites`, based on `p2-n015-alias-aware-lease-table`),
   read resource by resource.
@@ -303,6 +340,51 @@ in.
         "dynamodb:ListTagsOfResource"
       ],
       "Resource": "arn:aws:dynamodb:<REGION>:<ACCOUNT_ID>:table/project-orchestrator-service-*"
+    },
+    {
+      "Sid": "HeldStateTableManagement",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:CreateTable",
+        "dynamodb:DescribeTable",
+        "dynamodb:UpdateTable",
+        "dynamodb:DeleteTable",
+        "dynamodb:TagResource",
+        "dynamodb:UntagResource",
+        "dynamodb:ListTagsOfResource"
+      ],
+      "Resource": "arn:aws:dynamodb:<REGION>:<ACCOUNT_ID>:table/project-orchestrator-service-*"
+    },
+    {
+      "Sid": "HeldStateMirrorQueueManagement",
+      "Effect": "Allow",
+      "Action": [
+        "sqs:CreateQueue",
+        "sqs:DeleteQueue",
+        "sqs:GetQueueAttributes",
+        "sqs:SetQueueAttributes",
+        "sqs:GetQueueUrl",
+        "sqs:TagQueue",
+        "sqs:UntagQueue",
+        "sqs:ListQueueTags"
+      ],
+      "Resource": "arn:aws:sqs:<REGION>:<ACCOUNT_ID>:project-orchestrator-service-HeldStateMirror*"
+    },
+    {
+      "Sid": "HeldStateMirrorEventSourceMappingManagement",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:CreateEventSourceMapping",
+        "lambda:GetEventSourceMapping",
+        "lambda:UpdateEventSourceMapping",
+        "lambda:DeleteEventSourceMapping"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringLike": {
+          "lambda:FunctionArn": "arn:aws:lambda:<REGION>:<ACCOUNT_ID>:function:project-orchestrator-service-*:live"
+        }
+      }
     },
     {
       "Sid": "ApiGatewayV2AuthoringHasNoResourceLevelPermissions",
@@ -608,7 +690,7 @@ Reference. Two things are scoped beyond the bare role ARN:
   nothing else, regardless of what other role names might ever match
   the resource pattern below.
 
-### The naming caveat that applies to `LambdaFunctionAliasesAndFunctionUrls`, the three IAM statements, `DynamoDbLeaseTables`, and `PlanStateBucketManagement`
+### The naming caveat that applies to `LambdaFunctionAliasesAndFunctionUrls`, the three IAM statements, `DynamoDbLeaseTables`, `PlanStateBucketManagement`, and `HeldStateTableManagement`
 
 `template.yaml` sets no `FunctionName`, no `RoleName` (there is no
 explicit `AWS::IAM::Role` resource at all — SAM generates one), and
@@ -651,6 +733,153 @@ exactly the `<STACK_NAME>-<lowercased logical ID>-<random>` shape,
 with only the random suffix varying between attempts. The statement's
 `Resource` is scoped to the confirmed prefix,
 `project-orchestrator-service-planstatebucket-*`.
+
+### `HeldStateTableManagement` — added beside the legacy statement, not folded into it (node P2-N222)
+
+> **Added 2026-12-05 (node P2-N222).** `HeldStateTable` (node P2-N190)
+> declares `BillingMode`, `AttributeDefinitions`, `KeySchema`, and
+> `Tags` — no `TimeToLiveSpecification`, so neither of
+> `DynamoDbLeaseTables`' two TTL actions is needed here. Every other
+> action that statement grants (`CreateTable`, `DescribeTable`,
+> `UpdateTable`, `DeleteTable`, `TagResource`, `UntagResource`,
+> `ListTagsOfResource`) maps the same way that statement's own entry
+> above already derives them, for the same reason: each has resource
+> type `table*` (required) in the Service Authorization Reference, and
+> a `Tags` property maps to the `TagResource` / `UntagResource` /
+> `ListTagsOfResource` triple.
+>
+> This is a new, separate statement, not a widened `DynamoDbLeaseTables`,
+> for the reason the amendment at the top of this document gives: that
+> statement "may be removed from the role" once the stack update that
+> deletes `LeaseTable` and `PreprodLeaseTable` succeeds. Its `Resource`
+> pattern (`project-orchestrator-service-*`) already happens to match
+> `HeldStateTable`'s probable generated name too — but relying on that
+> coincidence would silently remove `HeldStateTable`'s own permissions
+> the day the legacy statement is deleted, reproducing the same gap
+> this node exists to close. `HeldStateTableManagement` exists so that
+> removal stays safe.
+>
+> The naming caveat above applies here exactly as it does to
+> `DynamoDbLeaseTables`: `template.yaml` sets no `TableName`, so this
+> statement's `Resource` is the same unconfirmed, broad
+> `project-orchestrator-service-*` stack-name prefix — unlike
+> `HeldStateMirrorQueueManagement` below, no failed run's own event
+> names `HeldStateTable`'s generated physical ID to confirm a tighter
+> one (the table and bucket steps were "cancelled" by the rollback the
+> queue's `CreateQueue` denial caused, never independently refused —
+> see that statement's own entry for the quoted error).
+
+### `HeldStateMirrorQueueManagement` — the confirmed, proven gap (node P2-N222)
+
+> **Added 2026-12-05 (node P2-N222).** Every production deploy since
+> node P2-N190 merged (`majodali/project-orchestrator-service#143`,
+> 2026-12-04T23:38Z) has rolled back on the same denial, confirmed by
+> three runs (`ad4689d`, `74c911f`, `16d3544`):
+>
+> ```
+> is not authorized to perform: sqs:createqueue on resource:
+> arn:aws:sqs:us-west-2:<ACCOUNT_ID>:project-orchestrator-service-HeldStateMirrorDeadLetterQueue-...fifo
+> ```
+>
+> (the lowercase `sqs:createqueue` is the CloudTrail event's own
+> casing; the IAM action is `sqs:CreateQueue`). That log confirms both
+> the one action known missing and the generated name's prefix,
+> `project-orchestrator-service-HeldStateMirrorDeadLetterQueue-` —
+> and, since `HeldStateMirrorQueue`'s own logical ID begins the same
+> way, `Resource` below is scoped to the shared, confirmed prefix
+> `project-orchestrator-service-HeldStateMirror*` rather than the whole
+> stack, the same choice `PlanStateBucketManagement` above makes once a
+> real failure confirms a resource's generated name, covering both
+> queues with one statement.
+>
+> `HeldStateMirrorDeadLetterQueue` and `HeldStateMirrorQueue` declare
+> only `FifoQueue`, `Tags` (the dead-letter queue), and additionally
+> `ContentBasedDeduplication`, `VisibilityTimeout`, `RedrivePolicy` (the
+> main queue) — no property beyond what `CreateQueue` and
+> `SetQueueAttributes` already cover between them; `RedrivePolicy` and
+> `VisibilityTimeout` are queue attributes, set through
+> `SetQueueAttributes` the same way `ContentBasedDeduplication` and the
+> FIFO suffix are, not through a separate action. Per the AWS Service
+> Authorization Reference's own Amazon SQS actions table (read again
+> 2026-12-05,
+> <https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonsqs.html>),
+> every one of this statement's eight actions has resource type
+> `queue*` — required, no exception — including `CreateQueue` itself
+> (unlike Lambda's own `CreateEventSourceMapping` below, SQS requires a
+> queue ARN even to create one, the same way S3's `CreateBucket` and
+> DynamoDB's `CreateTable` do above). `TagQueue` is included alongside
+> `CreateQueue` because that reference's own "API operations" table
+> maps the `CreateQueue` operation to both `sqs:CreateQueue` and
+> `sqs:TagQueue` — the operation applies a queue's `Tags` property by
+> calling both, the way `SetQueueAttributes` alone would not.
+>
+> **Reconciling the owner's own first-draft fix.** The owner already
+> applied, outside this document, a statement with exactly this action
+> list — `CreateQueue`, `DeleteQueue`, `GetQueueAttributes`,
+> `SetQueueAttributes`, `GetQueueUrl`, `TagQueue`, `UntagQueue`,
+> `ListQueueTags` — which this derivation independently confirms: no
+> action differs. What differs is `Resource`: the applied draft scoped
+> it to the whole stack prefix, `project-orchestrator-service-*`,
+> rather than the confirmed, narrower
+> `project-orchestrator-service-HeldStateMirror*` above. Both are wide
+> enough for the deploy to succeed; this document gives the narrower
+> one as the target, on this document's own stated preference for the
+> tightest prefix a real failure confirms (`PlanStateBucketManagement`'s
+> own entry above), and names the difference here rather than silently
+> presenting a target the owner's live role may not yet match.
+> Narrowing it is an owner action, asked at this node's close; nothing
+> fails if it is left at the wider scope already applied.
+
+### `HeldStateMirrorEventSourceMappingManagement` — scoped by condition, not by resource (node P2-N222)
+
+> **Added 2026-12-05 (node P2-N222).** `HeldStateMirrorEventSourceMapping`
+> is an `AWS::Lambda::EventSourceMapping`, a resource type no other
+> statement in this policy already reaches. Its physical ID is an
+> AWS-generated UUID, never a name `STACK_NAME` or a logical ID
+> predicts (`arn:aws:lambda:<REGION>:<ACCOUNT_ID>:event-source-mapping:${UUID}`,
+> the AWS Service Authorization Reference's own "Resource types defined
+> by AWS Lambda" table, read 2026-12-05,
+> <https://docs.aws.amazon.com/service-authorization/latest/reference/list_awslambda.html>) —
+> there is no prefix to scope to the way every other statement in this
+> policy manages, including the two added above.
+>
+> That same reference lists `CreateEventSourceMapping` with no resource
+> type at all (`Resource: "*"` is the only legal shape, the same
+> reasoning `CloudFormationTemplateSummaryBeforeAnyStackExists` and
+> `ApiGatewayV2AuthoringHasNoResourceLevelPermissions` already give for
+> their own `"*"` grants), while `GetEventSourceMapping`,
+> `UpdateEventSourceMapping`, and `DeleteEventSourceMapping` each
+> require the `eventSourceMapping*` resource type but accept a `"*"`
+> ARN under a condition instead, since there is no prefix to narrow it
+> with. All four actions this statement grants list
+> `lambda:FunctionArn` among their own condition keys in that reference
+> (checked for each action individually, not assumed from the others).
+> `template.yaml` sets `FunctionName: !Ref LiveAlias` on this resource,
+> so `Condition` below restricts every one of these four actions to
+> event source mappings on that one qualified function ARN — the same
+> `project-orchestrator-service-*` naming-caveat prefix the function's
+> own name already carries elsewhere in this document, qualified
+> `:live` — rather than leaving them at a bare, unscoped `Resource: "*"`
+> the way the two genuinely unscopable actions elsewhere in this policy
+> are. `StringLike`, not `StringEquals`, because the function-name
+> segment is a wildcard, not a literal
+> (`IamAttachOnlyTheLambdaBasicExecutionManagedPolicy`'s own `ArnEquals`
+> above is a literal comparison for exactly this reason: no wildcard
+> belongs in an equality operator). `ListEventSourceMappings` is left
+> out: nothing in `scripts/deploy.sh` or a `sam deploy` run against one
+> known resource ever needs to enumerate every mapping in the account,
+> the same reason `DynamoDbLeaseTables` above grants no `ListTables`.
+>
+> **What this session could not confirm.** This node's own note records
+> that a Lambda event-source-mapping statement was already applied
+> live, alongside the SQS fix, but not its exact action list or
+> resource shape — unlike the SQS statement above, there is nothing to
+> reconcile this derivation against word for word. This statement is
+> offered as this document's own independently-derived target; if the
+> owner's applied one differs, the difference is for the owner to find
+> by comparing the two, the same way the OIDC trust-policy section below
+> already asks for a comparison this session cannot make itself (no
+> session dispatched to build this holds AWS credentials).
 
 ### `SecretsForDeployTimeResolutionAndSmokeToken` — wider than O7's one-line summary, and why
 
