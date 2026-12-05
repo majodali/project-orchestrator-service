@@ -52,6 +52,7 @@ import type { Project } from "./projects.js";
 import { getServiceIdentity } from "./serviceInfo.js";
 import type { InvokedQualifierInfo } from "./serviceInfo.js";
 import { describeLastSeenGithubRateLimit } from "./planRegister/defaultFetcher.js";
+import { getDefaultHeldStateWriter } from "./heldState/default.js";
 import { isViewPath, registerViewRoutes } from "./view/routes.js";
 import type { ViewOptions } from "./view/routes.js";
 import { registerWebhookRoutes } from "./webhook/route.js";
@@ -193,7 +194,16 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     ),
   );
 
-  registerViewRoutes(app, options.view);
+  // The held state's writer (node P2-N025, C4; P2-N219): built here,
+  // never inside src/view/ itself, because `getDefaultHeldStateWriter`
+  // reaches DynamoDB and SQS, which the view's own module graph must
+  // not (test/viewSource.test.ts, V6/V17). `options.view.held`, when a
+  // test already gives one, wins — the same precedence every other
+  // `options.view` field takes over its own production default.
+  registerViewRoutes(app, {
+    ...options.view,
+    held: options.view?.held ?? getDefaultHeldStateWriter(),
+  });
   registerWebhookRoutes(app, options.webhook);
 
   return app;
