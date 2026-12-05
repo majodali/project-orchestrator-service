@@ -36,6 +36,7 @@ import type {
 import { PreviewDispatchError } from "../../src/planRegister/previewDispatch.js";
 import type { PreviewDispatch } from "../../src/planRegister/previewDispatch.js";
 import type {
+  DivergenceReport,
   VersionMarker,
   VersionMarkerData,
 } from "../../src/marker/s3Marker.js";
@@ -399,6 +400,11 @@ export class FakeVersionMarker implements VersionMarker {
     data: VersionMarkerData;
   }> = [];
   readonly presignCalls: Array<{ owner: string; repo: string }> = [];
+  readonly divergenceReports: Array<{
+    owner: string;
+    repo: string;
+    report: DivergenceReport;
+  }> = [];
   /** Set to make the next `write` or `presignedUrl` call throw, as a
    * real AWS failure would — cleared after it throws once. */
   failNextWrite: string | undefined;
@@ -415,6 +421,14 @@ export class FakeVersionMarker implements VersionMarker {
       throw new Error(reason);
     }
     this.writes.push({ owner, repo, data });
+  }
+
+  async reportDivergence(
+    owner: string,
+    repo: string,
+    report: DivergenceReport,
+  ): Promise<void> {
+    this.divergenceReports.push({ owner, repo, report });
   }
 
   async presignedUrl(owner: string, repo: string): Promise<string> {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  DivergenceDetectedError,
   MIRROR_BACKOFF_SECONDS,
   backoffSecondsFor,
   processMirrorBatch,
@@ -12,12 +13,15 @@ import type {
   GitWriter,
 } from "../src/planRegister/gitWriter.js";
 import {
+  FakeCommitComparer,
   FakeMirrorVisibility,
   FakeVersionObjectStore,
   FakeVersionTable,
 } from "./support/heldState.js";
-import { FakeRepository } from "./support/view.js";
+import { FakeRepository, FakeVersionMarker } from "./support/view.js";
 import { MINIMAL_STATE } from "./support/states.js";
+
+const NOW = new Date("2026-12-04T12:00:00.000Z");
 
 /**
  * The mirror consumer (node P2-N025, C4; this node, P2-N190, carries
@@ -106,7 +110,11 @@ describe("processMirrorBatch", () => {
     const deps: MirrorDeps = {
       table,
       objects: new FakeVersionObjectStore(),
-      git: { readerFor: () => repo, writerFor: () => repo },
+      git: {
+        readerFor: () => repo,
+        writerFor: () => repo,
+        comparerFor: () => new FakeCommitComparer(repo),
+      },
       visibility: new FakeMirrorVisibility(),
     };
 
@@ -132,7 +140,11 @@ describe("processMirrorBatch", () => {
     const deps: MirrorDeps = {
       table,
       objects,
-      git: { readerFor: () => repo, writerFor: () => repo },
+      git: {
+        readerFor: () => repo,
+        writerFor: () => repo,
+        comparerFor: () => new FakeCommitComparer(repo),
+      },
       visibility: new FakeMirrorVisibility(),
     };
 
@@ -174,7 +186,11 @@ describe("processMirrorBatch", () => {
     const deps: MirrorDeps = {
       table,
       objects,
-      git: { readerFor: () => repo, writerFor: () => flaky },
+      git: {
+        readerFor: () => repo,
+        writerFor: () => flaky,
+        comparerFor: () => new FakeCommitComparer(repo),
+      },
       visibility,
     };
 
@@ -222,7 +238,11 @@ describe("processMirrorBatch", () => {
     const deps: MirrorDeps = {
       table,
       objects,
-      git: { readerFor: () => repo, writerFor: () => repo },
+      git: {
+        readerFor: () => repo,
+        writerFor: () => repo,
+        comparerFor: () => new FakeCommitComparer(repo),
+      },
       visibility,
     };
 
@@ -244,5 +264,253 @@ describe("processMirrorBatch", () => {
 
     expect(result.batchItemFailures).toEqual([{ itemIdentifier: "missing" }]);
     expect(repo.commits).toHaveLength(1);
+  });
+});
+
+/** A repository whose head moved by a commit the mirror did not make
+ * since `lastMirroredSha` — the shape criteria 15 and 16 exercise. */
+function handDivergedRepo(
+  owner: string = OWNER,
+  repo: string = REPO,
+): { repo: FakeRepository; lastMirroredSha: string; handSha: string } {
+  const fake = new FakeRepository(owner, repo);
+  const lastMirroredSha = "a".repeat(40);
+  fake.setFile(
+    lastMirroredSha,
+    "orchestration/state.json",
+    '{"schema":0,"v":1}',
+  );
+  fake.heads.set("main", lastMirroredSha);
+  const handSha = "b".repeat(40);
+  fake.setFile(
+    handSha,
+    "orchestration/state.json",
+    '{"schema":0,"v":"hand-edited"}',
+  );
+  fake.heads.set("main", handSha);
+  return { repo: fake, lastMirroredSha, handSha };
+}
+
+describe("divergence (node P2-N192, criteria 15 and 16)", () => {
+  it("criterion 15: a head the mirror did not write is reported — the commit, the paths and the version — and is neither overwritten nor adopted", async () => {
+    const { repo, lastMirroredSha, handSha } = handDivergedRepo();
+    const table = new FakeVersionTable();
+    table.items.set(PROJECT, {
+      version: 2,
+      mirroredVersion: 1,
+      lastMirroredSha,
+      currentKey: `state/${PROJECT}/2.json`,
+    });
+    const objects = new FakeVersionObjectStore();
+    await objects.putVersion(OWNER, REPO, 2, JSON.stringify(heldPayload(2)));
+    const marker = new FakeVersionMarker();
+    const deps: MirrorDeps = {
+      table,
+      objects,
+      git: {
+        readerFor: () => repo,
+        writerFor: () => repo,
+        comparerFor: () => new FakeCommitComparer(repo),
+      },
+      visibility: new FakeMirrorVisibility(),
+      marker,
+      now: () => NOW,
+    };
+
+    const result = await processMirrorBatch(
+      [
+        record({
+          body: JSON.stringify({ owner: OWNER, repo: REPO, version: 2 }),
+        }),
+      ],
+      deps,
+    );
+
+    expect(result.batchItemFailures).toEqual([{ itemIdentifier: "msg-1" }]);
+    expect(repo.commits).toHaveLength(0); // never overwritten
+    const item = await table.read(PROJECT);
+    expect(item!.mirroredVersion).toBe(1); // never adopted
+    expect(item!.lastMirroredSha).toBe(lastMirroredSha);
+
+    expect(marker.divergenceReports).toHaveLength(1);
+    const reported = marker.divergenceReports[0]!;
+    expect(reported.owner).toBe(OWNER);
+    expect(reported.repo).toBe(REPO);
+    expect(reported.report).toEqual({
+      kind: "unmirrored-head",
+      version: 2,
+      commit: handSha,
+      paths: ["orchestration/state.json"],
+      at: NOW.toISOString(),
+    });
+  });
+
+  it("criterion 16: exercised against the fixture repository majodali/orchestrator-preview, not only argued", async () => {
+    const fixtureOwner = "majodali";
+    const fixtureRepo = "orchestrator-preview";
+    const fixtureProject = `${fixtureOwner}/${fixtureRepo}`;
+    const { repo, lastMirroredSha, handSha } = handDivergedRepo(
+      fixtureOwner,
+      fixtureRepo,
+    );
+    const table = new FakeVersionTable();
+    table.items.set(fixtureProject, {
+      version: 2,
+      mirroredVersion: 1,
+      lastMirroredSha,
+      currentKey: `state/${fixtureProject}/2.json`,
+    });
+    const objects = new FakeVersionObjectStore();
+    await objects.putVersion(
+      fixtureOwner,
+      fixtureRepo,
+      2,
+      JSON.stringify(heldPayload(2)),
+    );
+    const marker = new FakeVersionMarker();
+    const deps: MirrorDeps = {
+      table,
+      objects,
+      git: {
+        readerFor: () => repo,
+        writerFor: () => repo,
+        comparerFor: () => new FakeCommitComparer(repo),
+      },
+      visibility: new FakeMirrorVisibility(),
+      marker,
+      now: () => NOW,
+    };
+
+    const result = await processMirrorBatch(
+      [
+        record({
+          body: JSON.stringify({
+            owner: fixtureOwner,
+            repo: fixtureRepo,
+            version: 2,
+          }),
+        }),
+      ],
+      deps,
+    );
+
+    expect(result.batchItemFailures).toEqual([{ itemIdentifier: "msg-1" }]);
+    expect(repo.commits).toHaveLength(0);
+    expect(marker.divergenceReports).toEqual([
+      {
+        owner: fixtureOwner,
+        repo: fixtureRepo,
+        report: {
+          kind: "unmirrored-head",
+          version: 2,
+          commit: handSha,
+          paths: ["orchestration/state.json"],
+          at: NOW.toISOString(),
+        },
+      },
+    ]);
+  });
+
+  it("still refuses a diverged head even when no marker is configured — only the report is skipped", async () => {
+    const { repo, lastMirroredSha } = handDivergedRepo();
+    const table = new FakeVersionTable();
+    table.items.set(PROJECT, {
+      version: 2,
+      mirroredVersion: 1,
+      lastMirroredSha,
+      currentKey: `state/${PROJECT}/2.json`,
+    });
+    const objects = new FakeVersionObjectStore();
+    await objects.putVersion(OWNER, REPO, 2, JSON.stringify(heldPayload(2)));
+    const deps: MirrorDeps = {
+      table,
+      objects,
+      git: {
+        readerFor: () => repo,
+        writerFor: () => repo,
+        comparerFor: () => new FakeCommitComparer(repo),
+      },
+      visibility: new FakeMirrorVisibility(),
+    };
+
+    const result = await processMirrorBatch(
+      [
+        record({
+          body: JSON.stringify({ owner: OWNER, repo: REPO, version: 2 }),
+        }),
+      ],
+      deps,
+    );
+
+    expect(result.batchItemFailures).toEqual([{ itemIdentifier: "msg-1" }]);
+    expect(repo.commits).toHaveLength(0);
+  });
+
+  it("a version that still cannot be mirrored once the stated retries are spent is a divergence too — the version, the error and the time", async () => {
+    const table = new FakeVersionTable();
+    table.items.set(PROJECT, {
+      version: 1,
+      mirroredVersion: 0,
+      lastMirroredSha: null,
+      currentKey: `state/${PROJECT}/1.json`,
+    });
+    const objects = new FakeVersionObjectStore();
+    await objects.putVersion(OWNER, REPO, 1, JSON.stringify(heldPayload(1)));
+    const repo = repoWithJournal();
+    const flaky = new FlakyWriter(repo, 100);
+    const marker = new FakeVersionMarker();
+    const deps: MirrorDeps = {
+      table,
+      objects,
+      git: {
+        readerFor: () => repo,
+        writerFor: () => flaky,
+        comparerFor: () => new FakeCommitComparer(repo),
+      },
+      visibility: new FakeMirrorVisibility(),
+      marker,
+      now: () => NOW,
+    };
+
+    for (
+      let receiveCount = 1;
+      receiveCount < MIRROR_BACKOFF_SECONDS.length;
+      receiveCount += 1
+    ) {
+      await processMirrorBatch([record({ receiveCount })], deps);
+    }
+    expect(marker.divergenceReports).toEqual([]); // retries remain — not yet reported
+
+    await processMirrorBatch(
+      [record({ receiveCount: MIRROR_BACKOFF_SECONDS.length })],
+      deps,
+    );
+
+    expect(marker.divergenceReports).toHaveLength(1);
+    expect(marker.divergenceReports[0]!.report).toEqual({
+      kind: "mirror-failed",
+      version: 1,
+      error: "simulated commit failure",
+      at: NOW.toISOString(),
+    });
+
+    // Every later answer, while it keeps failing, names the same
+    // pending state.
+    await processMirrorBatch(
+      [record({ receiveCount: MIRROR_BACKOFF_SECONDS.length })],
+      deps,
+    );
+    expect(marker.divergenceReports).toHaveLength(2);
+    expect(marker.divergenceReports[1]!.report).toEqual(
+      marker.divergenceReports[0]!.report,
+    );
+  });
+
+  it("DivergenceDetectedError names the project, version and head", () => {
+    const err = new DivergenceDetectedError(PROJECT, 2, "b".repeat(40));
+    expect(err.project).toBe(PROJECT);
+    expect(err.version).toBe(2);
+    expect(err.message).toContain(PROJECT);
+    expect(err.message).toContain("b".repeat(40));
   });
 });

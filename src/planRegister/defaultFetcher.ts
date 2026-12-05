@@ -25,6 +25,8 @@ import {
   GithubAppInstallationNotFoundError,
 } from "./githubAppAuth.js";
 import type { InstallationTokenProvider } from "./githubAppAuth.js";
+import { GithubAppCommitComparer } from "./commitCompare.js";
+import type { CommitComparer } from "./commitCompare.js";
 import { GithubAppGitWriter } from "./gitWriter.js";
 import type { GitWriter } from "./gitWriter.js";
 import { GithubAppCommitChecks } from "./commitChecks.js";
@@ -266,6 +268,31 @@ export function getDefaultGitWriter(
   return writer;
 }
 
+const commitComparerCache = new Map<string, GithubAppCommitComparer>();
+
+/** The compare-commits client the mirror's divergence report reads
+ * changed paths through (P2-N192): its own App token, cached the same
+ * way as every other per-repository client here. */
+export function getDefaultCommitComparer(
+  owner: string,
+  repo: string,
+  env: NodeJS.ProcessEnv = process.env,
+): CommitComparer {
+  const key = repoKey(owner, repo);
+  const cached = commitComparerCache.get(key);
+  if (cached) return cached;
+  const result = loadGithubAppConfig(env);
+  if (!result.ok) {
+    throw new GithubAppNotConfiguredError(result.missing);
+  }
+  const comparer = new GithubAppCommitComparer(
+    sharedTokenProvider(owner, repo, result.config),
+    instrumentedFetch,
+  );
+  commitComparerCache.set(key, comparer);
+  return comparer;
+}
+
 export function getDefaultRegisterFetcher(
   owner: string,
   repo: string,
@@ -341,6 +368,7 @@ export function getDefaultShowcaseFiles(
  * production code path. */
 export function resetDefaultRegisterFetcherForTests(): void {
   fetcherCache.clear();
+  commitComparerCache.clear();
   writerCache.clear();
   pullRequestsCache.clear();
   pullRequestDetailsCache.clear();

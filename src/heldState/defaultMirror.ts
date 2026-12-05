@@ -4,15 +4,21 @@
  * The same table, bucket and queue `src/heldState/default.ts` wires
  * for the writer side; the git access is the service's existing
  * per-repository GitHub App clients (src/projects.ts), one more use
- * of the same cache every write and read already shares.
+ * of the same cache every write and read already shares. The version
+ * marker (src/marker/default.ts) is where a divergence lands
+ * (P2-N192); `undefined` on a deployment with no bucket configured
+ * yet, the same reading `StateStore.write` gives its own marker.
  */
 
 import {
+  getDefaultCommitComparer,
   getDefaultCommitReader,
   getDefaultGitWriter,
 } from "../planRegister/defaultFetcher.js";
 import type { CommitReader } from "../planRegister/registerFetcher.js";
 import type { GitWriter } from "../planRegister/gitWriter.js";
+import type { CommitComparer } from "../planRegister/commitCompare.js";
+import { getDefaultVersionMarker } from "../marker/default.js";
 
 import { DynamoVersionTable } from "./dynamoVersionTable.js";
 import { SqsMirrorQueue } from "./mirrorQueue.js";
@@ -29,6 +35,9 @@ const gitAccess = {
   },
   writerFor(owner: string, repo: string): GitWriter {
     return getDefaultGitWriter(owner, repo);
+  },
+  comparerFor(owner: string, repo: string): CommitComparer {
+    return getDefaultCommitComparer(owner, repo);
   },
 };
 
@@ -56,6 +65,7 @@ export function getDefaultMirrorDeps(
     objects: new S3VersionObjectStore(bucket, region),
     git: gitAccess,
     visibility: queue,
+    marker: getDefaultVersionMarker(env),
   };
   cachedKey = key;
   return cached;

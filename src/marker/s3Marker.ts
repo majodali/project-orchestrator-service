@@ -11,6 +11,19 @@
  * specification names for C4 (the held state's version number) and
  * C5 (a push the service did not make); this node writes neither, and
  * reads nothing into them here — `null` until those nodes land.
+ *
+ * `unexpected` is also where the mirror's own divergence report lands
+ * (node P2-N025, C4, criteria 15 and 16; this node, P2-N192): a head
+ * the mirror did not write, or a version it could not mirror after
+ * its stated retries, reported here rather than only logged, since
+ * this is where C5's webhook alert was already going to put a push
+ * the service did not make — the same field, the same shape of
+ * "something happened to the record that the service did not do".
+ * `reportDivergence` merges it in beside whatever `write` last set,
+ * read-then-write, since the two run on independent schedules (a
+ * write on every service commit, a divergence report only when the
+ * mirror finds one) and neither should erase the other's unrelated
+ * fields.
  */
 
 import {
@@ -37,11 +50,44 @@ export interface VersionMarkerData {
   serviceSha: string;
 }
 
+/**
+ * What the mirror names when it finds the record it cannot adopt
+ * silently (criteria 15 and 16): a branch head it did not write
+ * itself (`kind: "unmirrored-head"`, naming the commit and the paths
+ * that moved since `lastMirroredSha`), or a version it could not
+ * mirror after the specification's own five retries (`kind:
+ * "mirror-failed"`, naming the error instead). Both name the version
+ * waiting on it and when the report was made; read back unchanged
+ * until a later report replaces it, so every answer in between names
+ * the same pending state.
+ */
+export type DivergenceReport =
+  | {
+      kind: "unmirrored-head";
+      version: number;
+      commit: string;
+      paths: string[];
+      at: string;
+    }
+  | {
+      kind: "mirror-failed";
+      version: number;
+      error: string;
+      at: string;
+    };
+
 /** Written by `StateStore` after every commit it makes (P2-N133's
  * `appendJournalLine` included: a journal-only commit still moves the
  * branch head, so the marker still needs to say so). */
 export interface VersionMarkerWriter {
   write(owner: string, repo: string, data: VersionMarkerData): Promise<void>;
+  /** Merges a divergence report into the marker's `unexpected` field,
+   * beside whatever `write` last set there (src/heldState/mirror.ts). */
+  reportDivergence(
+    owner: string,
+    repo: string,
+    report: DivergenceReport,
+  ): Promise<void>;
 }
 
 /** Read by the view's page routes to hand the browser a URL it can
@@ -92,6 +138,51 @@ export class S3VersionMarker implements VersionMarker {
         ContentType: "application/json",
       }),
     );
+  }
+
+  async reportDivergence(
+    owner: string,
+    repo: string,
+    report: DivergenceReport,
+  ): Promise<void> {
+    const existing = await this.readRaw(owner, repo);
+    await this.client.send(
+      new PutObjectCommand({
+        Bucket: this.bucket,
+        Key: markerKey(owner, repo),
+        Body: JSON.stringify({
+          version: null,
+          sha: null,
+          writtenAt: null,
+          serviceSha: null,
+          ...existing,
+          unexpected: report,
+        }),
+        ContentType: "application/json",
+      }),
+    );
+  }
+
+  /** The marker's current content, or `{}` when none has been written
+   * yet — a divergence can be the very first thing known about a
+   * project under `HELD_STATE=mirror` with no git write of its own. */
+  private async readRaw(
+    owner: string,
+    repo: string,
+  ): Promise<Record<string, unknown>> {
+    try {
+      const res = await this.client.send(
+        new GetObjectCommand({
+          Bucket: this.bucket,
+          Key: markerKey(owner, repo),
+        }),
+      );
+      const text = await res.Body!.transformToString("utf-8");
+      return JSON.parse(text) as Record<string, unknown>;
+    } catch (err) {
+      if (err instanceof Error && err.name === "NoSuchKey") return {};
+      throw err;
+    }
   }
 
   async presignedUrl(owner: string, repo: string): Promise<string> {
