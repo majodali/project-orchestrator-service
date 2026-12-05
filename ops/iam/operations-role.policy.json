@@ -1,0 +1,51 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ApplyTheTwoDeployRoleDocuments",
+      "Effect": "Allow",
+      "Action": [
+        "iam:PutRolePolicy",
+        "iam:UpdateAssumeRolePolicy",
+        "iam:GetRole",
+        "iam:GetRolePolicy"
+      ],
+      "Resource": [
+        "arn:aws:iam::<ACCOUNT_ID>:role/project-orchestrator-service-deploy",
+        "arn:aws:iam::<ACCOUNT_ID>:role/project-orchestrator-service-preview-deploy"
+      ]
+    },
+    {
+      "Sid": "DenyBoundaryChangeOnTheDeployRoles",
+      "Effect": "Deny",
+      "Action": [
+        "iam:PutRolePermissionsBoundary",
+        "iam:DeleteRolePermissionsBoundary"
+      ],
+      "Resource": [
+        "arn:aws:iam::<ACCOUNT_ID>:role/project-orchestrator-service-deploy",
+        "arn:aws:iam::<ACCOUNT_ID>:role/project-orchestrator-service-preview-deploy"
+      ]
+    },
+    {
+      "Sid": "DenyEveryIamActionOnItselfAndTheReadRole",
+      "Effect": "Deny",
+      "Action": "iam:*",
+      "Resource": [
+        "arn:aws:iam::<ACCOUNT_ID>:role/ops-project-orchestrator-service",
+        "arn:aws:iam::<ACCOUNT_ID>:role/ops-read-project-orchestrator-service"
+      ]
+    },
+    {
+      "Sid": "DenyBoundaryPolicyVersionAndDeletionChanges",
+      "Effect": "Deny",
+      "Action": [
+        "iam:CreatePolicyVersion",
+        "iam:DeletePolicyVersion",
+        "iam:SetDefaultPolicyVersion",
+        "iam:DeletePolicy"
+      ],
+      "Resource": "arn:aws:iam::<ACCOUNT_ID>:policy/ops-project-orchestrator-service-boundary"
+    }
+  ]
+}

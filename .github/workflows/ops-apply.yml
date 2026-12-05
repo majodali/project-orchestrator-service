@@ -1,0 +1,70 @@
+name: Ops apply
+
+# Applies the two deploy roles' documents from ops/iam/ (node P2-N223,
+# C1a — docs/specs/p2-n223-iam-in-source-control.md). Two jobs: `plan`
+# prints the diff under the read-only operations role; `apply` needs
+# `plan` and is bound to the `operations` GitHub environment, so the
+# owner's approval is the gate between a shown diff and anything AWS
+# actually changes (docs/runbook.md, O11). Neither job ever applies
+# the five bootstrap documents — those are the owner's own console
+# sitting, O11 — and this workflow does not run them.
+#
+# `concurrency` is a single group on `main` that does NOT cancel an
+# in-progress run, the same reasoning .github/workflows/deploy.yml
+# gives for its own group: two quick merges to ops/** must not
+# interleave a plan with an apply.
+
+"on":
+  push:
+    branches: [main]
+    paths:
+      - "ops/**"
+      - "scripts/ops-apply.sh"
+  workflow_dispatch: {}
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: ops-apply-main
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Configure AWS credentials (operations-read)
+        uses: aws-actions/configure-aws-credentials@cbe3b392738ccf3f987d68400dafcf4b0624a56c # v6.2.4
+        with:
+          role-to-assume: ${{ vars.AWS_OPS_READ_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Plan
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: ./scripts/ops-apply.sh plan
+
+  apply:
+    name: Apply
+    needs: plan
+    runs-on: ubuntu-latest
+    environment: operations
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Configure AWS credentials (operations)
+        uses: aws-actions/configure-aws-credentials@cbe3b392738ccf3f987d68400dafcf4b0624a56c # v6.2.4
+        with:
+          role-to-assume: ${{ vars.AWS_OPS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Apply
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: ./scripts/ops-apply.sh apply

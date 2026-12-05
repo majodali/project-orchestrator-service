@@ -37,6 +37,20 @@ document only states what differs and why.
 > exist." They are removed below; that statement's own entry now names
 > the actions that do apply instead.
 
+> **Amended 2026-12-05 (node P2-N223, C1a).** This page is now the
+> **derivation**, not the thing pasted. The policy and trust blocks
+> below are applied to the live role by
+> `.github/workflows/ops-apply.yml`, from
+> `ops/iam/preview-deploy-role.policy.json` and
+> `ops/iam/preview-deploy-role.trust.json` — the files between this
+> page's own `<!-- ops/iam/... begin -->` / `end` markers, kept
+> byte-equal to them by `scripts/sync-ops-iam-docs.mjs` and a drift
+> check in `.github/workflows/checks.yml`. A pull request that adds a
+> resource type to `template.yaml` still updates this page's own notes
+> first, but now changes `ops/iam/preview-deploy-role.policy.json` in
+> the same pull request too — the same carrying-forward of P2-N222's
+> criterion 4 the production document's own amendment states.
+
 ## What this policy does not grant, beyond what the production document already lists
 
 - **No reach into the production stack, `stack/project-orchestrator-service/*`, or anything named `project-orchestrator-service-<non-preview>`.** Every scoped statement below carries the `-preview-` or `-preview` resource segment; there is no statement here with the bare `project-orchestrator-service-*` prefix the production policy uses.
@@ -48,6 +62,8 @@ document only states what differs and why.
 Apply this as `project-orchestrator-service-preview-deploy`'s own
 permissions policy. Replace `<ACCOUNT_ID>` and `<REGION>`; never commit
 the filled-in version (S-001).
+
+<!-- ops/iam/preview-deploy-role.policy.json begin -->
 
 ```json
 {
@@ -292,6 +308,8 @@ the filled-in version (S-001).
 }
 ```
 
+<!-- ops/iam/preview-deploy-role.policy.json end -->
+
 `CloudFormationSamManagedArtifactStack`, `SamManagedArtifactBucket`,
 and the two `Resource: "*"` statements for
 `cloudformation:GetTemplateSummary` are identical to the production
@@ -463,6 +481,8 @@ Environment subject — not the `ref:refs/heads/main` form the production
 role trusts, so a pull request's own `scripts/deploy.sh` cannot use this
 token to reach the production role (D151, D157):
 
+<!-- ops/iam/preview-deploy-role.trust.json begin -->
+
 ```json
 {
   "Version": "2012-10-17",
@@ -483,6 +503,8 @@ token to reach the production role (D151, D157):
   ]
 }
 ```
+
+<!-- ops/iam/preview-deploy-role.trust.json end -->
 
 Source: the same GitHub "Security hardening your deployments — OIDC in
 AWS" guide the production document cites, which documents the

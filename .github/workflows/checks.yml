@@ -87,6 +87,23 @@ jobs:
       - name: Test
         run: npm test
 
+  ops-iam-drift:
+    name: ops/iam/ drift
+    # Fails on any difference between an ops/iam/ document and the
+    # copy embedded between its markers in the page that carries it
+    # (node P2-N223, C1a, criterion 2; RU-012). No AWS credentials
+    # needed — this compares files already in the checkout.
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Set up Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: "22"
+      - name: Check ops/iam/ drift
+        run: node scripts/sync-ops-iam-docs.mjs --check
+
   sam-validate-lint:
     name: SAM validate --lint
     runs-on: ubuntu-latest

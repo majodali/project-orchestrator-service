@@ -1,0 +1,11 @@
+# Node P2-N223, C1a (docs/specs/p2-n223-iam-in-source-control.md,
+# criterion 10). The owner's review is required on anything that
+# touches AWS IAM from source control or a workflow file — GitHub
+# would refuse the App's own merge on a workflow-file change anyway
+# (D509: no `workflows` permission), and `owner-approves` on this
+# node and its siblings (P6-N008) means the service never attempts
+# that merge in the first place.
+
+/ops/ @majodali
+/.github/workflows/ @majodali
+/scripts/ops-apply.sh @majodali

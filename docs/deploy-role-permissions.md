@@ -56,6 +56,22 @@ this page and names the owner action in `docs/runbook.md` before it
 merges (node P2-N188 is the gap that made this a written rule, not
 only a practice).
 
+> **Amended 2026-12-05 (node P2-N223, C1a).** This page is now the
+> **derivation**, not the thing pasted. The policy and trust blocks
+> below are applied to the live role by
+> `.github/workflows/ops-apply.yml`, from `ops/iam/deploy-role.policy.json`
+> and `ops/iam/deploy-role.trust.json` — the files between this page's
+> own `<!-- ops/iam/... begin -->` / `end` markers, kept byte-equal to
+> them by `scripts/sync-ops-iam-docs.mjs` and a drift check in
+> `.github/workflows/checks.yml`. A pull request that adds a resource
+> type to `template.yaml` still updates this page's prose and
+> statement-by-statement reasoning first (the rule above, unchanged),
+> but now changes `ops/iam/deploy-role.policy.json` in the same pull
+> request too — the file, not a console paste, is what
+> `docs/runbook.md`'s O11 applies from here on (P2-N222's criterion 4,
+> "a pull request that adds a resource type to `template.yaml` updates
+> this page," is carried forward as this amendment).
+
 ## What this policy does not grant
 
 Read this before applying it, so the blast radius is visible:
@@ -163,6 +179,8 @@ any git history (S-001). One exception to that placeholder rule:
 account position and a literal `*` in the region position — see that
 statement's own entry below for why neither is a placeholder to fill
 in.
+
+<!-- ops/iam/deploy-role.policy.json begin -->
 
 ```json
 {
@@ -422,6 +440,8 @@ in.
   ]
 }
 ```
+
+<!-- ops/iam/deploy-role.policy.json end -->
 
 ## Statement by statement, and what it derives from
 
@@ -1026,6 +1046,8 @@ differs, per plan decision 3 and specification criterion I2: the
 subject must be restricted to this repository's `main` ref, not to
 the repository alone and not to any ref.
 
+<!-- ops/iam/deploy-role.trust.json begin -->
+
 ```json
 {
   "Version": "2012-10-17",
@@ -1046,6 +1068,8 @@ the repository alone and not to any ref.
   ]
 }
 ```
+
+<!-- ops/iam/deploy-role.trust.json end -->
 
 Source: GitHub's "Security hardening your deployments — OIDC in AWS"
 guide (<https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-aws>,

@@ -2163,3 +2163,457 @@ workflow never runs on a pull request's head commit, and
 (GitHub's "require branches to be up to date", or a merge queue) is
 not decided or built here; it is an open question for the owner,
 asked at this node's close.
+
+## Operations on AWS from source control: owner action O11 (node P2-N223, C1a)
+
+From this node on, the two deploy roles' documents are no longer
+pasted from `docs/deploy-role-permissions.md` and
+`docs/deploy-role-permissions-preview.md` by hand: they are the four
+JSON files under `ops/iam/` (see those two pages' own O7 notes), and
+`.github/workflows/ops-apply.yml` applies them on every merge to
+`main` that touches `ops/**`, after the owner approves the
+`operations` environment below. **Nothing is applied by this node** —
+C1a only adds the files and the workflow; C1b is the first real apply,
+and it needs everything in this section to exist first. Do O11 in one
+sitting, in the order given: the roles need the boundary policy to
+exist before they can be scoped to it, and the workflow needs the
+roles and the environment to exist before it can run at all.
+
+### Why the operations roles are not named like a deploy role
+
+The production deploy role's own `IamExecutionRoleManagement`
+statement (`docs/deploy-role-permissions.md`) grants `iam:CreateRole`,
+`iam:PutRolePolicy`, `iam:DeleteRole` and `iam:DeleteRolePolicy` on
+`arn:aws:iam::<ACCOUNT_ID>:role/project-orchestrator-service-*`. A role
+named `project-orchestrator-service-ops` or
+`project-orchestrator-service-ops-read` would match that wildcard, so
+any merged change that triggers an ordinary deploy — most merges, with
+no owner approval — could rewrite or delete the role that is supposed
+to be the only thing allowed to rewrite the deploy roles. The two
+operations roles are named `ops-project-orchestrator-service` and
+`ops-read-project-orchestrator-service` instead, deliberately outside
+that prefix, so the deploy roles' own `iam:` reach never includes them
+(P2-N223 specification, finding 1).
+
+### a. Create the boundary policy
+
+1. AWS console → **IAM** → **Policies** → **Create policy** → **JSON**
+   tab.
+2. Paste the policy below, with your account ID substituted for every
+   `<ACCOUNT_ID>` (this policy carries no `<REGION>` placeholder — none
+   of its actions are regional).
+3. **Next** → name it `ops-project-orchestrator-service-boundary` →
+   **Create policy**.
+
+<!-- ops/iam/operations-boundary.policy.json begin -->
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CloudFormationActionsBothDeployPoliciesCarry",
+      "Effect": "Allow",
+      "Action": [
+        "cloudformation:CreateStack",
+        "cloudformation:UpdateStack",
+        "cloudformation:DeleteStack",
+        "cloudformation:DescribeStacks",
+        "cloudformation:DescribeStackEvents",
+        "cloudformation:DescribeStackResource",
+        "cloudformation:DescribeStackResources",
+        "cloudformation:GetTemplate",
+        "cloudformation:ListStackResources",
+        "cloudformation:ListChangeSets",
+        "cloudformation:CreateChangeSet",
+        "cloudformation:DescribeChangeSet",
+        "cloudformation:ExecuteChangeSet",
+        "cloudformation:DeleteChangeSet",
+        "cloudformation:GetTemplateSummary"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "S3ActionsBothDeployPoliciesCarry",
+      "Effect": "Allow",
+      "Action": [
+        "s3:CreateBucket",
+        "s3:DeleteBucket",
+        "s3:GetBucketLocation",
+        "s3:GetBucketPolicy",
+        "s3:PutBucketPolicy",
+        "s3:GetEncryptionConfiguration",
+        "s3:PutEncryptionConfiguration",
+        "s3:GetBucketPublicAccessBlock",
+        "s3:PutBucketPublicAccessBlock",
+        "s3:GetBucketVersioning",
+        "s3:PutBucketVersioning",
+        "s3:GetBucketTagging",
+        "s3:PutBucketTagging",
+        "s3:PutLifecycleConfiguration",
+        "s3:GetLifecycleConfiguration",
+        "s3:ListBucket",
+        "s3:GetObject",
+        "s3:PutObject",
+        "s3:DeleteObject"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "LambdaActionsBothDeployPoliciesCarry",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:CreateFunction",
+        "lambda:GetFunction",
+        "lambda:GetFunctionConfiguration",
+        "lambda:UpdateFunctionCode",
+        "lambda:UpdateFunctionConfiguration",
+        "lambda:DeleteFunction",
+        "lambda:TagResource",
+        "lambda:UntagResource",
+        "lambda:ListTags",
+        "lambda:GetPolicy",
+        "lambda:AddPermission",
+        "lambda:RemovePermission",
+        "lambda:CreateAlias",
+        "lambda:GetAlias",
+        "lambda:UpdateAlias",
+        "lambda:DeleteAlias",
+        "lambda:ListAliases",
+        "lambda:PublishVersion",
+        "lambda:ListVersionsByFunction",
+        "lambda:CreateFunctionUrlConfig",
+        "lambda:GetFunctionUrlConfig",
+        "lambda:UpdateFunctionUrlConfig",
+        "lambda:DeleteFunctionUrlConfig",
+        "lambda:CreateEventSourceMapping",
+        "lambda:GetEventSourceMapping",
+        "lambda:UpdateEventSourceMapping",
+        "lambda:DeleteEventSourceMapping"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DynamoDbActionsBothDeployPoliciesCarry",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:CreateTable",
+        "dynamodb:DescribeTable",
+        "dynamodb:UpdateTable",
+        "dynamodb:DeleteTable",
+        "dynamodb:UpdateTimeToLive",
+        "dynamodb:DescribeTimeToLive",
+        "dynamodb:TagResource",
+        "dynamodb:UntagResource",
+        "dynamodb:ListTagsOfResource"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "SqsActionsBothDeployPoliciesCarry",
+      "Effect": "Allow",
+      "Action": [
+        "sqs:CreateQueue",
+        "sqs:DeleteQueue",
+        "sqs:GetQueueAttributes",
+        "sqs:SetQueueAttributes",
+        "sqs:GetQueueUrl",
+        "sqs:TagQueue",
+        "sqs:UntagQueue",
+        "sqs:ListQueueTags"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ApiGatewayActionsBothDeployPoliciesCarry",
+      "Effect": "Allow",
+      "Action": [
+        "apigateway:POST",
+        "apigateway:GET",
+        "apigateway:PATCH",
+        "apigateway:DELETE",
+        "apigateway:PUT"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "SecretsManagerActionBothDeployPoliciesCarry",
+      "Effect": "Allow",
+      "Action": "secretsmanager:GetSecretValue",
+      "Resource": "*"
+    },
+    {
+      "Sid": "IamActionsScopedToTheServicesOwnRolePrefix",
+      "Effect": "Allow",
+      "Action": [
+        "iam:CreateRole",
+        "iam:GetRole",
+        "iam:DeleteRole",
+        "iam:PutRolePolicy",
+        "iam:DeleteRolePolicy",
+        "iam:GetRolePolicy",
+        "iam:ListRolePolicies",
+        "iam:TagRole",
+        "iam:UntagRole",
+        "iam:AttachRolePolicy",
+        "iam:DetachRolePolicy",
+        "iam:ListAttachedRolePolicies",
+        "iam:PassRole",
+        "iam:UpdateAssumeRolePolicy"
+      ],
+      "Resource": "arn:aws:iam::<ACCOUNT_ID>:role/project-orchestrator-service-*"
+    },
+    {
+      "Sid": "DenyBoundaryChangesEverywhere",
+      "Effect": "Deny",
+      "Action": [
+        "iam:PutRolePermissionsBoundary",
+        "iam:DeleteRolePermissionsBoundary"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyBoundaryPolicyVersionAndDeletionChanges",
+      "Effect": "Deny",
+      "Action": [
+        "iam:CreatePolicyVersion",
+        "iam:DeletePolicyVersion",
+        "iam:SetDefaultPolicyVersion",
+        "iam:DeletePolicy"
+      ],
+      "Resource": "arn:aws:iam::<ACCOUNT_ID>:policy/ops-project-orchestrator-service-boundary"
+    },
+    {
+      "Sid": "DenyAssumeRole",
+      "Effect": "Deny",
+      "Action": "sts:AssumeRole",
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+<!-- ops/iam/operations-boundary.policy.json end -->
+
+**Verify:** IAM → Policies → search `ops-project-orchestrator-service-boundary`
+→ open it → **Permissions** tab shows the eleven statements above.
+
+### b. Create the operations role (apply)
+
+1. IAM → Roles → **Create role** → **Custom trust policy** → paste
+   the JSON below (account ID substituted) → **Next**.
+
+<!-- ops/iam/operations-role.trust.json begin -->
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": {
+        "Federated": "arn:aws:iam::<ACCOUNT_ID>:oidc-provider/token.actions.githubusercontent.com"
+      },
+      "Action": "sts:AssumeRoleWithWebIdentity",
+      "Condition": {
+        "StringEquals": {
+          "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+          "token.actions.githubusercontent.com:sub": "repo:majodali@576567/project-orchestrator-service@1347863895:environment:operations"
+        }
+      }
+    }
+  ]
+}
+```
+
+<!-- ops/iam/operations-role.trust.json end -->
+
+2. **Add permissions**: skip — attach nothing here, the inline policy
+   goes on after the role exists → **Next**.
+3. Name it `ops-project-orchestrator-service`. Under **Set permissions
+   boundary**, choose **Use a permissions boundary** →
+   `ops-project-orchestrator-service-boundary` (from (a)) → **Create
+   role**.
+4. Open the new role → **Permissions** tab → **Add permissions** →
+   **Create inline policy** → **JSON** tab → paste the policy below →
+   **Next** → name the policy
+   `ops-project-orchestrator-service-permissions` (`ops/iam/manifest.json`'s
+   `policyName` for this role — `scripts/ops-apply.sh` writes under this
+   exact name, and its `plan` step fails if any other inline policy
+   name is ever found beside it) → **Create policy**.
+
+<!-- ops/iam/operations-role.policy.json begin -->
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ApplyTheTwoDeployRoleDocuments",
+      "Effect": "Allow",
+      "Action": [
+        "iam:PutRolePolicy",
+        "iam:UpdateAssumeRolePolicy",
+        "iam:GetRole",
+        "iam:GetRolePolicy"
+      ],
+      "Resource": [
+        "arn:aws:iam::<ACCOUNT_ID>:role/project-orchestrator-service-deploy",
+        "arn:aws:iam::<ACCOUNT_ID>:role/project-orchestrator-service-preview-deploy"
+      ]
+    },
+    {
+      "Sid": "DenyBoundaryChangeOnTheDeployRoles",
+      "Effect": "Deny",
+      "Action": [
+        "iam:PutRolePermissionsBoundary",
+        "iam:DeleteRolePermissionsBoundary"
+      ],
+      "Resource": [
+        "arn:aws:iam::<ACCOUNT_ID>:role/project-orchestrator-service-deploy",
+        "arn:aws:iam::<ACCOUNT_ID>:role/project-orchestrator-service-preview-deploy"
+      ]
+    },
+    {
+      "Sid": "DenyEveryIamActionOnItselfAndTheReadRole",
+      "Effect": "Deny",
+      "Action": "iam:*",
+      "Resource": [
+        "arn:aws:iam::<ACCOUNT_ID>:role/ops-project-orchestrator-service",
+        "arn:aws:iam::<ACCOUNT_ID>:role/ops-read-project-orchestrator-service"
+      ]
+    },
+    {
+      "Sid": "DenyBoundaryPolicyVersionAndDeletionChanges",
+      "Effect": "Deny",
+      "Action": [
+        "iam:CreatePolicyVersion",
+        "iam:DeletePolicyVersion",
+        "iam:SetDefaultPolicyVersion",
+        "iam:DeletePolicy"
+      ],
+      "Resource": "arn:aws:iam::<ACCOUNT_ID>:policy/ops-project-orchestrator-service-boundary"
+    }
+  ]
+}
+```
+
+<!-- ops/iam/operations-role.policy.json end -->
+
+**Verify:** the role's **Permissions** tab shows the inline policy
+above and, under **Permissions boundary**, `ops-project-orchestrator-service-boundary`.
+
+### c. Create the operations read role (plan)
+
+The same four steps as (b), with the read role's own trust and
+permissions documents, so a `plan` job on any push to `main` — before
+the owner's approval, so before any `environment: operations` claim
+exists — can still read the two roles:
+
+<!-- ops/iam/operations-read-role.trust.json begin -->
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": {
+        "Federated": "arn:aws:iam::<ACCOUNT_ID>:oidc-provider/token.actions.githubusercontent.com"
+      },
+      "Action": "sts:AssumeRoleWithWebIdentity",
+      "Condition": {
+        "StringEquals": {
+          "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+          "token.actions.githubusercontent.com:sub": "repo:majodali@576567/project-orchestrator-service@1347863895:ref:refs/heads/main"
+        }
+      }
+    }
+  ]
+}
+```
+
+<!-- ops/iam/operations-read-role.trust.json end -->
+
+Name the role `ops-read-project-orchestrator-service`, give it the
+same boundary (`ops-project-orchestrator-service-boundary`), and its
+own inline policy, named `ops-read-project-orchestrator-service-permissions`:
+
+<!-- ops/iam/operations-read-role.policy.json begin -->
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadTheTwoDeployRoleDocuments",
+      "Effect": "Allow",
+      "Action": ["iam:GetRole", "iam:GetRolePolicy", "iam:ListRolePolicies"],
+      "Resource": [
+        "arn:aws:iam::<ACCOUNT_ID>:role/project-orchestrator-service-deploy",
+        "arn:aws:iam::<ACCOUNT_ID>:role/project-orchestrator-service-preview-deploy"
+      ]
+    }
+  ]
+}
+```
+
+<!-- ops/iam/operations-read-role.policy.json end -->
+
+**Verify:** the read role's **Permissions** tab shows this one inline
+policy, and the same boundary as the apply role.
+
+### d. Attach the boundary to both deploy roles
+
+The two deploy roles (O7) carry no permissions boundary today. Attach
+the one created in (a) to both, so the containment holds for them too:
+
+1. IAM → Roles → `project-orchestrator-service-deploy` → **Permissions**
+   tab → **Permissions boundary** → **Set boundary** →
+   `ops-project-orchestrator-service-boundary` → **Set boundary**.
+2. Repeat for `project-orchestrator-service-preview-deploy`.
+
+**Verify:** both roles' **Permissions** tab names
+`ops-project-orchestrator-service-boundary` under **Permissions
+boundary**.
+
+### e. The `operations` environment, with the owner as required reviewer
+
+1. `majodali/project-orchestrator-service` → **Settings** →
+   **Environments** → **New environment** → name it `operations` →
+   **Configure environment**.
+2. **Required reviewers** → add the owner's own GitHub account → **Save
+   protection rules**.
+
+**Verify:** **Settings** → **Environments** → `operations` lists the
+owner under **Required reviewers**.
+
+### f. The two repository variables
+
+`majodali/project-orchestrator-service` → **Settings** → **Secrets and
+variables** → **Actions** → **Variables** tab → **New repository
+variable**, twice. Neither is a secret value — each is an IAM role's
+own ARN, the same category O8's `AWS_DEPLOY_ROLE_ARN` row already is:
+
+| Repository variable name | Value                                                                      |
+| ------------------------ | -------------------------------------------------------------------------- |
+| `AWS_OPS_ROLE_ARN`       | `arn:aws:iam::<ACCOUNT_ID>:role/ops-project-orchestrator-service` (b)      |
+| `AWS_OPS_READ_ROLE_ARN`  | `arn:aws:iam::<ACCOUNT_ID>:role/ops-read-project-orchestrator-service` (c) |
+
+### g. `.github/CODEOWNERS`
+
+Ships as a checked file in this node's own pull request — nothing for
+the owner to configure beyond merging it, listed here so O11 names
+everything this slice adds in one place. It requires the owner's
+review on `ops/**`, `.github/workflows/**` and `scripts/ops-apply.sh`
+(D509, P6-N008), which is also why this node, and every node that
+touches those paths, carries `owner-approves` rather than merging on a
+green check alone.
+
+**Verify O11 as a whole:** `.github/workflows/ops-apply.yml`'s `plan`
+job (`workflow_dispatch`, or the next push to `main` touching
+`ops/**`) assumes `AWS_OPS_READ_ROLE_ARN` and prints a diff for all
+four deploy-role documents without erroring; its `apply` job waits for
+a review in the `operations` environment rather than running
+immediately. C1b (P2-N233) is the node that runs this for the first
+time and records what it shows.
