@@ -12,9 +12,20 @@ import { describe, expect, it } from "vitest";
  * marker's own two packages (node P2-N025, C3; ask A7, ratified
  * D263), the one AWS SDK client this node's own plan calls for. The
  * rest of the invariant is unchanged — no DynamoDB, no lease table, no
- * write tool: the view still writes only through `StateStore` (V17),
- * and the held state's own DynamoDB table (C4, not this node) is still
- * out of reach from here.
+ * write tool: the view still writes only through `StateStore` (V17).
+ *
+ * Node P2-N219 made the view's own writes take a held-state version
+ * under `HELD_STATE=mirror`, the same way a tool write does, without
+ * widening what this test allows: `StateStore` already accepted a
+ * `held` writer (node P2-N190); src/view/routes.ts now accepts one too
+ * (`ViewOptions.held`), as the plain `HeldStateWriter` interface
+ * (src/heldState/heldStateStore.ts, which itself imports nothing), so
+ * it is reached here and its own file holds no forbidden import. The
+ * held state's own DynamoDB table and SQS queue (C4) are still out of
+ * reach from here: `getDefaultHeldStateWriter` (src/heldState/default.ts),
+ * which reaches both, is called only from src/httpApp.ts — outside
+ * this test's closure — and the instance it builds is handed to the
+ * view from there, never built inside src/view/ itself.
  */
 
 const REPO_ROOT = path.resolve(fileURLToPath(import.meta.url), "..", "..");
