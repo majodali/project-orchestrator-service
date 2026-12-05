@@ -1492,6 +1492,84 @@ with the stack deployed (the plan's design sketch expects cents per
 month at this volume). The Backlog entry "Record the stack's running
 cost" carries the measurement.
 
+### The held state's resources (node P2-N025, C4; criterion 20)
+
+C4 (`docs/plans/p2-n025-service-state-store.md`,
+`docs/specs/p2-n025-held-state.md`, "C4 — the held state") created
+three new resources, all in `template.yaml`:
+
+- `HeldStateTable` (`AWS::DynamoDB::Table`) — the version authority,
+  one item per project.
+- `HeldStateMirrorQueue` (`AWS::SQS::Queue`, FIFO) — one message per
+  accepted version.
+- `HeldStateMirrorDeadLetterQueue` (`AWS::SQS::Queue`, FIFO) —
+  versions undelivered after five receives.
+
+`PlanStateBucket` (`AWS::S3::Bucket`) predates C4: C3 (node P2-N135)
+created it for the version marker; C4 adds the `state/` object prefix
+and that prefix's own 30-day lifecycle rule to the same bucket (D243,
+"the same bucket serves C3's version marker").
+
+**Monthly cost, measured 2026-12-04.** `HELD_STATE=mirror` is live on
+real traffic (D483), so every accepted write of every enlisted
+project now takes the held-state path beside its git commit: one
+`state-written` journal event is also one `PlanStateBucket` PutObject,
+one `HeldStateTable` conditional update, and one
+`HeldStateMirrorQueue` SendMessage, plus the mirror consumer's own
+Lambda invocation and its one `HeldStateTable` read to verify the
+record is already caught up (D483's "verify and skip" is the common
+case, so this rarely becomes a second commit).
+
+No AWS Cost Explorer figure was reachable from this session, for the
+same reason the general figure above is still unmeasured. What
+follows is computed from measured usage, not guessed (RU-019):
+
+- **Write rate**: 1,131 `state-written` journal events, across every
+  enlisted project, from 2026-12-01T23:57:51Z to 2026-12-04T23:44:22Z
+  (majodali/project-orchestrator, `orchestration/journal/2026-12.jsonl`)
+  — 378 a day, 11,345 at 30 days.
+- **Payload size**: majodali/project-orchestrator's own
+  `orchestration/state.json`, the dominant share of that traffic, is
+  2,062,818 bytes today (its commit `17f876d`) — the figure this
+  record puts beside the plan's own 812,564
+  (`docs/plans/p2-n025-service-state-store.md`, "What is true today,
+  measured"). Every held-state write stores one full copy of its
+  project's state file, so pricing every write at this, the busiest
+  project's size, overstates a write to a smaller enlisted project and
+  understates nothing.
+- **Unit prices**: AWS's published list prices for `us-west-2` (the
+  region this stack deploys to, O1 above), read 2026-12-04, ignoring
+  any free tier (so this overstates rather than understates): S3
+  Standard storage $0.023/GB-month, PUT $0.005/1,000 requests;
+  DynamoDB on-demand $1.25/million write request units, $0.25/million
+  read request units; SQS FIFO $0.50/million requests.
+
+| Resource                                                  | Basis                                                                                           | Monthly          |
+| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ---------------- |
+| `PlanStateBucket`, `state/` objects (30-day lifecycle)    | ~23.4 GB held at any time (11,345 objects/month × 2,062,818 bytes, each expiring after 30 days) | $0.54            |
+| `PlanStateBucket`, PUT requests                           | 11,345 PUTs                                                                                     | $0.06            |
+| `HeldStateTable`                                          | 11,345 conditional writes + 11,345 verify reads                                                 | $0.02            |
+| `HeldStateMirrorQueue` + `HeldStateMirrorDeadLetterQueue` | ~34,035 requests (send/receive/delete)                                                          | $0.02            |
+| Mirror's extra Lambda invocations                         | 11,345 invocations, ~50ms each at 256MB                                                         | $0.01            |
+| **Total**                                                 |                                                                                                 | **≈$0.64/month** |
+
+Beside D243 — which approved this architecture and the spending it
+is (D204), not a pre-set dollar ceiling — this is well inside what
+D243 and D204 contemplated, and in line with the plan's own
+expectation of "cents per month at this volume" above: almost all of
+it is the state file's own size held for 30 days, not request volume.
+
+**What `plan_read` at a `ref` means, under C4.** Git stays **the
+record**: the durable, readable copy of the held state, no longer its
+authority (D244). Rule 5 of the plan
+(`docs/plans/p2-n025-service-state-store.md`) is explicit that no
+git-only fallback is built (D014, not superseded) and that a `ref`
+read stays a read of the record at the commit named — never a second
+source of the plan's current truth, which the held state answers for,
+and which `plan_read`'s own default (no `ref` given) only reaches
+through the default branch head once it, too, answers from the held
+state (C4's `on`, not this child).
+
 ## Troubleshooting
 
 - **Every route, including `/health`, returns
