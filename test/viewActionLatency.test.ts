@@ -243,7 +243,7 @@ describe("the round trips the owner's click causes, by part", () => {
     expect(getTokenCalls).toBe(1);
   });
 
-  it("a direct visit to the node page, no longer chained after a write: 4 round trips (5 in production, with a real checks call)", async () => {
+  it("a direct visit to the node page, no longer chained after a write: 5 round trips (6 in production, with a real checks call)", async () => {
     const repo = repoAt(sampleState());
     const app = createApp({ view: { reader: repo, now: () => NOW } });
     const before = counts(repo);
@@ -254,7 +254,9 @@ describe("the round trips the owner's click causes, by part", () => {
     );
     expect(res.status).toBe(200);
     const after = counts(repo);
-    // resolve + read(state) + read(journal, for the open
+    // resolve + read(state) + read(orchestrator.json, the `measure`
+    // section the live page's header needs to know whether to carry
+    // a focus post path, P6-N011) + read(journal, for the open
     // merge-watch-failed reports beside the commit-check line,
     // P2-N080, C2), bounded to the current and previous month
     // (P2-N133: two reads, each "" when that file does not exist);
@@ -266,6 +268,6 @@ describe("the round trips the owner's click causes, by part", () => {
       read: after.read - before.read,
       commit: after.commit - before.commit,
       total: after.total - before.total,
-    }).toEqual({ resolve: 1, read: 3, commit: 0, total: 4 });
+    }).toEqual({ resolve: 1, read: 4, commit: 0, total: 5 });
   });
 });

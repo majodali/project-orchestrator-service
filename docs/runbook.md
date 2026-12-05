@@ -77,8 +77,10 @@ decision 2 of the rebuild plan, never a personal access token.
    and opens one for a branch that has none; and **Checks:
    Read-only**, so the view's header can show the check status of
    the commit it reads (without it the header says "unavailable" and
-   everything else works). No webhook is needed — uncheck "Active"
-   under Webhook, or leave the URL blank.
+   everything else works). Leave the Webhook section as it is for
+   now — uncheck "Active" or leave the URL blank — the service's own
+   route needs the deployed endpoint (Step 3) before it can be
+   pointed at it: see "Configure the GitHub webhook" under Step 3.
 2. Generate a private key for the App (App settings → **Generate a
    private key**) — this downloads a `.pem` file once; it cannot be
    downloaded again later.
@@ -125,6 +127,44 @@ export VIEW_TOKEN_SECRET_NAME=project-orchestrator-service/view-token   # from O
 `VIEW_TOKEN_SECRET_NAME` names the web view's token (node P2-N021).
 Without it the script warns, and `sam deploy` refuses the update for
 the missing `ViewTokenSecretName` parameter, which has no default.
+
+### Configure the GitHub webhook (O-N025-3, node P2-N025, C5)
+
+The App's Webhook (left unconfigured in Step 2, since the endpoint did
+not exist yet) now points at the service's own signed route,
+`POST /github/webhook`: a push to a served project's default branch
+that touches an owned path and that the service did not make shows in
+the view as an alert on the next poll (criterion 18). This is **owner
+action O-N025-3** — a credential only the owner holds — done once per
+App, any time after this step's first deploy.
+
+1. Mint the secret and store it, the same pattern as Step 1's token,
+   under the `agent/project-orchestrator*` prefix the function's
+   execution role already reads (template.yaml's `ReadFireTokens`
+   statement, shared with the fire and triager tokens — no template
+   change for this):
+
+   ```sh
+   WEBHOOK_SECRET=$(openssl rand -base64 32)
+   aws secretsmanager create-secret \
+     --region "$AWS_REGION" \
+     --name agent/project-orchestrator/github-webhook \
+     --secret-string "$WEBHOOK_SECRET"
+   ```
+
+2. On the App's settings page (Step 2) → **Webhook**: check
+   **Active**, set **Webhook URL** to `$ENDPOINT/github/webhook` and
+   **Content type** to `application/json`, and paste `$WEBHOOK_SECRET`
+   into **Secret**. Under **Permissions & events** → **Subscribe to
+   events**, check **Push** only.
+
+**Verify:** the App's **Advanced** settings page, **Recent Deliveries**
+— GitHub sends one test delivery when you save the webhook, and it
+shows **200**. A push to a served project's default branch that an
+agent session, not this App, makes by hand (R10's exercise) shows a
+`200` delivery here too, and the pushed project's version marker
+object (`version/<owner>/<repo>.json` in `PlanStateBucket`) carries a
+fresh `unexpected`.
 
 ### Adding a project (node P2-N054)
 
@@ -1463,6 +1503,84 @@ recorded. Record the actual figure here after a full billing period
 with the stack deployed (the plan's design sketch expects cents per
 month at this volume). The Backlog entry "Record the stack's running
 cost" carries the measurement.
+
+### The held state's resources (node P2-N025, C4; criterion 20)
+
+C4 (`docs/plans/p2-n025-service-state-store.md`,
+`docs/specs/p2-n025-held-state.md`, "C4 — the held state") created
+three new resources, all in `template.yaml`:
+
+- `HeldStateTable` (`AWS::DynamoDB::Table`) — the version authority,
+  one item per project.
+- `HeldStateMirrorQueue` (`AWS::SQS::Queue`, FIFO) — one message per
+  accepted version.
+- `HeldStateMirrorDeadLetterQueue` (`AWS::SQS::Queue`, FIFO) —
+  versions undelivered after five receives.
+
+`PlanStateBucket` (`AWS::S3::Bucket`) predates C4: C3 (node P2-N135)
+created it for the version marker; C4 adds the `state/` object prefix
+and that prefix's own 30-day lifecycle rule to the same bucket (D243,
+"the same bucket serves C3's version marker").
+
+**Monthly cost, measured 2026-12-04.** `HELD_STATE=mirror` is live on
+real traffic (D483), so every accepted write of every enlisted
+project now takes the held-state path beside its git commit: one
+`state-written` journal event is also one `PlanStateBucket` PutObject,
+one `HeldStateTable` conditional update, and one
+`HeldStateMirrorQueue` SendMessage, plus the mirror consumer's own
+Lambda invocation and its one `HeldStateTable` read to verify the
+record is already caught up (D483's "verify and skip" is the common
+case, so this rarely becomes a second commit).
+
+No AWS Cost Explorer figure was reachable from this session, for the
+same reason the general figure above is still unmeasured. What
+follows is computed from measured usage, not guessed (RU-019):
+
+- **Write rate**: 1,131 `state-written` journal events, across every
+  enlisted project, from 2026-12-01T23:57:51Z to 2026-12-04T23:44:22Z
+  (majodali/project-orchestrator, `orchestration/journal/2026-12.jsonl`)
+  — 378 a day, 11,345 at 30 days.
+- **Payload size**: majodali/project-orchestrator's own
+  `orchestration/state.json`, the dominant share of that traffic, is
+  2,062,818 bytes today (its commit `17f876d`) — the figure this
+  record puts beside the plan's own 812,564
+  (`docs/plans/p2-n025-service-state-store.md`, "What is true today,
+  measured"). Every held-state write stores one full copy of its
+  project's state file, so pricing every write at this, the busiest
+  project's size, overstates a write to a smaller enlisted project and
+  understates nothing.
+- **Unit prices**: AWS's published list prices for `us-west-2` (the
+  region this stack deploys to, O1 above), read 2026-12-04, ignoring
+  any free tier (so this overstates rather than understates): S3
+  Standard storage $0.023/GB-month, PUT $0.005/1,000 requests;
+  DynamoDB on-demand $1.25/million write request units, $0.25/million
+  read request units; SQS FIFO $0.50/million requests.
+
+| Resource                                                  | Basis                                                                                           | Monthly          |
+| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ---------------- |
+| `PlanStateBucket`, `state/` objects (30-day lifecycle)    | ~23.4 GB held at any time (11,345 objects/month × 2,062,818 bytes, each expiring after 30 days) | $0.54            |
+| `PlanStateBucket`, PUT requests                           | 11,345 PUTs                                                                                     | $0.06            |
+| `HeldStateTable`                                          | 11,345 conditional writes + 11,345 verify reads                                                 | $0.02            |
+| `HeldStateMirrorQueue` + `HeldStateMirrorDeadLetterQueue` | ~34,035 requests (send/receive/delete)                                                          | $0.02            |
+| Mirror's extra Lambda invocations                         | 11,345 invocations, ~50ms each at 256MB                                                         | $0.01            |
+| **Total**                                                 |                                                                                                 | **≈$0.64/month** |
+
+Beside D243 — which approved this architecture and the spending it
+is (D204), not a pre-set dollar ceiling — this is well inside what
+D243 and D204 contemplated, and in line with the plan's own
+expectation of "cents per month at this volume" above: almost all of
+it is the state file's own size held for 30 days, not request volume.
+
+**What `plan_read` at a `ref` means, under C4.** Git stays **the
+record**: the durable, readable copy of the held state, no longer its
+authority (D244). Rule 5 of the plan
+(`docs/plans/p2-n025-service-state-store.md`) is explicit that no
+git-only fallback is built (D014, not superseded) and that a `ref`
+read stays a read of the record at the commit named — never a second
+source of the plan's current truth, which the held state answers for,
+and which `plan_read`'s own default (no `ref` given) only reaches
+through the default branch head once it, too, answers from the held
+state (C4's `on`, not this child).
 
 ## Troubleshooting
 

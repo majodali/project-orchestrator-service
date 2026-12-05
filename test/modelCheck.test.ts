@@ -259,6 +259,23 @@ describe("checkState", () => {
     expect(attentionReason(s.nodes[2]!)).toBe("the plan gate");
   });
 
+  it("classifies a node needing approval as gated even while it also waits on an unfinished dependency, still naming what it waits on (P5-N085)", () => {
+    const s = state();
+    // P1-N004 already waits on P1-N003, which is not done.
+    s.nodes[3]!.start = "approve";
+    const classes = classifyAll(s);
+    expect(classes.get("P1-N004")).toBe("gated");
+    expect(s.nodes[3]!.after).toEqual(["P1-N003"]);
+    expect(attentionReason(s.nodes[3]!)).toBe(
+      "start needs the owner's approval",
+    );
+    // With the approval need removed, the same unfinished dependency
+    // alone classifies the node "waiting" (the shape with only a
+    // dependency, pinned here beside the shape with both).
+    s.nodes[3]!.start = "auto";
+    expect(classifyAll(s).get("P1-N004")).toBe("waiting");
+  });
+
   it("warns when a hold and an open task compete for a node's class", () => {
     const s = state();
     s.nodes[2]!.hold = { kind: "gated", reason: "review" };

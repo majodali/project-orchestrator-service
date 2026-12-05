@@ -1735,6 +1735,7 @@ describe("acceptance and holds", () => {
     expect(done.structuredContent!.changes).toEqual([
       "stage executing -> done",
       "hold lifted",
+      "P1-N002 done 2026-10-30",
     ]);
     const s = stateAtHead(repo);
     expect(s.nodes.find((n) => n.id === "P1-N002")!.hold).toBeNull();

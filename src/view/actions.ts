@@ -17,6 +17,7 @@ import {
   describeUnavailable,
   offerOn,
   pullRequestsOf,
+  type MergeRule,
   type Offer,
 } from "../model/loop.js";
 import type { Decision, Node, State } from "../model/schema.js";
@@ -209,8 +210,9 @@ export function nodeActionForms(
   owner: string,
   repo: string,
   pullRequests?: readonly PullRequestPanelInfo[],
+  setting?: MergeRule,
 ): string {
-  const actions = nodeActions(node, state);
+  const actions = nodeActions(node, state, setting);
   if (actions.length === 0) return "";
   return actions
     .map((action: NodeAction) =>
@@ -232,8 +234,9 @@ export function nodeActionsSection(
   state: State,
   owner: string,
   repo: string,
+  setting?: MergeRule,
 ): string {
-  const forms = nodeActionForms(node, state, owner, repo);
+  const forms = nodeActionForms(node, state, owner, repo, undefined, setting);
   if (forms === "") return "";
   return [
     "<section data-actions>",

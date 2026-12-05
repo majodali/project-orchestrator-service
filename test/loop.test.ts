@@ -199,6 +199,16 @@ describe("what a node offers", () => {
     expect(offer("P2-N001")).toMatchObject({ why: { reason: "parked" } });
   });
 
+  it("offers no step of a node needing approval while its dependency is also unfinished, naming the dependency as before (P5-N085: the view's classification changed, the offer rule did not)", () => {
+    const state = sampleState();
+    const node = state.nodes.find((n) => n.id === "P1-N005")!;
+    node.start = "approve";
+    expect(offerOn(node, state)).toMatchObject({
+      offered: false,
+      why: { reason: "dependency", pending: ["P1-N004"] },
+    });
+  });
+
   it("passes a node by when a decision is open on it, and a child when its parent waits", () => {
     const state = plan();
     state.decisions.push(
@@ -1326,6 +1336,7 @@ describe("the owner's acceptance", () => {
     expect(accepted.structuredContent!.changes).toEqual([
       "stage verifying -> done",
       "P1-N005 done",
+      "P1-N003 done 2026-10-30",
     ]);
     const s = stateAtHead(repo);
     expect(s.nodes.find((n) => n.id === "P1-N005")).toMatchObject({

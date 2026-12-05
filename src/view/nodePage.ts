@@ -17,6 +17,7 @@ import {
   nodesById,
   type NodeClass,
 } from "../model/check.js";
+import type { MergeRule } from "../model/loop.js";
 import type { Decision, Node, State, Task } from "../model/schema.js";
 import {
   quietTaskBadges,
@@ -238,6 +239,7 @@ export function renderNodeMain(
   commit: PageCommit,
   committed?: string,
   liveWatches: readonly LiveWatch[] = [],
+  setting?: MergeRule,
   journalText?: string | null,
 ): string {
   const byId = nodesById(state);
@@ -259,7 +261,7 @@ export function renderNodeMain(
     : node.hold
       ? `<p class="hold pre" data-hold>${escapeHtml(node.hold.kind)}: ${richText(node.hold.reason)}</p>`
       : cls === "gated"
-        ? `<p class="hold pre" data-hold>${richText(attentionReason(node))}</p>`
+        ? `<p class="hold pre" data-hold>${richText(attentionReason(node, byId))}</p>`
         : "";
   return [
     committedLine(commit, committed, commit.sha),
@@ -335,7 +337,7 @@ export function renderNodeMain(
     "</dl>",
     "</section>",
     "</div>",
-    nodeActionsSection(node, state, commit.owner, commit.repo),
+    nodeActionsSection(node, state, commit.owner, commit.repo, setting),
     decisionsSection(node, state, commit.owner, commit.repo),
     tasksSection(node, state, commit, journalText),
     liveWatchesSection(liveWatches),
@@ -354,6 +356,7 @@ export function renderNodePage(
   committed?: string,
   failedWatches: readonly FailedWatch[] = [],
   liveWatches: readonly LiveWatch[] = [],
+  setting?: MergeRule,
   journalText?: string | null,
 ): string {
   const body = [
@@ -362,7 +365,15 @@ export function renderNodePage(
     failedWatchesSection(failedWatches, commit),
     sourceLine(commit, commit.sha),
     `<main data-node-main="${escapeHtml(node.id)}">`,
-    renderNodeMain(state, node, commit, committed, liveWatches, journalText),
+    renderNodeMain(
+      state,
+      node,
+      commit,
+      committed,
+      liveWatches,
+      setting,
+      journalText,
+    ),
     "</main>",
   ].join("\n");
   return pageShell(`${node.title} (${node.id})`, body, { script: true });

@@ -32,12 +32,15 @@
  *   GET  /view/app.js, GET /view/version
  *                 — the view's one first-party script, and the route
  *                   it polls for a newer commit (src/view/appScript.ts).
+ *   POST /github/webhook
+ *                 — the GitHub App's `push` webhook (node P2-N025, C5),
+ *                   authenticated by `X-Hub-Signature-256`, never the
+ *                   bearer token. See src/webhook/route.ts.
  */
 
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { cors } from "hono/cors";
-import type { LambdaContext } from "hono/aws-lambda";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 
 import { requireBearerToken } from "./auth.js";
@@ -51,6 +54,10 @@ import type { InvokedQualifierInfo } from "./serviceInfo.js";
 import { describeLastSeenGithubRateLimit } from "./planRegister/defaultFetcher.js";
 import { isViewPath, registerViewRoutes } from "./view/routes.js";
 import type { ViewOptions } from "./view/routes.js";
+import { registerWebhookRoutes } from "./webhook/route.js";
+import type { WebhookOptions } from "./webhook/route.js";
+import { remainingTimeMs } from "./lambdaRemainingTime.js";
+import type { LambdaEnvBindings } from "./lambdaRemainingTime.js";
 
 export interface CreateAppOptions {
   /** Test-only: the state tools' store and clock (src/stateTools.ts). */
@@ -64,13 +71,9 @@ export interface CreateAppOptions {
   triager?: CreateMcpServerOptions["triager"];
   /** Test-only: the web view's reader and clock (src/view/routes.ts). */
   view?: ViewOptions;
-}
-
-/** The shape `hono/aws-lambda`'s `handle()` puts on `c.env`. Neither
- * the local dev server nor `app.request()` calls with no third `env`
- * argument ever populate this: `c.env` is `{}` for both. */
-interface LambdaEnvBindings {
-  lambdaContext?: LambdaContext;
+  /** Test-only: the webhook route's project list, marker and secret
+   * (src/webhook/route.ts). */
+  webhook?: WebhookOptions;
 }
 
 /** The invoked Lambda qualifier, for `service_identity`; undefined
@@ -80,17 +83,6 @@ function invokedQualifier(c: Context): InvokedQualifierInfo | undefined {
     ?.lambdaContext?.invokedFunctionArn;
   if (!invokedFunctionArn) return undefined;
   return { qualifier: parseInvokedQualifier(invokedFunctionArn) ?? "$LATEST" };
-}
-
-/** The Lambda context's own `getRemainingTimeInMillis`, forwarded into
- * the state tools' post-commit checks (P2-N171, criterion 1): a write
- * answers once committed and defers whatever check would otherwise run
- * past this request's own time. Undefined outside Lambda, the same as
- * `invokedQualifier` above — nothing here ever defers anything running
- * locally or under a test that gives its own. */
-function remainingTimeMs(c: Context): (() => number) | undefined {
-  const ctx = (c.env as LambdaEnvBindings | undefined)?.lambdaContext;
-  return ctx ? () => ctx.getRemainingTimeInMillis() : undefined;
 }
 
 export function createApp(options: CreateAppOptions = {}): Hono {
@@ -206,6 +198,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   );
 
   registerViewRoutes(app, options.view);
+  registerWebhookRoutes(app, options.webhook);
 
   return app;
 }

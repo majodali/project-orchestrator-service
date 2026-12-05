@@ -188,6 +188,14 @@ export const nodeSchema = z.object({
       message: "a budget needs pullRequests, until, or both, not neither",
     })
     .optional(),
+  /** Raises the bar a `verify` close's done move and merge wait on,
+   * past the project's own setting (docs/process/merging.md):
+   * `on-green`, the ordinary automatic finish, or `owner-approves`,
+   * which defers both until the owner accepts the review, a noticed
+   * hand merge, or the owner's instruction. `.optional()` with no
+   * default, so it materialises on no existing record (P6-N008,
+   * criterion 1). Not part of the node's scope (`scopeOf`). */
+  mergeRule: z.enum(["on-green", "owner-approves"]).optional(),
 });
 export type Node = z.infer<typeof nodeSchema>;
 
@@ -258,6 +266,12 @@ export const taskSchema = z.object({
    * `task_close`: titles and paths only, never a file's content.
    * Absent on a task with no showcase. */
   showcase: z.lazy(() => showcaseSchema).optional(),
+  /** What a verify close found (P6-N011, criterion 7): each a kind
+   * from the project's settings-fixed set and one line of text.
+   * Written only by `task_close` on a `verify` step; absent on a task
+   * with none, or on any other step. Neither passes nor fails the
+   * verification. */
+  findings: z.lazy(() => findingsSchema).optional(),
 });
 export type Task = z.infer<typeof taskSchema>;
 
@@ -307,6 +321,30 @@ export const showcaseSchema = z
       });
     }
   });
+
+/** At most this many finding entries on one task's verify close
+ * (P6-N011, criterion 7). */
+export const FINDING_MAX_ENTRIES = 20;
+
+/** At most this many characters in one finding's line of text. */
+export const FINDING_TEXT_MAX_CHARS = 200;
+
+/** One finding a verify close carries: a kind from the project's
+ * settings-fixed set (checked against that set by the caller, not
+ * here — this schema takes any non-empty string) and one line of
+ * text. */
+export const findingEntrySchema = z.object({
+  kind: z.string().min(1),
+  text: z.string().min(1).max(FINDING_TEXT_MAX_CHARS),
+});
+export type FindingEntry = z.infer<typeof findingEntrySchema>;
+
+/** A verify close's findings (P6-N011, criterion 7): at most
+ * `FINDING_MAX_ENTRIES` entries. A close with none is accepted and
+ * counted as none, on every status. */
+export const findingsSchema = z
+  .array(findingEntrySchema)
+  .max(FINDING_MAX_ENTRIES);
 
 export const decisionSchema = z.object({
   id: decisionId,
