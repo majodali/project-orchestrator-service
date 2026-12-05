@@ -442,14 +442,16 @@ export class StateStore {
     }
   }
 
-  /** Records the commit `write` just made in the held state, beside
-   * it (node P2-N025, C4; P2-N190): best-effort, like `writeMarker`
-   * above — the git commit this call follows already succeeded, and
-   * nothing here can undo or fail it. Only `write`'s own commits
-   * carry a version; `appendJournalLine`'s do not (outside this
-   * node's criteria). */
+  /** Records the commit `write` or `appendJournalLine` just made in
+   * the held state, beside it (node P2-N025, C4; P2-N190; P2-N226):
+   * best-effort, like `writeMarker` above — the git commit this call
+   * follows already succeeded, and nothing here can undo or fail it.
+   * `stateText` is the state file's content as it stands in that
+   * commit: `write` passes the state it just formatted and committed;
+   * `appendJournalLine` changes no state, so it passes the unchanged
+   * text already at the branch head, read before its own commit. */
   private async writeHeldState(
-    state: State,
+    stateText: string,
     sha: string,
     journalPath: string,
     journalLine: string,
@@ -458,7 +460,7 @@ export class StateStore {
     if (!this.held) return;
     try {
       await this.held.recordMirrored(this.reader.owner, this.reader.repo, {
-        state: formatState(state),
+        state: stateText,
         journalPath,
         journalLine,
         message,
@@ -631,7 +633,13 @@ export class StateStore {
         files,
       });
       await this.writeMarker(result.sha);
-      await this.writeHeldState(next, result.sha, journalPath, line, message);
+      await this.writeHeldState(
+        files.get(STATE_PATH)!,
+        result.sha,
+        journalPath,
+        line,
+        message,
+      );
       const heldStatus = await this.readHeldStatus();
       const warningFindings = findings.filter((f) => f.severity === "warning");
       const scope =
@@ -798,6 +806,12 @@ export class StateStore {
    * `fired` and `fire-429` lines (src/fire/run.ts) — each its own
    * commit, written before the action it records. Retried against a
    * moved branch head, like `write` (`retryOnConflict`).
+   *
+   * Under `HELD_STATE=mirror` this commit takes a held-state version
+   * too (node P2-N226, criterion 1), beside `write`'s own, so the
+   * mirror omits no journal-only action before the cutover: the state
+   * text is unchanged by this call, so the version carries the text
+   * already at the branch head rather than reformatting it.
    */
   async appendJournalLine(
     message: string,
@@ -809,8 +823,15 @@ export class StateStore {
       const baseSha = resolved.sha;
       const journalPath = journalPathFor(this.now());
       const journal = await this.readOptional(baseSha, journalPath);
+      const line = buildLine();
+      // Only read when a held writer is configured: with the setting
+      // off, this call makes no extra read and behaves exactly as it
+      // did before this node (criterion 3).
+      const stateText = this.held
+        ? await this.reader.readFileAtSha(baseSha, STATE_PATH)
+        : null;
       const files = new Map<string, string>([
-        [journalPath, appendLine(journal, buildLine())],
+        [journalPath, appendLine(journal, line)],
       ]);
       const result = await this.writer.commitFiles({
         branch,
@@ -819,6 +840,15 @@ export class StateStore {
         files,
       });
       await this.writeMarker(result.sha);
+      if (stateText !== null) {
+        await this.writeHeldState(
+          stateText,
+          result.sha,
+          journalPath,
+          line,
+          message,
+        );
+      }
       return {
         sha: result.sha,
         parentSha: baseSha,
