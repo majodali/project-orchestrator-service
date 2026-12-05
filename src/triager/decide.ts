@@ -108,10 +108,12 @@ function workStalled(state: State): boolean {
   return candidates(state).length === 0;
 }
 
-/** What `highlightsStale` needs beyond `state` itself, read by
- * `src/triager/run.ts` (I/O: a second commit's state, for
- * `changedNodesSince`) and handed in here so this module stays pure.
- * Every other detector ignores a context it is given. */
+/** What `highlightsStale` and `taskQuiet` each need beyond `state`
+ * itself, read by `src/triager/run.ts` (I/O: a second commit's state
+ * for `changedNodesSince`; the journal's own write and raise
+ * timestamps for the quiet condition) and handed in here so this
+ * module stays pure. Every other detector ignores a context it is
+ * given. */
 export interface TriagerDetectContext {
   readonly now: Date;
   readonly fired: readonly TriagerFiredLine[];
@@ -119,6 +121,101 @@ export interface TriagerDetectContext {
    * was written. Undefined when there is no highlights record, or the
    * caller did not check. */
   readonly planChangedSinceHighlights?: boolean;
+  /** The quiet-task condition's own minutes (`TriagerSettings.
+   * quietMinutes`); undefined disables `taskQuiet` (P2-N211). */
+  readonly quietMinutes?: number;
+  /** Every open task's latest `state-written` line, keyed by task
+   * (`src/fire/ledger.ts`'s `lastStateWriteTimestampsByTask`), read
+   * over the whole journal — never one write's diff, since nothing is
+   * written while a task sits quiet (mirrors `src/watch/decide.ts`'s
+   * own `quiet` condition). A task absent here falls back to its own
+   * `opened`. */
+  readonly lastWriteByTask?: ReadonlyMap<string, string>;
+  /** Each task's latest `task-quiet-raised` line's timestamp, keyed by
+   * task (`src/triager/ledger.ts`'s `lastTaskQuietRaisedTimestamps`):
+   * the per-task suppression `tasksGoneQuiet` re-raises past. */
+  readonly taskQuietRaised?: ReadonlyMap<string, string>;
+}
+
+/** A task is raised again only once it is at least this many times
+ * `quietMinutes` past its last raise (criterion 2's "a longer set
+ * time"): a fixed multiplier, not a second setting, so there is
+ * nothing new to ask the owner about. A task that writes in between
+ * is never gated by this at all — its `lastWriteByTask` entry moves
+ * past the raise, so `minutesQuiet` (measured from the new write)
+ * drops back under `quietMinutes` and the task is skipped above this
+ * check entirely. */
+export const TASK_QUIET_RERAISE_MULTIPLIER = 2;
+
+export interface QuietTask {
+  readonly task: string;
+  readonly node: string;
+  readonly step: string;
+  readonly session: string | null;
+  readonly minutesQuiet: number;
+}
+
+/** Every open task gone quiet right now and due to be raised
+ * (P2-N211, criteria 1 and 2): no write under it for `quietMinutes`,
+ * and either never raised before or raised long enough ago
+ * (`TASK_QUIET_RERAISE_MULTIPLIER` × `quietMinutes`). Shared by the
+ * write path's `taskQuiet` detector below and by `task_check_quiet`
+ * (`src/triager/run.ts`'s `runTaskQuietCheck`), the hourly-timer
+ * evaluator this condition also needs (unlike the other six events,
+ * nothing guarantees a write ever follows a task going quiet). */
+export function tasksGoneQuiet(
+  state: State,
+  now: Date,
+  lastWriteByTask: ReadonlyMap<string, string>,
+  taskQuietRaised: ReadonlyMap<string, string>,
+  quietMinutes: number,
+): QuietTask[] {
+  const out: QuietTask[] = [];
+  for (const t of state.tasks) {
+    if (t.status !== "open") continue;
+    const lastWrite = lastWriteByTask.get(t.id) ?? t.opened ?? null;
+    if (lastWrite === null) continue;
+    const minutesQuiet =
+      (now.getTime() - new Date(lastWrite).getTime()) / 60_000;
+    if (minutesQuiet < quietMinutes) continue;
+
+    const lastRaised = taskQuietRaised.get(t.id);
+    if (lastRaised !== undefined) {
+      const sinceRaise =
+        (now.getTime() - new Date(lastRaised).getTime()) / 60_000;
+      if (sinceRaise < quietMinutes * TASK_QUIET_RERAISE_MULTIPLIER) continue;
+    }
+
+    out.push({
+      task: t.id,
+      node: t.node,
+      step: t.step,
+      session: t.session,
+      minutesQuiet: Math.round(minutesQuiet),
+    });
+  }
+  return out;
+}
+
+/** The write path's own evaluator for `task-quiet` (P2-N211): true
+ * when `tasksGoneQuiet` finds at least one. Absent context (no
+ * `quietMinutes` or `lastWriteByTask` given) answers false rather than
+ * throwing — `src/triager/run.ts` only supplies them once the
+ * triager's settings are read and enabled. */
+function taskQuiet(state: State, ctx?: TriagerDetectContext): boolean {
+  if (ctx === undefined) return false;
+  if (ctx.quietMinutes === undefined || ctx.lastWriteByTask === undefined) {
+    return false;
+  }
+  return (
+    tasksGoneQuiet(
+      state,
+      ctx.now,
+      ctx.lastWriteByTask,
+      ctx.taskQuietRaised ?? new Map(),
+      ctx.quietMinutes,
+    ).length > 0
+  );
 }
 
 /** The highlights panel (P5-N052, criterion 4) gone stale — older than
@@ -143,6 +240,7 @@ const EVENT_DETECTORS: Readonly<
   "fire-report": fireReportOpen,
   stalled: workStalled,
   "highlights-stale": highlightsStale,
+  "task-quiet": taskQuiet,
 };
 
 /** Every event in `settings.events` currently true of `state`, in the
@@ -192,6 +290,8 @@ export function decideTriagerFire(
   fire429: readonly Triager429Line[],
   now: Date,
   planChangedSinceHighlights?: boolean,
+  lastWriteByTask?: ReadonlyMap<string, string>,
+  taskQuietRaised?: ReadonlyMap<string, string>,
 ): TriagerPlan {
   if (!settings.enabled) return { fire: false, reason: "disabled" };
   if (settings.task === null) {
@@ -202,6 +302,9 @@ export function decideTriagerFire(
     now,
     fired,
     planChangedSinceHighlights,
+    quietMinutes: settings.quietMinutes,
+    lastWriteByTask,
+    taskQuietRaised,
   });
   if (events.length === 0) return { fire: false, reason: "no-event" };
 

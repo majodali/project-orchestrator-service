@@ -20,6 +20,8 @@ import { registerWakeTools } from "./wake/tool.js";
 import type { WakeToolOptions } from "./wake/tool.js";
 import { registerWatchTools } from "./watch/tools.js";
 import type { WatchToolOptions } from "./watch/tools.js";
+import { registerTriagerTools } from "./triager/tools.js";
+import type { TriagerToolOptions } from "./triager/tools.js";
 
 const identityOutputShape = {
   service: z.string().describe("The service's own name."),
@@ -64,6 +66,8 @@ export interface CreateMcpServerOptions {
   wake?: WakeToolOptions;
   /** Test-only: the watch tools' store and runtime (P5-N043). */
   watch?: WatchToolOptions;
+  /** Test-only: the triager's own tool's store and runtime (P2-N211). */
+  triager?: TriagerToolOptions;
   /** The invoked Lambda qualifier, forwarded into `service_identity`;
    * undefined outside Lambda. */
   lambdaQualifier?: InvokedQualifierInfo;
@@ -99,6 +103,7 @@ export const TOOL_NAMES = [
   "watch_list",
   "watch_cancel",
   "watch_check_quiet",
+  "task_check_quiet",
 ] as const;
 
 export function createMcpServer(
@@ -156,6 +161,11 @@ export function createMcpServer(
   registerWatchTools(server, {
     ...options.watch,
     project: options.watch?.project ?? options.project,
+  });
+
+  registerTriagerTools(server, {
+    ...options.triager,
+    project: options.triager?.project ?? options.project,
   });
 
   return server;

@@ -66,6 +66,9 @@ export interface CreateAppOptions {
   wake?: CreateMcpServerOptions["wake"];
   /** Test-only: the watch tools' store and runtime (src/watch/tools.ts). */
   watch?: CreateMcpServerOptions["watch"];
+  /** Test-only: the triager's own tool's store and runtime
+   * (src/triager/tools.ts). */
+  triager?: CreateMcpServerOptions["triager"];
   /** Test-only: the web view's reader and clock (src/view/routes.ts). */
   view?: ViewOptions;
   /** Test-only: the webhook route's project list, marker and secret
@@ -160,6 +163,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       state: options.state,
       wake: options.wake,
       watch: options.watch,
+      triager: options.triager,
       lambdaQualifier: invokedQualifier(c),
       getRemainingTimeMs: remainingTimeMs(c),
       project: resolved,

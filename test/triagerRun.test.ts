@@ -3,11 +3,15 @@ import { describe, expect, it } from "vitest";
 import type { FireResponse } from "../src/fire/client.js";
 import { FireHttpError } from "../src/fire/client.js";
 import { parseTriagerJournal } from "../src/triager/ledger.js";
-import { runTriagerCheck, type TriagerRuntime } from "../src/triager/run.js";
+import {
+  runTaskQuietCheck,
+  runTriagerCheck,
+  type TriagerRuntime,
+} from "../src/triager/run.js";
 import { journalPathFor, StateStore } from "../src/model/store.js";
 import type { State } from "../src/model/schema.js";
 import { FakeRepository, NOW, SHA_A, SHA_B } from "./support/view.js";
-import { decision, node, stateJson } from "./support/states.js";
+import { decision, node, stateJson, task } from "./support/states.js";
 
 const PROJECT = "majodali/project-orchestrator";
 
@@ -293,5 +297,183 @@ describe("runTriagerCheck", () => {
     const { noSession } = parseTriagerJournal(journalAt(repo));
     expect(noSession).toHaveLength(1);
     expect(noSession[0]).toMatchObject({ reason: "call-failed" });
+  });
+
+  describe("task-quiet (P2-N211)", () => {
+    const QUIET_ONLY = {
+      triager: {
+        ...ENABLED_SETTINGS.triager,
+        events: ["task-quiet"],
+        quietMinutes: 45,
+      },
+    };
+
+    function stateWithQuietTask(): State {
+      return {
+        ...baseState(),
+        decisions: [],
+        tasks: [
+          task({
+            id: "T900",
+            node: "P1-N001",
+            status: "open",
+            session: "session_abc",
+            opened: "2026-10-30T11:00:00Z", // 60 minutes before NOW
+            closed: null,
+          }),
+        ],
+      };
+    }
+
+    it("fires once an open task has gone quiet past quietMinutes, naming its detail", async () => {
+      const repo = repoWith(stateWithQuietTask(), QUIET_ONLY);
+      const store = new StateStore({
+        reader: repo,
+        writer: repo,
+        now: () => NOW,
+      });
+      let fireCalls = 0;
+      await runTriagerCheck(
+        store,
+        fakeRuntime(repo, async () => {
+          fireCalls += 1;
+          return OK_RESPONSE;
+        }),
+        { session: "session_x" },
+      );
+      expect(fireCalls).toBe(1);
+
+      const { fired, taskQuietRaised } = parseTriagerJournal(journalAt(repo));
+      expect(fired[0]).toMatchObject({ events: ["task-quiet"] });
+      expect(taskQuietRaised).toHaveLength(1);
+      expect(taskQuietRaised[0]).toMatchObject({
+        task: "T900",
+        node: "P1-N001",
+        step: "execute",
+        session: "session_abc",
+        minutesQuiet: 60,
+      });
+    });
+
+    it("does not fire while the open task has written recently", async () => {
+      const state = stateWithQuietTask();
+      state.tasks[0] = { ...state.tasks[0]!, opened: "2026-10-30T11:55:00Z" };
+      const repo = repoWith(state, QUIET_ONLY);
+      const store = new StateStore({
+        reader: repo,
+        writer: repo,
+        now: () => NOW,
+      });
+      let fireCalls = 0;
+      await runTriagerCheck(
+        store,
+        fakeRuntime(repo, async () => {
+          fireCalls += 1;
+          return OK_RESPONSE;
+        }),
+        { session: "session_x" },
+      );
+      expect(fireCalls).toBe(0);
+    });
+  });
+});
+
+describe("runTaskQuietCheck", () => {
+  const QUIET_SETTINGS = {
+    triager: {
+      enabled: true,
+      minIntervalMinutes: 60,
+      trig: "trig_triager",
+      secret: "agent/triager",
+      quietMinutes: 45,
+    },
+  };
+
+  function stateWithQuietTask(): State {
+    return {
+      ...baseState(),
+      decisions: [],
+      tasks: [
+        task({
+          id: "T900",
+          node: "P1-N001",
+          status: "open",
+          session: "session_abc",
+          opened: "2026-10-30T11:00:00Z", // 60 minutes before NOW
+          closed: null,
+        }),
+      ],
+    };
+  }
+
+  it("records a task-quiet-raised line for each open task gone quiet, and answers it", async () => {
+    const repo = repoWith(stateWithQuietTask(), QUIET_SETTINGS);
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+    });
+    const quiet = await runTaskQuietCheck(
+      store,
+      fakeRuntime(repo, async () => OK_RESPONSE),
+    );
+    expect(quiet).toEqual([
+      {
+        task: "T900",
+        node: "P1-N001",
+        step: "execute",
+        session: "session_abc",
+        minutesQuiet: 60,
+      },
+    ]);
+    const { taskQuietRaised } = parseTriagerJournal(journalAt(repo));
+    expect(taskQuietRaised).toHaveLength(1);
+  });
+
+  it("never calls fire: it does not start a second triager session", async () => {
+    const repo = repoWith(stateWithQuietTask(), QUIET_SETTINGS);
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+    });
+    let fireCalls = 0;
+    await runTaskQuietCheck(
+      store,
+      fakeRuntime(repo, async () => {
+        fireCalls += 1;
+        return OK_RESPONSE;
+      }),
+    );
+    expect(fireCalls).toBe(0);
+  });
+
+  it("does not re-raise a task it already raised within the reraise window", async () => {
+    const repo = repoWith(stateWithQuietTask(), QUIET_SETTINGS);
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+    });
+    const runtime = fakeRuntime(repo, async () => OK_RESPONSE);
+    const first = await runTaskQuietCheck(store, runtime);
+    expect(first).toHaveLength(1);
+    const second = await runTaskQuietCheck(store, runtime);
+    expect(second).toEqual([]);
+  });
+
+  it("is a no-op while the triager is off", async () => {
+    const repo = repoWith(stateWithQuietTask());
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+    });
+    const quiet = await runTaskQuietCheck(
+      store,
+      fakeRuntime(repo, async () => OK_RESPONSE),
+    );
+    expect(quiet).toEqual([]);
+    expect(repo.commits).toHaveLength(0);
   });
 });

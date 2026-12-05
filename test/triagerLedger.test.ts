@@ -1,14 +1,16 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  lastTaskQuietRaisedTimestamps,
   lastTriagerFireTimestamp,
+  latestTaskQuietRaised,
   parseTriagerJournal,
   triagerFiresInLastDay,
   triagerRetryAfter,
 } from "../src/triager/ledger.js";
 
 describe("parseTriagerJournal", () => {
-  it("parses triager-fired, triager-429 and triager-no-session lines, skipping the rest", () => {
+  it("parses triager-fired, triager-429, triager-no-session and task-quiet-raised lines, skipping the rest", () => {
     const text = [
       JSON.stringify({ ts: "2026-12-01T00:00:00Z", event: "state-written" }),
       JSON.stringify({
@@ -32,6 +34,15 @@ describe("parseTriagerJournal", () => {
         status: 500,
         detail: "boom",
       }),
+      JSON.stringify({
+        ts: "2026-12-01T05:00:00Z",
+        event: "task-quiet-raised",
+        task: "T900",
+        node: "P1-N001",
+        step: "execute",
+        session: "session_abc",
+        minutesQuiet: 60,
+      }),
       "not json",
       "",
     ].join("\n");
@@ -51,6 +62,70 @@ describe("parseTriagerJournal", () => {
       reason: "call-failed",
       status: 500,
     });
+    expect(parsed.taskQuietRaised).toHaveLength(1);
+    expect(parsed.taskQuietRaised[0]).toMatchObject({
+      task: "T900",
+      node: "P1-N001",
+      step: "execute",
+      session: "session_abc",
+      minutesQuiet: 60,
+    });
+  });
+
+  it("skips a task-quiet-raised line missing a required field", () => {
+    const text = JSON.stringify({
+      ts: "2026-12-01T05:00:00Z",
+      event: "task-quiet-raised",
+      task: "T900",
+      node: "P1-N001",
+      // step missing
+      minutesQuiet: 60,
+    });
+    expect(parseTriagerJournal(text).taskQuietRaised).toEqual([]);
+  });
+});
+
+describe("lastTaskQuietRaisedTimestamps / latestTaskQuietRaised", () => {
+  const lines = [
+    {
+      ts: "2026-12-01T05:00:00Z",
+      task: "T900",
+      node: "P1-N001",
+      step: "execute",
+      session: "session_abc",
+      minutesQuiet: 45,
+    },
+    {
+      ts: "2026-12-01T06:00:00Z",
+      task: "T900",
+      node: "P1-N001",
+      step: "execute",
+      session: "session_abc",
+      minutesQuiet: 105,
+    },
+    {
+      ts: "2026-12-01T05:30:00Z",
+      task: "T901",
+      node: "P1-N002",
+      step: "verify",
+      session: "session_def",
+      minutesQuiet: 45,
+    },
+  ];
+
+  it("keeps each task's latest timestamp", () => {
+    expect(lastTaskQuietRaisedTimestamps(lines)).toEqual(
+      new Map([
+        ["T900", "2026-12-01T06:00:00Z"],
+        ["T901", "2026-12-01T05:30:00Z"],
+      ]),
+    );
+  });
+
+  it("keeps each task's latest line, whole", () => {
+    const latest = latestTaskQuietRaised(lines);
+    expect(latest.get("T900")).toEqual(lines[1]);
+    expect(latest.get("T901")).toEqual(lines[2]);
   });
 });
 

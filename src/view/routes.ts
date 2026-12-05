@@ -1543,6 +1543,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         failedWatches,
         liveWatches,
         setting,
+        journalText,
       ),
       200,
     );
@@ -1613,15 +1614,19 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       node.id,
     );
     const setting = await bestEffortMergeRuleSetting(owner, repo, page.sha);
-    // The journal is read only for "the task that asked" (item 2) or
-    // the attention form's gate on a `run-started` line (P6-N011,
-    // criterion 4): skipped, with no extra round trip, when the node
-    // carries no open decision and no budget.
+    // The journal is read only for "the task that asked" (item 2), the
+    // attention form's gate on a `run-started` line (P6-N011, criterion
+    // 4), or an open task's quiet badge (P2-N211, criterion 3): skipped,
+    // with no extra round trip, when the node carries no open decision,
+    // no budget and no open task.
     const hasOpenDecisions = state.decisions.some(
       (d) => d.node === node.id && d.chosen === null,
     );
+    const hasOpenTask = state.tasks.some(
+      (t) => t.node === node.id && t.status === "open",
+    );
     const journalText =
-      hasOpenDecisions || node.budget !== undefined
+      hasOpenDecisions || node.budget !== undefined || hasOpenTask
         ? await readJournalTextOf(source, page)
         : null;
     return htmlResponse(
@@ -1880,13 +1885,18 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       : undefined;
     // Same skip as the panel's own GET route above: the journal is
     // read only when the changed node still carries an open decision
-    // to show "the task that asked" for, or a budget the attention
-    // form's gate needs (P6-N011, criterion 4).
+    // to show "the task that asked" for, a budget the attention form's
+    // gate needs (P6-N011, criterion 4), or an open task to show a
+    // quiet badge for (P2-N211, criterion 3).
     const hasOpenDecisions =
       node !== undefined &&
       state.decisions.some((d) => d.node === node.id && d.chosen === null);
+    const hasOpenTask =
+      node !== undefined &&
+      state.tasks.some((t) => t.node === node.id && t.status === "open");
     const journalText =
-      node !== undefined && (hasOpenDecisions || node.budget !== undefined)
+      node !== undefined &&
+      (hasOpenDecisions || node.budget !== undefined || hasOpenTask)
         ? await (async () => {
             try {
               return await projectStoreFn(
@@ -1914,7 +1924,15 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
           )
         : null,
       main: node
-        ? renderNodeMain(state, node, commit, result.sha, [], setting)
+        ? renderNodeMain(
+            state,
+            node,
+            commit,
+            result.sha,
+            [],
+            setting,
+            journalText,
+          )
         : null,
       tree: buildSkeleton(state, result.sha, fetchedAt, now().getTime()),
     });

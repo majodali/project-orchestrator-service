@@ -1004,6 +1004,46 @@ describe("the node page", () => {
     expect(html).not.toContain("data-watches");
   });
 
+  it("shows an open task's quiet badge, with the minutes quiet and the session (P2-N211, criterion 3)", async () => {
+    const state = sampleState();
+    state.tasks.push(
+      task({
+        id: "T900",
+        node: "P1-N004",
+        step: "execute",
+        status: "open",
+        session: "session_abc",
+        opened: "2026-10-30T11:00:00Z", // 60 minutes before NOW
+        closed: null,
+      }),
+    );
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    repo.setFile(
+      SHA_A,
+      journalPathFor(NOW),
+      JSON.stringify({
+        ts: "2026-10-30T11:30:00Z",
+        event: "task-quiet-raised",
+        task: "T900",
+        node: "P1-N004",
+        step: "execute",
+        session: "session_abc",
+        minutesQuiet: 60,
+      }),
+    );
+    const { html } = await get(
+      appOver(repo),
+      `/view/${OWNER}/${REPO}/node/P1-N004`,
+    );
+    expect(html).toContain('data-task="T900"');
+    expect(html).toContain('data-quiet="60"');
+    expect(html).toContain("data-quiet-badge");
+    expect(html).toContain("quiet 60m");
+    expect(html).toContain("session_abc");
+  });
+
   it("names what a node waits on and what waits on it, and its tasks with pull request links", async () => {
     const { html } = await get(
       appOver(sampleRepo()),

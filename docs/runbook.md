@@ -1366,23 +1366,25 @@ for the next write-triggered fire.
 
 P5-N044 has the service fire a second scheduled task — the triager,
 on `claude-haiku-5-5` (D335) — after a write whose state shows one of
-six general events (a decision opened for the owner, a second failed
-verification in a row on one node, a failed or unread post-merge
-check, a fire report, work stalled with nothing on offer and no task
-open, or the highlights panel gone stale while the plan has moved on,
-node P5-N052), suppressed to at most one fire in
-`triager.minIntervalMinutes`. Its own hourly Schedule trigger is the
-backstop for a suppressed event and the only evaluator of the `quiet`
-watch condition (D335) — the service has no clock of its own, so
-nothing here adds a timer or a poll (P2-N048, criterion 1); the
-triager session's own fire reaches `watch_check_quiet` instead.
-`orchestration/orchestrator.json` (the coordinating repository) carries
-a `triager` section naming the task's `trig_` identifier and secret
-name, its suppression interval, its own daily cap, which events it
-fires on, and `mayClose` — never the token itself. Both the watch tier
-and the triager ship behind flags that default off (D336); this
-section is the triager's half, mirroring "Adding a scheduled task"
-above.
+seven general events (a decision opened for the owner, a second
+failed verification in a row on one node, a failed or unread
+post-merge check, a fire report, work stalled with nothing on offer
+and no task open, the highlights panel gone stale while the plan has
+moved on (node P5-N052), or an open task gone quiet (node P2-N211)),
+suppressed to at most one fire in `triager.minIntervalMinutes`. Its
+own hourly Schedule trigger is the backstop for a suppressed event and
+the only evaluator of the `quiet` watch condition (D335) and of the
+quiet-task condition (P2-N211) — the service has no clock of its own,
+so nothing here adds a timer or a poll (P2-N048, criterion 1); the
+triager session's own fire reaches `watch_check_quiet` and
+`task_check_quiet` instead. `orchestration/orchestrator.json` (the
+coordinating repository) carries a `triager` section naming the task's
+`trig_` identifier and secret name, its suppression interval, its own
+daily cap, the quiet-task minutes (`quietMinutes`, default 45), which
+events it fires on, and `mayClose` — never the token itself. Both the
+watch tier and the triager ship behind flags that default off (D336);
+this section is the triager's half, mirroring "Adding a scheduled
+task" above.
 
 ### O1 — create the triager's scheduled task
 
@@ -1390,13 +1392,18 @@ In the Claude Code app, create one scheduled task:
 
 1. **Repositories:** `majodali/project-orchestrator-service` (this
    repository is where the triager calls `open_decisions`,
-   `watch_check_quiet` and `decision_close`; it reads and writes no
-   other repository's state).
+   `watch_check_quiet`, `task_check_quiet` and `decision_close`; it
+   reads and writes no other repository's state).
 2. **Model:** `claude-haiku-5-5` (D335).
 3. **Saved prompt:** editing it is the owner's alone (D238); in
    substance it calls `open_decisions`, and for each one closes it
    only if its kind is on `triager.mayClose`, leaves it with one line
    saying why, or sets a watch for the attached assistant's mailbox;
+   calls `watch_check_quiet` and `task_check_quiet` on the hourly
+   firing (below) so a quiet watch or a quiet task is seen even when
+   nothing else is being written meanwhile (P2-N211) — this node adds
+   the capability and the tool, but the prompt call is the owner's own
+   edit to make, since the service never writes the prompt's text;
    notifies the owner once per batch, naming what waits and what it
    did; and never passes `ownerInstruction` or answers the owner's own
    question (`decision_close` refuses an `ownerInstruction` alongside
@@ -1405,8 +1412,9 @@ In the Claude Code app, create one scheduled task:
    correctness never depends on it (D121).
 4. **Two triggers** on this one task: an API trigger (fired by the
    service on a general event) and an hourly Schedule trigger — the
-   `quiet` condition's only evaluator and the suppressed-event
-   backstop. Record the task's `trig_` identifier.
+   `quiet` watch condition's and the quiet-task condition's only
+   evaluator, and the suppressed-event backstop. Record the task's
+   `trig_` identifier.
 
 ### O2 — mint the token, store it, and turn the tier on
 
@@ -1435,26 +1443,30 @@ In the Claude Code app, create one scheduled task:
        "model": "claude-haiku-5-5",
        "trig": "<the trig_ identifier from O1>",
        "secret": "agent/project-orchestrator/triager",
+       "quietMinutes": 45,
        "events": [
          "decision-opened",
          "second-failed-verification",
          "post-merge-check-failed",
          "fire-report",
          "stalled",
-         "highlights-stale"
+         "highlights-stale",
+         "task-quiet"
        ],
        "mayClose": []
      }
    }
    ```
 
-   `events` and `mayClose` may be omitted for their own defaults
-   (every event; nothing on `mayClose`). Set `enabled: true` only once
-   the task and its token are in place — `src/triager/settings.ts`
-   parses an absent or malformed section as disabled, never as a
-   crash. The watch tier (`watch.enabled`) is a separate flag; both can
-   be turned on independently, but `watch_check_quiet` finds nothing to
-   fire while no watch is ever set.
+   `quietMinutes`, `events` and `mayClose` may be omitted for their own
+   defaults (45; every event; nothing on `mayClose`). Set
+   `enabled: true` only once the task and its token are in place —
+   `src/triager/settings.ts` parses an absent or malformed section as
+   disabled, never as a crash. The watch tier (`watch.enabled`) is a
+   separate flag; both can be turned on independently, but
+   `watch_check_quiet` finds nothing to fire while no watch is ever
+   set, and `task-quiet` fires on the write path alone until the
+   hourly prompt also calls `task_check_quiet` (O1.3).
 
 ### Extending `mayClose`
 
