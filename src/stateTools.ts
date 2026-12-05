@@ -108,6 +108,7 @@ import {
   type ShowcaseFileReader,
 } from "./planRegister/showcaseFiles.js";
 import { GitConflictError, GitWriteError } from "./planRegister/gitWriter.js";
+import { HeldStatePendingError } from "./heldState/heldStateStore.js";
 import {
   NotMergeableError,
   parsePullRequestRef,
@@ -317,6 +318,7 @@ export function describeError(err: unknown): string {
     return `refused: ${err.message}; nothing was committed.\n${findingsText(err.findings)}`;
   }
   if (err instanceof NotFoundError) return err.message;
+  if (err instanceof HeldStatePendingError) return err.message;
   if (err instanceof WriteAttemptsExhaustedError) {
     return `refused: ${err.message}`;
   }
@@ -524,6 +526,12 @@ function writeResult(
             subjects: result.warningsElsewhere.map((f) => f.subject ?? "-"),
           },
         }
+      : {}),
+    // The held version this commit carries, and whether the record
+    // has caught up with it (node P2-N025, C4, rule 3; this node,
+    // P2-N193, criterion 13); absent with no held state configured.
+    ...(result.heldVersion !== undefined
+      ? { heldVersion: result.heldVersion, heldMirrored: result.heldMirrored }
       : {}),
     ...extra,
   });

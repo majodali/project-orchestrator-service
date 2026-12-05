@@ -43,6 +43,51 @@ export class HeldStateConflictError extends Error {
   }
 }
 
+/** The project's last taken version has not reached the record yet:
+ * nothing irreversible may act on it, and no answer may cite its
+ * commit, until the mirror lands (node P2-N025, C4, rule 3, "nothing
+ * irreversible against an unmirrored version"; this node, P2-N193,
+ * criterion 13). `StateStore.write` (src/model/store.ts) throws this
+ * before anything runs — the trial, a `step` such as a merge or
+ * opening a pull request, and the commit itself — rather than let an
+ * answer name a version the record has not caught up with. Not a
+ * conflict: retrying the same call will not help; the caller waits
+ * for the mirror and tries again. */
+export class HeldStatePendingError extends Error {
+  readonly owner: string;
+  readonly repo: string;
+  readonly version: number;
+  readonly mirroredVersion: number;
+
+  constructor(
+    owner: string,
+    repo: string,
+    version: number,
+    mirroredVersion: number,
+  ) {
+    super(
+      `${owner}/${repo}'s held version ${version} is pending its mirror; ` +
+        `the record is at ${mirroredVersion}. Nothing was committed, merged ` +
+        `or opened; wait for the mirror and try again.`,
+    );
+    this.name = "HeldStatePendingError";
+    this.owner = owner;
+    this.repo = repo;
+    this.version = version;
+    this.mirroredVersion = mirroredVersion;
+  }
+}
+
+/** Read access to a project's held-state item, apart from
+ * `HeldStateWriter`'s own `recordMirrored` (node P2-N025, C4, rule 3;
+ * this node, P2-N193, criterion 13): optional so a minimal test
+ * double exercising only `recordMirrored` still satisfies the wider
+ * shape `StateStore` accepts (src/model/store.ts). Production's
+ * `HeldStateStore` below implements both. */
+export interface HeldStateStatusReader {
+  status(owner: string, repo: string): Promise<HeldStateItem | null>;
+}
+
 export interface VersionTable {
   /** The project's item, or `null` when none exists yet (version 0). */
   read(project: string): Promise<HeldStateItem | null>;
@@ -132,12 +177,19 @@ function versionKey(owner: string, repo: string, version: number): string {
  * against a fresh read on a conflict (criterion 11), the same shape
  * `StateStore.write`'s own `GitConflictError` retry gives today.
  */
-export class HeldStateStore implements HeldStateWriter {
+export class HeldStateStore implements HeldStateWriter, HeldStateStatusReader {
   constructor(
     private readonly table: VersionTable,
     private readonly objects: VersionObjectWriter,
     private readonly queue: MirrorQueue,
   ) {}
+
+  /** The project's held-state item — the version last taken and the
+   * version the record carries — or `null` when none has ever been
+   * taken (never pending; `HeldStateStatusReader`, criterion 13). */
+  async status(owner: string, repo: string): Promise<HeldStateItem | null> {
+    return this.table.read(`${owner}/${repo}`);
+  }
 
   async recordMirrored(
     owner: string,
