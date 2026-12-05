@@ -14,8 +14,10 @@
  *                   refused and nothing is read (P2-N054, design 1).
  *                   The bare `/mcp`, with no project segment, is
  *                   retired (P2-N059): bearer-token authenticated,
- *                   then refused naming that a project path is
- *                   required.
+ *                   then refused naming the current address
+ *                   (`/mcp/<owner>/<repo>`), that the called address
+ *                   is retired, and to stop and tell the person
+ *                   (P2-N230).
  *                   Stateless streamable HTTP: a fresh McpServer and
  *                   transport per request (no session store), and
  *                   `enableJsonResponse: true` so every response is a
@@ -185,14 +187,18 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   );
 
   // The bare `/mcp`, with no project segment, is retired (P2-N059):
-  // still bearer-token authenticated, but refused — naming that a
-  // project path is required, never a token or a project (criterion
-  // 2, matching the not-served-project refusal above).
+  // still bearer-token authenticated, but refused — naming the
+  // current address, that the called one is retired, and that the
+  // caller should stop and tell the person, never a token or a
+  // project (P2-N230 criterion 7, matching the not-served-project
+  // refusal above in never naming a token or project).
   app.all("/mcp", authenticated, (c) =>
     c.json(
       {
-        error: "not_found",
-        reason: "a project path is required: /mcp/<owner>/<repo>",
+        error: "retired",
+        reason:
+          "this address (/mcp) is retired; the current address is " +
+          "/mcp/<owner>/<repo>. Stop and tell the person.",
       },
       404,
     ),
