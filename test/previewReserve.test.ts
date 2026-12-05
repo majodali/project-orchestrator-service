@@ -345,34 +345,80 @@ describe("preview_reserve (P2-N194, D473)", () => {
     ).toBe("2026-10-30T11:00:00Z");
   });
 
-  it("the stack frees once the holding task closes, with no release line (F1: any close status)", async () => {
+  it.each(["closed", "blocked", "needs-judgment", "stale"] as const)(
+    "the stack frees once the holding task closes %s, with no release line (F1: every close status)",
+    async (status) => {
+      process.env.PREVIEW_DEPLOYS = DEPLOY;
+      const state = stateVerifying();
+      addSecondVerifying(state);
+      const repo = repoWith(state);
+      const dispatch = new FakePreviewDispatch();
+      const app = appOver(repo, new FakePullRequests(), dispatch);
+
+      const first = await call(app, "preview_reserve", {
+        node: "P1-N003",
+        session: VERIFY_SESSION,
+      });
+      expect(first.isError).toBeFalsy();
+
+      const closed = await call(app, "task_close", {
+        taskId: "T002",
+        status,
+        summary: `Closing T002 as ${status} for the close-status matrix.`,
+        pr: PR,
+      });
+      expect(closed.isError).toBeFalsy();
+
+      const second = await call(app, "preview_reserve", {
+        node: "P1-N005",
+        session: OTHER_SESSION,
+      });
+      expect(second.isError).toBeFalsy();
+      expect(dispatch.calls.length).toBe(2);
+    },
+  );
+
+  it("reads preview lines spread over both months the journal read covers, oldest first (criterion 2)", async () => {
     process.env.PREVIEW_DEPLOYS = DEPLOY;
     const state = stateVerifying();
     addSecondVerifying(state);
     const repo = repoWith(state);
+    // A reservation taken last month, by a task still open: nothing
+    // in the current month's file names it, so the holder is found
+    // only by reading the previous month's file too, oldest first.
+    repo.setFile(
+      SHA_A,
+      "orchestration/journal/2026-09.jsonl",
+      `${previewReservedLine({
+        ts: "2026-09-20T09:00:00Z",
+        repository: REPOSITORY,
+        pr: PR,
+        node: "P1-N003",
+        task: "T002",
+        session: VERIFY_SESSION,
+      })}\n`,
+    );
     const dispatch = new FakePreviewDispatch();
     const app = appOver(repo, new FakePullRequests(), dispatch);
 
-    const first = await call(app, "preview_reserve", {
-      node: "P1-N003",
-      session: VERIFY_SESSION,
-    });
-    expect(first.isError).toBeFalsy();
-
-    const closed = await call(app, "task_close", {
-      taskId: "T002",
-      status: "blocked",
-      summary: "Could not finish verifying.",
-      pr: PR,
-    });
-    expect(closed.isError).toBeFalsy();
-
-    const second = await call(app, "preview_reserve", {
+    const refused = await call(app, "preview_reserve", {
       node: "P1-N005",
       session: OTHER_SESSION,
     });
-    expect(second.isError).toBeFalsy();
-    expect(dispatch.calls.length).toBe(2);
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0]!.text).toContain("held by task T002");
+    expect(refused.content[0]!.text).toContain("2026-09-20T09:00:00Z");
+    expect(dispatch.calls).toEqual([]);
+
+    const stillHeld = await call(app, "preview_reserve", {
+      node: "P1-N003",
+      session: VERIFY_SESSION,
+    });
+    expect(stillHeld.isError).toBeFalsy();
+    expect(
+      (stillHeld.structuredContent!.reservation as Record<string, unknown>)
+        .since,
+    ).toBe("2026-09-20T09:00:00Z");
   });
 
   it("a repeated idempotencyKey re-dispatches nothing and answers the first call's own result (P2-N171, criterion 3)", async () => {
