@@ -493,6 +493,37 @@ export function lastStateWriteTimestamps(text: string): Map<string, string> {
   return out;
 }
 
+/** The latest `state-written` line's timestamp for each task named at
+ * its top level (same line, `event.task` — P2-N211, criterion 1): a
+ * task, node or decision write made under an open task. Mirrors
+ * `lastStateWriteTimestamps` above, keyed by task rather than node —
+ * the "quiet task" condition's own notion of "written", read over the
+ * whole journal (never just one write's diff, since nothing is
+ * written while a task sits quiet). A task with no `state-written`
+ * line naming it yet (nothing written since `task_open` itself) is
+ * absent here; the caller falls back to the task's own `opened`. */
+export function lastStateWriteTimestampsByTask(
+  text: string,
+): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.trim();
+    if (line === "") continue;
+    const obj = parseLine(line);
+    if (obj === null) continue;
+    if (
+      obj.event !== "state-written" ||
+      !isString(obj.ts) ||
+      !isString(obj.task)
+    ) {
+      continue;
+    }
+    const current = out.get(obj.task);
+    if (current === undefined || obj.ts > current) out.set(obj.task, obj.ts);
+  }
+  return out;
+}
+
 /** Every `state-written` line whose `note` begins `task_open `
  * (`src/model/loop.ts`'s `openTask`, whose event already carries
  * `task`, `node` and `session` at the top level — F1), skipping every

@@ -47,6 +47,10 @@ import {
 } from "../model/decisionOrigins.js";
 import type { MergeRule } from "../model/loop.js";
 import { parseRunJournal } from "../model/runLedger.js";
+import {
+  quietTaskBadges,
+  type QuietTaskBadge,
+} from "../model/quietTaskBadges.js";
 import type {
   Decision,
   Node,
@@ -358,7 +362,20 @@ function criteriaSection(
   ].join("\n");
 }
 
-function taskRow(t: Task, owner: string, repo: string): string {
+/** The quiet-task badge (P2-N211, criterion 3): the same `badge
+ * c-blocked` convention `src/view/highlightsPanel.ts` already shows
+ * for `data-highlights-stale` — no new panel, no new style. */
+function quietBadge(badge: QuietTaskBadge | undefined): string {
+  if (!badge) return "";
+  return ` <span class="badge c-blocked" data-quiet-badge>quiet ${escapeHtml(String(badge.minutesQuiet))}m${badge.session ? ` (${escapeHtml(badge.session)})` : ""}</span>`;
+}
+
+function taskRow(
+  t: Task,
+  owner: string,
+  repo: string,
+  quiet?: QuietTaskBadge,
+): string {
   const pr = t.pr ? pullRequestUrl(t.pr) : null;
   const prCell = t.pr
     ? pr
@@ -366,10 +383,10 @@ function taskRow(t: Task, owner: string, repo: string): string {
       : escapeHtml(t.pr)
     : "";
   return [
-    `<tr data-task="${escapeHtml(t.id)}">`,
+    `<tr data-task="${escapeHtml(t.id)}"${quiet ? ` data-quiet="${quiet.minutesQuiet}"` : ""}>`,
     `<td><a href="${escapeHtml(taskPagePath(owner, repo, t.id))}">${escapeHtml(t.id)}</a></td>`,
     `<td>${escapeHtml(t.step)}</td>`,
-    `<td>${escapeHtml(t.status)}</td>`,
+    `<td>${escapeHtml(t.status)}${quietBadge(quiet)}</td>`,
     `<td>${escapeHtml(t.model ?? "")}</td>`,
     `<td>${prCell}</td>`,
     `<td class="pre">${richText(t.summary ?? "")}</td>`,
@@ -587,10 +604,13 @@ function latestIterationHtml(
   repo: string,
   commit: PageCommit,
   pullRequests: PullRequestPanelInfo[] | undefined,
+  quiet: Map<string, QuietTaskBadge>,
 ): string {
   const open = openHalfOf(it, node, commit.fetchedAt);
+  const openQuiet =
+    open?.half === "execute" ? quiet.get(it.execute.id) : undefined;
   const progressHtml = open
-    ? `<p class="note" data-iteration-open="${escapeHtml(open.half)}">${escapeHtml(open.half)} open, for ${escapeHtml(elapsedSince(open.since, commit.fetchedAt))}.</p>`
+    ? `<p class="note" data-iteration-open="${escapeHtml(open.half)}"${openQuiet ? ` data-quiet="${openQuiet.minutesQuiet}"` : ""}>${escapeHtml(open.half)} open, for ${escapeHtml(elapsedSince(open.since, commit.fetchedAt))}.${quietBadge(openQuiet)}</p>`
     : "";
   const prInfo = pullRequests?.find((p) => p.ref === it.execute.pr);
   const pullRequestHtml = prInfo
@@ -638,7 +658,12 @@ function latestIterationHtml(
   ].join("\n");
 }
 
-function prepSection(prep: Task[], owner: string, repo: string): string {
+function prepSection(
+  prep: Task[],
+  owner: string,
+  repo: string,
+  quiet: Map<string, QuietTaskBadge>,
+): string {
   if (prep.length === 0) return "";
   return [
     "<div data-panel-preparation>",
@@ -646,7 +671,7 @@ function prepSection(prep: Task[], owner: string, repo: string): string {
     '<div class="table-wrap"><table class="tasks">',
     "<thead><tr><th>Task</th><th>Step</th><th>Status</th><th>Model</th><th>Pull request</th><th>Summary</th></tr></thead>",
     "<tbody>",
-    ...prep.map((t) => taskRow(t, owner, repo)),
+    ...prep.map((t) => taskRow(t, owner, repo, quiet.get(t.id))),
     "</tbody></table></div>",
     "</div>",
   ].join("\n");
@@ -665,6 +690,7 @@ function iterationsHtml(
   repo: string,
   commit: PageCommit,
   pullRequests: PullRequestPanelInfo[] | undefined,
+  quiet: Map<string, QuietTaskBadge>,
 ): string {
   if (iterations.length === 0) return "";
   const latest = iterations[iterations.length - 1]!;
@@ -690,6 +716,7 @@ function iterationsHtml(
       repo,
       commit,
       pullRequests,
+      quiet,
     ),
     earlierHtml,
     "</div>",
@@ -805,11 +832,13 @@ function tasksSection(
   pullRequests: PullRequestPanelInfo[] | undefined,
 ): string {
   const { prep, iterations } = iterationsOf(node, state, children);
+  const own = state.tasks.filter((t) => t.node === node.id);
+  const quiet = quietTaskBadges(journalText, own);
   const body =
     prep.length === 0 && iterations.length === 0
       ? '<p class="note" data-empty>No task has run on this node.</p>'
       : [
-          prepSection(prep, owner, repo),
+          prepSection(prep, owner, repo, quiet),
           iterationsHtml(
             iterations,
             node,
@@ -820,6 +849,7 @@ function tasksSection(
             repo,
             commit,
             pullRequests,
+            quiet,
           ),
         ].join("\n");
   return [
@@ -906,7 +936,9 @@ function panelHeader(node: Node, cls: NodeClass, commit: PageCommit): string {
  * same way `open_decisions` reads it (src/model/decisionOrigins.ts),
  * for each open decision's "the task that asked" (item 2); absent or
  * unreadable answers no origin for any of them, same as a decision
- * the journal itself carries none for. */
+ * the journal itself carries none for. The same `journalText` also
+ * answers each open task's quiet badge, if any (P2-N211, criterion
+ * 3; src/model/quietTaskBadges.ts). */
 export function renderNodePanel(
   state: State,
   node: Node,

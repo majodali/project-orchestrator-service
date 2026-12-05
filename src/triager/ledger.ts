@@ -44,10 +44,27 @@ export interface TriagerNoSessionLine {
   readonly detail: string;
 }
 
+/** Written once per task `src/triager/decide.ts`'s `tasksGoneQuiet`
+ * names (P2-N211, criterion 2): the plan task (never the triager's own
+ * scheduled task, unlike every other line here), its node and step,
+ * the session that opened it, and how many minutes it had gone
+ * unwritten. Read back by both the per-task re-raise suppression
+ * (`lastTaskQuietRaisedTimestamps`) and the view's own quiet badge
+ * (`latestTaskQuietRaised`). */
+export interface TaskQuietRaisedLine {
+  readonly ts: string;
+  readonly task: string;
+  readonly node: string;
+  readonly step: string;
+  readonly session: string | null;
+  readonly minutesQuiet: number;
+}
+
 export interface ParsedTriagerJournal {
   readonly fired: readonly TriagerFiredLine[];
   readonly fire429: readonly Triager429Line[];
   readonly noSession: readonly TriagerNoSessionLine[];
+  readonly taskQuietRaised: readonly TaskQuietRaisedLine[];
 }
 
 function parseLine(raw: string): Record<string, unknown> | null {
@@ -71,6 +88,7 @@ export function parseTriagerJournal(text: string): ParsedTriagerJournal {
   const fired: TriagerFiredLine[] = [];
   const fire429: Triager429Line[] = [];
   const noSession: TriagerNoSessionLine[] = [];
+  const taskQuietRaised: TaskQuietRaisedLine[] = [];
   for (const rawLine of text.split("\n")) {
     const line = rawLine.trim();
     if (line === "") continue;
@@ -110,9 +128,58 @@ export function parseTriagerJournal(text: string): ParsedTriagerJournal {
         status: obj.status,
         detail: obj.detail,
       });
+    } else if (
+      obj.event === "task-quiet-raised" &&
+      isString(obj.ts) &&
+      isString(obj.task) &&
+      isString(obj.node) &&
+      isString(obj.step) &&
+      typeof obj.minutesQuiet === "number"
+    ) {
+      taskQuietRaised.push({
+        ts: obj.ts,
+        task: obj.task,
+        node: obj.node,
+        step: obj.step,
+        session: isString(obj.session) ? obj.session : null,
+        minutesQuiet: obj.minutesQuiet,
+      });
     }
   }
-  return { fired, fire429, noSession };
+  return { fired, fire429, noSession, taskQuietRaised };
+}
+
+/** Each task's latest `task-quiet-raised` timestamp (P2-N211,
+ * criterion 2's re-raise rule): the write path's `taskQuiet` detector
+ * and `task_check_quiet` both pass this back into `tasksGoneQuiet` so
+ * a task already raised recently is skipped. */
+export function lastTaskQuietRaisedTimestamps(
+  lines: readonly TaskQuietRaisedLine[],
+): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const line of lines) {
+    const current = out.get(line.task);
+    if (current === undefined || line.ts > current) {
+      out.set(line.task, line.ts);
+    }
+  }
+  return out;
+}
+
+/** Each task's latest `task-quiet-raised` line, whole (P2-N211,
+ * criterion 3): the view's own join, against each task's latest write,
+ * to decide whether the badge still stands (`src/view/quietTasks.ts`). */
+export function latestTaskQuietRaised(
+  lines: readonly TaskQuietRaisedLine[],
+): Map<string, TaskQuietRaisedLine> {
+  const out = new Map<string, TaskQuietRaisedLine>();
+  for (const line of lines) {
+    const current = out.get(line.task);
+    if (current === undefined || line.ts > current.ts) {
+      out.set(line.task, line);
+    }
+  }
+  return out;
 }
 
 /** The latest `triager-fired` line's timestamp, or null when none has

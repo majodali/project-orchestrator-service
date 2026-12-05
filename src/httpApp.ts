@@ -52,6 +52,7 @@ import type { Project } from "./projects.js";
 import { getServiceIdentity } from "./serviceInfo.js";
 import type { InvokedQualifierInfo } from "./serviceInfo.js";
 import { describeLastSeenGithubRateLimit } from "./planRegister/defaultFetcher.js";
+import { getDefaultHeldStateWriter } from "./heldState/default.js";
 import { isViewPath, registerViewRoutes } from "./view/routes.js";
 import type { ViewOptions } from "./view/routes.js";
 import { registerWebhookRoutes } from "./webhook/route.js";
@@ -66,6 +67,9 @@ export interface CreateAppOptions {
   wake?: CreateMcpServerOptions["wake"];
   /** Test-only: the watch tools' store and runtime (src/watch/tools.ts). */
   watch?: CreateMcpServerOptions["watch"];
+  /** Test-only: the triager's own tool's store and runtime
+   * (src/triager/tools.ts). */
+  triager?: CreateMcpServerOptions["triager"];
   /** Test-only: the web view's reader and clock (src/view/routes.ts). */
   view?: ViewOptions;
   /** Test-only: the webhook route's project list, marker and secret
@@ -160,6 +164,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       state: options.state,
       wake: options.wake,
       watch: options.watch,
+      triager: options.triager,
       lambdaQualifier: invokedQualifier(c),
       getRemainingTimeMs: remainingTimeMs(c),
       project: resolved,
@@ -193,7 +198,16 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     ),
   );
 
-  registerViewRoutes(app, options.view);
+  // The held state's writer (node P2-N025, C4; P2-N219): built here,
+  // never inside src/view/ itself, because `getDefaultHeldStateWriter`
+  // reaches DynamoDB and SQS, which the view's own module graph must
+  // not (test/viewSource.test.ts, V6/V17). `options.view.held`, when a
+  // test already gives one, wins — the same precedence every other
+  // `options.view` field takes over its own production default.
+  registerViewRoutes(app, {
+    ...options.view,
+    held: options.view?.held ?? getDefaultHeldStateWriter(),
+  });
   registerWebhookRoutes(app, options.webhook);
 
   return app;

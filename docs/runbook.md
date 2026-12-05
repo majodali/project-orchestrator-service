@@ -1366,23 +1366,25 @@ for the next write-triggered fire.
 
 P5-N044 has the service fire a second scheduled task — the triager,
 on `claude-haiku-5-5` (D335) — after a write whose state shows one of
-six general events (a decision opened for the owner, a second failed
-verification in a row on one node, a failed or unread post-merge
-check, a fire report, work stalled with nothing on offer and no task
-open, or the highlights panel gone stale while the plan has moved on,
-node P5-N052), suppressed to at most one fire in
-`triager.minIntervalMinutes`. Its own hourly Schedule trigger is the
-backstop for a suppressed event and the only evaluator of the `quiet`
-watch condition (D335) — the service has no clock of its own, so
-nothing here adds a timer or a poll (P2-N048, criterion 1); the
-triager session's own fire reaches `watch_check_quiet` instead.
-`orchestration/orchestrator.json` (the coordinating repository) carries
-a `triager` section naming the task's `trig_` identifier and secret
-name, its suppression interval, its own daily cap, which events it
-fires on, and `mayClose` — never the token itself. Both the watch tier
-and the triager ship behind flags that default off (D336); this
-section is the triager's half, mirroring "Adding a scheduled task"
-above.
+seven general events (a decision opened for the owner, a second
+failed verification in a row on one node, a failed or unread
+post-merge check, a fire report, work stalled with nothing on offer
+and no task open, the highlights panel gone stale while the plan has
+moved on (node P5-N052), or an open task gone quiet (node P2-N211)),
+suppressed to at most one fire in `triager.minIntervalMinutes`. Its
+own hourly Schedule trigger is the backstop for a suppressed event and
+the only evaluator of the `quiet` watch condition (D335) and of the
+quiet-task condition (P2-N211) — the service has no clock of its own,
+so nothing here adds a timer or a poll (P2-N048, criterion 1); the
+triager session's own fire reaches `watch_check_quiet` and
+`task_check_quiet` instead. `orchestration/orchestrator.json` (the
+coordinating repository) carries a `triager` section naming the task's
+`trig_` identifier and secret name, its suppression interval, its own
+daily cap, the quiet-task minutes (`quietMinutes`, default 45), which
+events it fires on, and `mayClose` — never the token itself. Both the
+watch tier and the triager ship behind flags that default off (D336);
+this section is the triager's half, mirroring "Adding a scheduled
+task" above.
 
 ### O1 — create the triager's scheduled task
 
@@ -1390,13 +1392,18 @@ In the Claude Code app, create one scheduled task:
 
 1. **Repositories:** `majodali/project-orchestrator-service` (this
    repository is where the triager calls `open_decisions`,
-   `watch_check_quiet` and `decision_close`; it reads and writes no
-   other repository's state).
+   `watch_check_quiet`, `task_check_quiet` and `decision_close`; it
+   reads and writes no other repository's state).
 2. **Model:** `claude-haiku-5-5` (D335).
 3. **Saved prompt:** editing it is the owner's alone (D238); in
    substance it calls `open_decisions`, and for each one closes it
    only if its kind is on `triager.mayClose`, leaves it with one line
    saying why, or sets a watch for the attached assistant's mailbox;
+   calls `watch_check_quiet` and `task_check_quiet` on the hourly
+   firing (below) so a quiet watch or a quiet task is seen even when
+   nothing else is being written meanwhile (P2-N211) — this node adds
+   the capability and the tool, but the prompt call is the owner's own
+   edit to make, since the service never writes the prompt's text;
    notifies the owner once per batch, naming what waits and what it
    did; and never passes `ownerInstruction` or answers the owner's own
    question (`decision_close` refuses an `ownerInstruction` alongside
@@ -1405,8 +1412,9 @@ In the Claude Code app, create one scheduled task:
    correctness never depends on it (D121).
 4. **Two triggers** on this one task: an API trigger (fired by the
    service on a general event) and an hourly Schedule trigger — the
-   `quiet` condition's only evaluator and the suppressed-event
-   backstop. Record the task's `trig_` identifier.
+   `quiet` watch condition's and the quiet-task condition's only
+   evaluator, and the suppressed-event backstop. Record the task's
+   `trig_` identifier.
 
 ### O2 — mint the token, store it, and turn the tier on
 
@@ -1435,26 +1443,30 @@ In the Claude Code app, create one scheduled task:
        "model": "claude-haiku-5-5",
        "trig": "<the trig_ identifier from O1>",
        "secret": "agent/project-orchestrator/triager",
+       "quietMinutes": 45,
        "events": [
          "decision-opened",
          "second-failed-verification",
          "post-merge-check-failed",
          "fire-report",
          "stalled",
-         "highlights-stale"
+         "highlights-stale",
+         "task-quiet"
        ],
        "mayClose": []
      }
    }
    ```
 
-   `events` and `mayClose` may be omitted for their own defaults
-   (every event; nothing on `mayClose`). Set `enabled: true` only once
-   the task and its token are in place — `src/triager/settings.ts`
-   parses an absent or malformed section as disabled, never as a
-   crash. The watch tier (`watch.enabled`) is a separate flag; both can
-   be turned on independently, but `watch_check_quiet` finds nothing to
-   fire while no watch is ever set.
+   `quietMinutes`, `events` and `mayClose` may be omitted for their own
+   defaults (45; every event; nothing on `mayClose`). Set
+   `enabled: true` only once the task and its token are in place —
+   `src/triager/settings.ts` parses an absent or malformed section as
+   disabled, never as a crash. The watch tier (`watch.enabled`) is a
+   separate flag; both can be turned on independently, but
+   `watch_check_quiet` finds nothing to fire while no watch is ever
+   set, and `task-quiet` fires on the write path alone until the
+   hourly prompt also calls `task_check_quiet` (O1.3).
 
 ### Extending `mayClose`
 
@@ -1491,6 +1503,84 @@ recorded. Record the actual figure here after a full billing period
 with the stack deployed (the plan's design sketch expects cents per
 month at this volume). The Backlog entry "Record the stack's running
 cost" carries the measurement.
+
+### The held state's resources (node P2-N025, C4; criterion 20)
+
+C4 (`docs/plans/p2-n025-service-state-store.md`,
+`docs/specs/p2-n025-held-state.md`, "C4 — the held state") created
+three new resources, all in `template.yaml`:
+
+- `HeldStateTable` (`AWS::DynamoDB::Table`) — the version authority,
+  one item per project.
+- `HeldStateMirrorQueue` (`AWS::SQS::Queue`, FIFO) — one message per
+  accepted version.
+- `HeldStateMirrorDeadLetterQueue` (`AWS::SQS::Queue`, FIFO) —
+  versions undelivered after five receives.
+
+`PlanStateBucket` (`AWS::S3::Bucket`) predates C4: C3 (node P2-N135)
+created it for the version marker; C4 adds the `state/` object prefix
+and that prefix's own 30-day lifecycle rule to the same bucket (D243,
+"the same bucket serves C3's version marker").
+
+**Monthly cost, measured 2026-12-04.** `HELD_STATE=mirror` is live on
+real traffic (D483), so every accepted write of every enlisted
+project now takes the held-state path beside its git commit: one
+`state-written` journal event is also one `PlanStateBucket` PutObject,
+one `HeldStateTable` conditional update, and one
+`HeldStateMirrorQueue` SendMessage, plus the mirror consumer's own
+Lambda invocation and its one `HeldStateTable` read to verify the
+record is already caught up (D483's "verify and skip" is the common
+case, so this rarely becomes a second commit).
+
+No AWS Cost Explorer figure was reachable from this session, for the
+same reason the general figure above is still unmeasured. What
+follows is computed from measured usage, not guessed (RU-019):
+
+- **Write rate**: 1,131 `state-written` journal events, across every
+  enlisted project, from 2026-12-01T23:57:51Z to 2026-12-04T23:44:22Z
+  (majodali/project-orchestrator, `orchestration/journal/2026-12.jsonl`)
+  — 378 a day, 11,345 at 30 days.
+- **Payload size**: majodali/project-orchestrator's own
+  `orchestration/state.json`, the dominant share of that traffic, is
+  2,062,818 bytes today (its commit `17f876d`) — the figure this
+  record puts beside the plan's own 812,564
+  (`docs/plans/p2-n025-service-state-store.md`, "What is true today,
+  measured"). Every held-state write stores one full copy of its
+  project's state file, so pricing every write at this, the busiest
+  project's size, overstates a write to a smaller enlisted project and
+  understates nothing.
+- **Unit prices**: AWS's published list prices for `us-west-2` (the
+  region this stack deploys to, O1 above), read 2026-12-04, ignoring
+  any free tier (so this overstates rather than understates): S3
+  Standard storage $0.023/GB-month, PUT $0.005/1,000 requests;
+  DynamoDB on-demand $1.25/million write request units, $0.25/million
+  read request units; SQS FIFO $0.50/million requests.
+
+| Resource                                                  | Basis                                                                                           | Monthly          |
+| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ---------------- |
+| `PlanStateBucket`, `state/` objects (30-day lifecycle)    | ~23.4 GB held at any time (11,345 objects/month × 2,062,818 bytes, each expiring after 30 days) | $0.54            |
+| `PlanStateBucket`, PUT requests                           | 11,345 PUTs                                                                                     | $0.06            |
+| `HeldStateTable`                                          | 11,345 conditional writes + 11,345 verify reads                                                 | $0.02            |
+| `HeldStateMirrorQueue` + `HeldStateMirrorDeadLetterQueue` | ~34,035 requests (send/receive/delete)                                                          | $0.02            |
+| Mirror's extra Lambda invocations                         | 11,345 invocations, ~50ms each at 256MB                                                         | $0.01            |
+| **Total**                                                 |                                                                                                 | **≈$0.64/month** |
+
+Beside D243 — which approved this architecture and the spending it
+is (D204), not a pre-set dollar ceiling — this is well inside what
+D243 and D204 contemplated, and in line with the plan's own
+expectation of "cents per month at this volume" above: almost all of
+it is the state file's own size held for 30 days, not request volume.
+
+**What `plan_read` at a `ref` means, under C4.** Git stays **the
+record**: the durable, readable copy of the held state, no longer its
+authority (D244). Rule 5 of the plan
+(`docs/plans/p2-n025-service-state-store.md`) is explicit that no
+git-only fallback is built (D014, not superseded) and that a `ref`
+read stays a read of the record at the commit named — never a second
+source of the plan's current truth, which the held state answers for,
+and which `plan_read`'s own default (no `ref` given) only reaches
+through the default branch head once it, too, answers from the held
+state (C4's `on`, not this child).
 
 ## Troubleshooting
 

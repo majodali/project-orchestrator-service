@@ -8,6 +8,7 @@ import {
   activePreviewReservation,
   answeredFires,
   lastLineDecisionClose,
+  lastStateWriteTimestampsByTask,
   matchFiredFor,
   parseDecisionCloses,
   parseJournal,
@@ -460,6 +461,36 @@ describe("parseTaskOpens", () => {
         session: null,
       },
     ]);
+  });
+});
+
+describe("lastStateWriteTimestampsByTask (P2-N211, criterion 1)", () => {
+  it("keeps the latest state-written timestamp for each task named at the top level", () => {
+    const text = [
+      '{"ts":"2026-12-01T18:56:55Z","event":"state-written","task":"T436","node":"P2-N122","note":"task_open T436 on P2-N122, execute"}',
+      '{"ts":"2026-12-01T19:30:00Z","event":"state-written","task":"T436","node":"P2-N122","note":"node_update P2-N122"}',
+      '{"ts":"2026-12-01T18:00:00Z","event":"state-written","task":"T437","node":"P2-N999","note":"task_open T437 on P2-N999, execute"}',
+      "not json",
+      "",
+    ].join("\n");
+    expect(lastStateWriteTimestampsByTask(text)).toEqual(
+      new Map([
+        ["T436", "2026-12-01T19:30:00Z"],
+        ["T437", "2026-12-01T18:00:00Z"],
+      ]),
+    );
+  });
+
+  it("skips a state-written line with no task (a plan-level write)", () => {
+    const text =
+      '{"ts":"2026-12-01T18:57:00Z","event":"state-written","task":null,"node":"P2-N122","note":"decision_close D173: acknowledge"}';
+    expect(lastStateWriteTimestampsByTask(text)).toEqual(new Map());
+  });
+
+  it("ignores a watch-tier line, which carries no state-written event", () => {
+    const text =
+      '{"ts":"2026-12-01T18:57:00Z","event":"watch-fired","id":"WA-001","node":"P2-N122","mailbox":"x/y#1","cause":"quiet for 60 minutes"}';
+    expect(lastStateWriteTimestampsByTask(text)).toEqual(new Map());
   });
 });
 

@@ -160,6 +160,8 @@ import {
 } from "../marker/default.js";
 import type { VersionMarker, VersionMarkerData } from "../marker/default.js";
 import { GitConflictError, GitWriteError } from "../planRegister/gitWriter.js";
+import type { GitWriter } from "../planRegister/gitWriter.js";
+import type { HeldStateWriter } from "../heldState/heldStateStore.js";
 import type { CommitReader } from "../planRegister/registerFetcher.js";
 import {
   FileTooLargeError,
@@ -285,6 +287,10 @@ export interface ProjectOverride {
   owner: string;
   repo: string;
   reader?: CommitReader;
+  /** Test-only: the git writer (P2-N219). Production uses the GitHub
+   * App, the same per-repository writer every tool write commits
+   * through (src/stateTools.ts). */
+  writer?: GitWriter;
   store?: StateStore;
   pullRequests?: PullRequests;
   pullRequestDetails?: PullRequestDetails;
@@ -298,6 +304,10 @@ export interface ProjectOverride {
    * and writes none when `STATE_BUCKET_NAME` is unset
    * (src/marker/default.ts). */
   marker?: VersionMarker;
+  /** Test-only: the held state's writer (node P2-N025, C4; P2-N219).
+   * Production's own instance is never built here — `ViewOptions.held`'s
+   * own doc comment explains why. */
+  held?: HeldStateWriter;
   showcaseFiles?: ShowcaseFileReader;
 }
 
@@ -305,6 +315,9 @@ export interface ViewOptions {
   /** Test-only: the repository reader. Production uses the GitHub App.
    * Serves every project a `projects` entry does not name. */
   reader?: CommitReader;
+  /** Test-only: the git writer, for every project a `projects` entry
+   * does not name. Production uses the GitHub App (P2-N219). */
+  writer?: GitWriter;
   /** Test-only: the store the forms write through. Production builds
    * one over the GitHub App. Serves every project a `projects` entry
    * does not name. */
@@ -338,6 +351,18 @@ export interface ViewOptions {
    * project a `projects` entry does not name, the same way `store`
    * above does. Production builds one over the configured bucket. */
   marker?: VersionMarker;
+  /** The held state's writer (node P2-N025, C4; P2-N219): `undefined`
+   * on a deployment with no held state configured, or under
+   * `HELD_STATE=off`, exactly as `StateStore`'s own `held` option
+   * reads it (src/model/store.ts). Unlike every other field above,
+   * the view builds no production default of its own for this one:
+   * `getDefaultHeldStateWriter` (src/heldState/default.ts) reaches
+   * DynamoDB and SQS, which the view's module graph must not
+   * (test/viewSource.test.ts, V6/V17), so `src/httpApp.ts` builds it
+   * and passes it here instead. Serves every project a `projects`
+   * entry does not name, the same way `store` and `marker` do; a test
+   * may pass its own fake directly. */
+  held?: HeldStateWriter;
   /** Test-only: the showcase file reader (P5-N056). Production uses
    * the App. Not per-project: it takes `owner`/`repo` on each call. */
   showcaseFiles?: ShowcaseFileReader;
@@ -680,6 +705,11 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     options.reader ??
     getDefaultCommitReader(owner, repo);
 
+  const projectWriterFn = (owner: string, repo: string): GitWriter =>
+    overrideFor(owner, repo)?.writer ??
+    options.writer ??
+    getDefaultGitWriter(owner, repo);
+
   /** The version marker (node P2-N025, C3): `undefined` for an
    * unconfigured deployment, same as `getDefaultVersionMarker` itself
    * (src/marker/default.ts) — every caller here already treats
@@ -692,12 +722,25 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     options.marker ??
     getDefaultVersionMarker();
 
+  /** The held state's writer (node P2-N025, C4; P2-N219): `undefined`
+   * exactly when `options.held` is, since this module builds no
+   * default of its own — `ViewOptions.held`'s doc comment says why
+   * (V6/V17). */
+  const projectHeldFn = (
+    owner: string,
+    repo: string,
+  ): HeldStateWriter | undefined =>
+    overrideFor(owner, repo)?.held ?? options.held;
+
   /** The store a route writes through. `c`, when a route handler gives
    * it, lets a production write's own retry budget (P2-N176, criteria
    * 1 and 3) see this request's remaining Lambda time, exactly as the
    * MCP endpoint's writes already do (src/httpApp.ts); a route with
    * nothing to write — every `GET` here — passes none, same as before
-   * this node. */
+   * this node. `held` (P2-N219) makes a write through these routes
+   * take a held-state version exactly as a tool write does, through
+   * the same `StateStore.write` (src/model/store.ts) — never built
+   * here (V6/V17; `ViewOptions.held`'s doc comment). */
   const projectStoreFn = (
     owner: string,
     repo: string,
@@ -707,15 +750,10 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     options.store ??
     new StateStore({
       reader: projectReader(owner, repo),
-      writer: getDefaultGitWriter(owner, repo),
+      writer: projectWriterFn(owner, repo),
       now,
       marker: projectMarkerFn(owner, repo),
-      // No `held` here, deliberately (test/viewSource.test.ts, V6/V17):
-      // the view's module graph may reach no AWS SDK client beyond
-      // the version marker's own, so a write made through the view's
-      // own routes is not recorded in the held state under
-      // HELD_STATE=mirror — only stateTools.ts's MCP write surface is
-      // (node P2-N025, C4; P2-N190).
+      held: projectHeldFn(owner, repo),
       getRemainingTimeMs:
         options.getRemainingTimeMs ?? (c ? remainingTimeMs(c) : undefined),
     });
@@ -1543,6 +1581,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         failedWatches,
         liveWatches,
         setting,
+        journalText,
       ),
       200,
     );
@@ -1613,15 +1652,19 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       node.id,
     );
     const setting = await bestEffortMergeRuleSetting(owner, repo, page.sha);
-    // The journal is read only for "the task that asked" (item 2) or
-    // the attention form's gate on a `run-started` line (P6-N011,
-    // criterion 4): skipped, with no extra round trip, when the node
-    // carries no open decision and no budget.
+    // The journal is read only for "the task that asked" (item 2), the
+    // attention form's gate on a `run-started` line (P6-N011, criterion
+    // 4), or an open task's quiet badge (P2-N211, criterion 3): skipped,
+    // with no extra round trip, when the node carries no open decision,
+    // no budget and no open task.
     const hasOpenDecisions = state.decisions.some(
       (d) => d.node === node.id && d.chosen === null,
     );
+    const hasOpenTask = state.tasks.some(
+      (t) => t.node === node.id && t.status === "open",
+    );
     const journalText =
-      hasOpenDecisions || node.budget !== undefined
+      hasOpenDecisions || node.budget !== undefined || hasOpenTask
         ? await readJournalTextOf(source, page)
         : null;
     return htmlResponse(
@@ -1880,13 +1923,18 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       : undefined;
     // Same skip as the panel's own GET route above: the journal is
     // read only when the changed node still carries an open decision
-    // to show "the task that asked" for, or a budget the attention
-    // form's gate needs (P6-N011, criterion 4).
+    // to show "the task that asked" for, a budget the attention form's
+    // gate needs (P6-N011, criterion 4), or an open task to show a
+    // quiet badge for (P2-N211, criterion 3).
     const hasOpenDecisions =
       node !== undefined &&
       state.decisions.some((d) => d.node === node.id && d.chosen === null);
+    const hasOpenTask =
+      node !== undefined &&
+      state.tasks.some((t) => t.node === node.id && t.status === "open");
     const journalText =
-      node !== undefined && (hasOpenDecisions || node.budget !== undefined)
+      node !== undefined &&
+      (hasOpenDecisions || node.budget !== undefined || hasOpenTask)
         ? await (async () => {
             try {
               return await projectStoreFn(
@@ -1914,7 +1962,15 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
           )
         : null,
       main: node
-        ? renderNodeMain(state, node, commit, result.sha, [], setting)
+        ? renderNodeMain(
+            state,
+            node,
+            commit,
+            result.sha,
+            [],
+            setting,
+            journalText,
+          )
         : null,
       tree: buildSkeleton(state, result.sha, fetchedAt, now().getTime()),
     });

@@ -21,7 +21,11 @@ import {
 } from "../planRegister/registerFetcher.js";
 import { GitConflictError, type GitWriter } from "../planRegister/gitWriter.js";
 import type { VersionMarkerWriter } from "../marker/s3Marker.js";
-import type { HeldStateWriter } from "../heldState/heldStateStore.js";
+import {
+  HeldStatePendingError,
+  type HeldStateItem,
+  type HeldStateWriter,
+} from "../heldState/heldStateStore.js";
 
 export const STATE_PATH = "orchestration/state.json";
 export const SETTINGS_PATH = "orchestration/orchestrator.json";
@@ -102,6 +106,25 @@ export interface WriteResult {
    * for the caller to count and name by subject; the full text is
    * always `plan_read`'s `problems`. */
   warningsElsewhere: Finding[];
+  /** The project's held version as of this commit, and whether the
+   * record (git) has caught up with it — undefined when no held
+   * state is configured, or it carries no status reader (node
+   * P2-N025, C4, rule 3; this node, P2-N193, criterion 13): every
+   * write's answer cites this commit, so it names both rather than
+   * assuming the mirror is never behind. */
+  heldVersion?: number;
+  heldMirrored?: boolean;
+}
+
+/** `held`'s wider shape once a deployment's own `HeldStateStore`
+ * (src/heldState/heldStateStore.ts) backs it: `status` is optional so
+ * a minimal `HeldStateWriter` test double — one exercising only
+ * `recordMirrored` — still satisfies it (node P2-N025, C4, rule 3;
+ * this node, P2-N193, criterion 13). Absent `status`, `write` behaves
+ * exactly as it did before this node: never pending, no version on
+ * the answer. */
+export interface HeldStateAccess extends HeldStateWriter {
+  status?(owner: string, repo: string): Promise<HeldStateItem | null>;
 }
 
 /** `rootId` and every node beneath it, by identifier: the scope a
@@ -275,8 +298,10 @@ export interface StateStoreOptions {
    * Undefined on a deployment with no held state configured
    * (src/heldState/default.ts): every write proceeds exactly as it
    * did before this node. `appendJournalLine`'s journal-only commits
-   * are outside this node's criteria and are not recorded here. */
-  held?: HeldStateWriter;
+   * are outside this node's criteria and are not recorded here. Its
+   * optional `status` is this node's own addition (P2-N193, criterion
+   * 13): read before every write proceeds, and again for the answer. */
+  held?: HeldStateAccess;
   /** The caller's own remaining time (P2-N171, criterion 1; P2-N176,
    * criterion 1): production wraps the Lambda context's
    * `getRemainingTimeInMillis` (src/lambdaRemainingTime.ts); a test
@@ -298,7 +323,7 @@ export class StateStore {
   private readonly writer: GitWriter;
   private readonly now: () => Date;
   private readonly marker: VersionMarkerWriter | undefined;
-  private readonly held: HeldStateWriter | undefined;
+  private readonly held: HeldStateAccess | undefined;
   private readonly getRemainingTimeMs: () => number;
   private readonly wait: (ms: number) => Promise<void>;
 
@@ -372,6 +397,48 @@ export class StateStore {
         "version marker write failed:",
         err instanceof Error ? err.message : String(err),
       );
+    }
+  }
+
+  /** Refuses while this project's last taken version has not reached
+   * the record yet (node P2-N025, C4, rule 3, "nothing irreversible
+   * against an unmirrored version"; this node, P2-N193, criterion
+   * 13): read before every write's trial, any `step` it runs — a
+   * merge, or opening a pull request — and its commit, so none of
+   * them happens, and no answer names a commit, ahead of a version
+   * the mirror has not caught up with. A no-op when no held state is
+   * configured, or it carries no `status` (a minimal `HeldStateWriter`
+   * test double): every write proceeds exactly as it did before this
+   * node. */
+  private async refuseIfPending(): Promise<void> {
+    if (!this.held?.status) return;
+    const item = await this.held.status(this.reader.owner, this.reader.repo);
+    if (item && item.mirroredVersion < item.version) {
+      throw new HeldStatePendingError(
+        this.reader.owner,
+        this.reader.repo,
+        item.version,
+        item.mirroredVersion,
+      );
+    }
+  }
+
+  /** The project's held-state item for this write's own answer
+   * (P2-N193, criterion 13): best-effort, like `writeMarker` and
+   * `writeHeldState` below — the commit this call follows already
+   * succeeded, and a failed read here never fails it, only leaves the
+   * answer silent on the version. `null` with no held state
+   * configured, no `status`, or no item yet. */
+  private async readHeldStatus(): Promise<HeldStateItem | null> {
+    if (!this.held?.status) return null;
+    try {
+      return await this.held.status(this.reader.owner, this.reader.repo);
+    } catch (err) {
+      console.error(
+        "held state status read failed:",
+        err instanceof Error ? err.message : String(err),
+      );
+      return null;
     }
   }
 
@@ -495,6 +562,7 @@ export class StateStore {
   ): Promise<WriteResult> {
     let stepRan = false;
     return this.retryOnConflict(async () => {
+      await this.refuseIfPending();
       const resolved = await this.reader.resolveRef();
       const branch = resolved.ref;
       const baseSha = resolved.sha;
@@ -564,6 +632,7 @@ export class StateStore {
       });
       await this.writeMarker(result.sha);
       await this.writeHeldState(next, result.sha, journalPath, line, message);
+      const heldStatus = await this.readHeldStatus();
       const warningFindings = findings.filter((f) => f.severity === "warning");
       const scope =
         event.node === null
@@ -579,6 +648,12 @@ export class StateStore {
         warningsElsewhere: warningFindings.filter(
           (f) => !subjectInScope(next, scope, f.subject),
         ),
+        ...(heldStatus
+          ? {
+              heldVersion: heldStatus.version,
+              heldMirrored: heldStatus.mirroredVersion >= heldStatus.version,
+            }
+          : {}),
       };
     });
   }

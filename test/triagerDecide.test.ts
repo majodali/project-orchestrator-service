@@ -5,6 +5,7 @@ import {
   detectTriagerEvents,
   FIRE_REPORT_ANSWERED_KIND,
   mayCloseAuthorizedAnswer,
+  tasksGoneQuiet,
   tooManyAttemptsNowAnswered,
 } from "../src/triager/decide.js";
 import {
@@ -257,6 +258,166 @@ describe("detectTriagerEvents", () => {
         }),
       ).toContain("highlights-stale");
     });
+  });
+});
+
+describe("tasksGoneQuiet (P2-N211, criteria 1 and 2)", () => {
+  function withOpenTask(partial: Partial<Parameters<typeof task>[0]> = {}) {
+    return baseState({
+      tasks: [
+        task({
+          id: "T900",
+          node: "P1-N001",
+          step: "execute",
+          status: "open",
+          session: "session_abc",
+          opened: "2026-12-02T11:00:00Z",
+          closed: null,
+          ...partial,
+        }),
+      ],
+    });
+  }
+
+  it("names an open task with no write for at least quietMinutes", () => {
+    const state = withOpenTask();
+    const lastWriteByTask = new Map([["T900", "2026-12-02T11:00:00Z"]]);
+    expect(tasksGoneQuiet(state, NOW, lastWriteByTask, new Map(), 45)).toEqual([
+      {
+        task: "T900",
+        node: "P1-N001",
+        step: "execute",
+        session: "session_abc",
+        minutesQuiet: 60,
+      },
+    ]);
+  });
+
+  it("does not name a task under quietMinutes since its last write", () => {
+    const state = withOpenTask();
+    const lastWriteByTask = new Map([["T900", "2026-12-02T11:30:00Z"]]);
+    expect(tasksGoneQuiet(state, NOW, lastWriteByTask, new Map(), 45)).toEqual(
+      [],
+    );
+  });
+
+  it("falls back to the task's own opened time with no state-written line yet", () => {
+    const state = withOpenTask({ opened: "2026-12-02T11:00:00Z" });
+    expect(tasksGoneQuiet(state, NOW, new Map(), new Map(), 45)).toEqual([
+      {
+        task: "T900",
+        node: "P1-N001",
+        step: "execute",
+        session: "session_abc",
+        minutesQuiet: 60,
+      },
+    ]);
+  });
+
+  it("ignores a closed task, however old its last write", () => {
+    const state = withOpenTask({ status: "closed", closed: NOW.toISOString() });
+    const lastWriteByTask = new Map([["T900", "2026-12-02T09:00:00Z"]]);
+    expect(tasksGoneQuiet(state, NOW, lastWriteByTask, new Map(), 45)).toEqual(
+      [],
+    );
+  });
+
+  it("does not re-raise within the reraise multiplier of its last raise", () => {
+    const state = withOpenTask();
+    const lastWriteByTask = new Map([["T900", "2026-12-02T11:00:00Z"]]);
+    // Raised 70 minutes ago: under 2 * quietMinutes (90).
+    const taskQuietRaised = new Map([["T900", "2026-12-02T10:50:00Z"]]);
+    expect(
+      tasksGoneQuiet(state, NOW, lastWriteByTask, taskQuietRaised, 45),
+    ).toEqual([]);
+  });
+
+  it("re-raises once the reraise multiplier of quietMinutes has passed", () => {
+    const state = withOpenTask();
+    const lastWriteByTask = new Map([["T900", "2026-12-02T11:00:00Z"]]);
+    // Raised 91 minutes ago: at least 2 * quietMinutes (90).
+    const taskQuietRaised = new Map([["T900", "2026-12-02T10:29:00Z"]]);
+    expect(
+      tasksGoneQuiet(state, NOW, lastWriteByTask, taskQuietRaised, 45),
+    ).toEqual([
+      {
+        task: "T900",
+        node: "P1-N001",
+        step: "execute",
+        session: "session_abc",
+        minutesQuiet: 60,
+      },
+    ]);
+  });
+
+  it("re-raises immediately once the task has written again and gone quiet anew", () => {
+    const state = withOpenTask();
+    // Wrote again at 11:30 (after the earlier raise at 11:05), then quiet
+    // for 30 more minutes — still short of quietMinutes, so nothing fires.
+    const lastWriteByTask = new Map([["T900", "2026-12-02T11:30:00Z"]]);
+    const taskQuietRaised = new Map([["T900", "2026-12-02T11:05:00Z"]]);
+    expect(
+      tasksGoneQuiet(state, NOW, lastWriteByTask, taskQuietRaised, 45),
+    ).toEqual([]);
+  });
+});
+
+describe("taskQuiet detector (P2-N211)", () => {
+  it("is absent with no context", () => {
+    const state = baseState({
+      tasks: [
+        task({
+          id: "T900",
+          node: "P1-N001",
+          status: "open",
+          opened: "2026-12-01T00:00:00Z",
+          closed: null,
+        }),
+      ],
+    });
+    expect(detectTriagerEvents(state, ENABLED)).not.toContain("task-quiet");
+  });
+
+  it("names task-quiet once a context with a quiet task is given", () => {
+    const state = baseState({
+      tasks: [
+        task({
+          id: "T900",
+          node: "P1-N001",
+          status: "open",
+          opened: "2026-12-02T11:00:00Z",
+          closed: null,
+        }),
+      ],
+    });
+    const events = detectTriagerEvents(state, ENABLED, {
+      now: NOW,
+      fired: [],
+      quietMinutes: 45,
+      lastWriteByTask: new Map(),
+    });
+    expect(events).toContain("task-quiet");
+  });
+
+  it("does not name task-quiet when every open task has written recently", () => {
+    const state = baseState({
+      tasks: [
+        task({
+          id: "T900",
+          node: "P1-N001",
+          status: "open",
+          opened: "2026-12-02T11:50:00Z",
+          closed: null,
+        }),
+      ],
+    });
+    const events = detectTriagerEvents(state, ENABLED, {
+      now: NOW,
+      fired: [],
+      quietMinutes: 45,
+      lastWriteByTask: new Map(),
+    });
+    expect(events).not.toContain("task-quiet");
   });
 });
 

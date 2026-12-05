@@ -1194,6 +1194,102 @@ describe("the node panel's iterations (P5-N057)", () => {
   });
 });
 
+describe("the quiet-task badge (P2-N211, criterion 3)", () => {
+  function stateWithOpenTask(): ReturnType<typeof sampleState> {
+    const state = sampleState();
+    state.tasks.push(
+      task({
+        id: "T900",
+        node: "P1-N004",
+        step: "execute",
+        status: "open",
+        session: "session_abc",
+        opened: "2026-10-30T11:00:00Z", // 60 minutes before NOW
+        closed: null,
+      }),
+    );
+    return state;
+  }
+
+  function repoWithTaskAndJournal(journalText: string): FakeRepository {
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(
+      SHA_A,
+      "orchestration/state.json",
+      stateJson(stateWithOpenTask()),
+    );
+    repo.setFile(SHA_A, journalPathFor(NOW), journalText);
+    return repo;
+  }
+
+  function quietRaisedLine(minutesQuiet = 60): string {
+    return JSON.stringify({
+      ts: "2026-10-30T11:30:00Z",
+      event: "task-quiet-raised",
+      task: "T900",
+      node: "P1-N004",
+      step: "execute",
+      session: "session_abc",
+      minutesQuiet,
+    });
+  }
+
+  it("shows the badge with the minutes quiet and the session once the triager has raised it", async () => {
+    const repo = repoWithTaskAndJournal(quietRaisedLine(60));
+    const { html } = await get(appOver(repo), panelPath("P1-N004"));
+    expect(html).toContain(">T900<");
+    expect(html).toContain('data-quiet="60"');
+    expect(html).toContain("data-quiet-badge");
+    expect(html).toContain("quiet 60m");
+    expect(html).toContain("session_abc");
+  });
+
+  it("shows no badge when the triager has never raised the task", async () => {
+    const repo = repoWithTaskAndJournal("");
+    const { html } = await get(appOver(repo), panelPath("P1-N004"));
+    expect(html).toContain(">T900<");
+    expect(html).not.toContain("data-quiet-badge");
+  });
+
+  it("shows no badge once the task has written again since the raise", async () => {
+    const journal = [
+      quietRaisedLine(60),
+      JSON.stringify({
+        ts: "2026-10-30T11:45:00Z",
+        event: "state-written",
+        task: "T900",
+        node: "P1-N004",
+        session: "session_abc",
+        note: "node_update P1-N004",
+      }),
+    ].join("\n");
+    const repo = repoWithTaskAndJournal(journal);
+    const { html } = await get(appOver(repo), panelPath("P1-N004"));
+    expect(html).not.toContain("data-quiet-badge");
+  });
+
+  it("shows no badge once the task has closed", async () => {
+    const state = stateWithOpenTask();
+    state.tasks.find((t) => t.id === "T900")!.status = "closed";
+    state.tasks.find((t) => t.id === "T900")!.closed = NOW.toISOString();
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    repo.setFile(SHA_A, journalPathFor(NOW), quietRaisedLine(60));
+    const { html } = await get(appOver(repo), panelPath("P1-N004"));
+    expect(html).not.toContain("data-quiet-badge");
+  });
+
+  it("adds a journal read for a node with an open task, even with no open decision", async () => {
+    const repo = repoWithTaskAndJournal(quietRaisedLine(60));
+    await get(appOver(repo), panelPath("P1-N004"));
+    expect(
+      repo.readCalls.some((c) => c.path.startsWith("orchestration/journal/")),
+    ).toBe(true);
+  });
+});
+
 describe("a project decision with no node", () => {
   it("does not appear on any node's panel", async () => {
     const state = sampleState();
