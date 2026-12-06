@@ -42,7 +42,6 @@ import {
   viewLink,
 } from "./html.js";
 import {
-  claudeSessionUrl,
   classBadge,
   failedWatchesSection,
   liveWatchesSection,
@@ -51,6 +50,7 @@ import {
   pullRequestUrl,
   projectPath,
   taskPagePath,
+  taskSessionCell,
 } from "./parts.js";
 import type { FailedWatch } from "./mergeWatchFailures.js";
 import type { LiveWatch } from "../watch/ledger.js";
@@ -114,7 +114,7 @@ function documentsField(node: Node, commit: PageCommit): string {
   ] as const) {
     if (p) {
       links.push(
-        `<a data-document="${label}" href="${escapeHtml(blobUrl(commit, commit.sha, p))}">${escapeHtml(label)}: ${escapeHtml(p)}</a>`,
+        `<a data-document="${label}" href="${escapeHtml(blobUrl(commit, commit.sha, p))}" target="_blank" rel="noopener">${escapeHtml(label)}: ${escapeHtml(p)}</a>`,
       );
     }
   }
@@ -174,14 +174,6 @@ function decisionsSection(
   ].join("\n");
 }
 
-function sessionCell(t: Task): string {
-  if (!t.session) return "";
-  const url = claudeSessionUrl(t.session);
-  return url
-    ? `<a href="${escapeHtml(url)}">${escapeHtml(t.session)}</a>`
-    : escapeHtml(t.session);
-}
-
 /** The quiet-task badge (P2-N211, criterion 3): the same `badge
  * c-blocked` convention `src/view/highlightsPanel.ts` already shows
  * for `data-highlights-stale` — no new panel, no new style. */
@@ -194,7 +186,7 @@ function taskRow(t: Task, commit: PageCommit, quiet?: QuietTaskBadge): string {
   const pr = t.pr ? pullRequestUrl(t.pr) : null;
   const prCell = t.pr
     ? pr
-      ? `<a href="${escapeHtml(pr)}">${escapeHtml(t.pr)}</a>`
+      ? `<a href="${escapeHtml(pr)}" target="_blank" rel="noopener">${escapeHtml(t.pr)}</a>`
       : escapeHtml(t.pr)
     : "";
   return [
@@ -205,7 +197,7 @@ function taskRow(t: Task, commit: PageCommit, quiet?: QuietTaskBadge): string {
     `<td>${escapeHtml(t.opened?.slice(0, 10) ?? "")}</td>`,
     `<td>${escapeHtml(t.closed?.slice(0, 10) ?? "")}</td>`,
     `<td>${prCell}</td>`,
-    `<td data-session>${sessionCell(t)}</td>`,
+    `<td data-session>${taskSessionCell(t.session)}</td>`,
     `<td class="pre">${richText(t.summary ?? "")}</td>`,
     "</tr>",
   ].join("");
@@ -276,7 +268,7 @@ export function renderNodeMain(
         ? `<p class="hold pre" data-hold>${richText(attentionReason(node, byId))}</p>`
         : "";
   return [
-    committedLine(commit, committed, commit.sha),
+    committedLine(commit, committed, commit.sha, true),
     crumbs(node, byId, commit),
     `<h1 data-title>${node.kind === "check" ? '<span class="kind" data-kind="check">check</span> ' : ""}${escapeHtml(node.title)}<span class="id" data-node-id>${escapeHtml(node.id)}</span></h1>`,
     `<p>${classBadge(cls)} <span class="stage" data-stage>${escapeHtml(stage)}</span>${cls === "done" || cls === "parked" ? "" : ` <span class="note">${escapeHtml(NODE_CLASS_LABELS[cls])}</span>`}</p>`,
@@ -372,10 +364,10 @@ export function renderNodePage(
   journalText?: string | null,
 ): string {
   const body = [
-    pageHeader(commit, nodePagePath(commit.owner, commit.repo, node.id)),
+    pageHeader(commit, nodePagePath(commit.owner, commit.repo, node.id), true),
     projectSelect(projects, commit),
-    failedWatchesSection(failedWatches, commit),
-    sourceLine(commit, commit.sha),
+    failedWatchesSection(failedWatches, commit, true),
+    sourceLine(commit, commit.sha, true),
     `<main data-node-main="${escapeHtml(node.id)}">`,
     renderNodeMain(
       state,
