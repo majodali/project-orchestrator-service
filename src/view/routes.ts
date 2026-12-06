@@ -466,6 +466,39 @@ function simplePage(
   return htmlResponse(c, pageShell(title, body), status);
 }
 
+/** An operation's answer (node P5-N087): JSON for the view's own
+ * script, which marks its own fetch with `Accept: application/json`
+ * (./appScript.ts); a plain form submission's `Accept` never contains
+ * that, so the one case this tells apart from the script's is the
+ * one the script cannot have taken over — not yet attached its
+ * delegated submit listener, or running with no script at all (D223)
+ * — where a bare JSON document would otherwise become the whole page
+ * (the incident this node answers). That plain submission instead
+ * gets a page it can read, named by the operation's own message, with
+ * a way back to the node's own page. */
+function operationAnswer(
+  c: Context,
+  started: boolean,
+  message: string,
+  status: 200 | 400,
+  back: string,
+): Response {
+  const wantsJson = (c.req.header("Accept") ?? "").includes("application/json");
+  if (!wantsJson) {
+    const title = started ? "Operation started" : "Operation not started";
+    const body = [
+      sourceLine(undefined, undefined),
+      "<main>",
+      `<h1>${escapeHtml(title)}</h1>`,
+      `<p class="${started ? "note" : "error"}" data-operation-result>${escapeHtml(message)}</p>`,
+      `<p><a href="${escapeHtml(back)}">Back</a></p>`,
+      "</main>",
+    ].join("\n");
+    return htmlResponse(c, pageShell(title, body), status);
+  }
+  return c.json({ operation: { started, message } }, status);
+}
+
 function signInPage(message: string | undefined): string {
   const body = [
     sourceLine(undefined, undefined),
@@ -2307,30 +2340,26 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       return c.json({ error: resolved.message }, resolved.status);
     }
     const id = c.req.param("id");
+    const back = nodePagePath(owner, repo, id);
     const form = await postedForm(c);
     const operation = formField(form, "operation");
     if (!isOperation(operation)) {
-      return c.json(
-        {
-          operation: {
-            started: false,
-            message: `${JSON.stringify(operation)} is not an operation this view offers. Nothing was started.`,
-          },
-        },
+      return operationAnswer(
+        c,
+        false,
+        `${JSON.stringify(operation)} is not an operation this view offers. Nothing was started.`,
         400,
+        back,
       );
     }
     const runId = formField(form, "runId");
     if (!/^\d+$/.test(runId)) {
-      return c.json(
-        {
-          operation: {
-            started: false,
-            message:
-              "runId must be the run's own numeric identifier. Nothing was started.",
-          },
-        },
+      return operationAnswer(
+        c,
+        false,
+        "runId must be the run's own numeric identifier. Nothing was started.",
         400,
+        back,
       );
     }
     // The run's own repository (node P2-N234 rework): a node's work
@@ -2343,14 +2372,12 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       ? parseProjectId(repositoryField)
       : { owner, repo };
     if (!target) {
-      return c.json(
-        {
-          operation: {
-            started: false,
-            message: `repository must be the run's own "<owner>/<repo>". Nothing was started.`,
-          },
-        },
+      return operationAnswer(
+        c,
+        false,
+        `repository must be the run's own "<owner>/<repo>". Nothing was started.`,
         400,
+        back,
       );
     }
     try {
@@ -2379,16 +2406,15 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
             status,
           }),
       );
-      return c.json({
-        operation: { started: true, message: `Restarting run ${runId}.` },
-      });
+      return operationAnswer(c, true, `Restarting run ${runId}.`, 200, back);
     } catch (err) {
-      return c.json({
-        operation: {
-          started: false,
-          message: err instanceof Error ? err.message : String(err),
-        },
-      });
+      return operationAnswer(
+        c,
+        false,
+        err instanceof Error ? err.message : String(err),
+        200,
+        back,
+      );
     }
   });
 
