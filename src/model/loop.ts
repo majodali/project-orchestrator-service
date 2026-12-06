@@ -10,7 +10,10 @@
  */
 
 import { childrenOf, nodesById, openTaskByNode, pausedBy } from "./check.js";
-import { assertFenceAssignable } from "./fences.js";
+import {
+  assertAcceptanceCheckDisjoint,
+  assertFenceAssignable,
+} from "./fences.js";
 import {
   lastCloseTimestamp,
   type FiredLine,
@@ -20,6 +23,7 @@ import { NotFoundError, type WriteEvent } from "./store.js";
 import { parsePullRequestRef } from "../planRegister/pullRequests.js";
 import {
   SUMMARY_MAX_WORDS,
+  type AcceptanceCheck,
   type CostSource,
   type Decision,
   type Node,
@@ -700,6 +704,7 @@ export function scopeOf(node: Node): string {
     parent: node.parent,
     repository: node.repository,
     fence: node.fence ?? null,
+    acceptanceCheck: node.acceptanceCheck ?? null,
     after: node.after,
     docs: node.docs,
   });
@@ -887,6 +892,12 @@ export interface CloseInput {
    * Refused when the name is not in the registry, or its resolved
    * `roles` omit `implementer`. */
   fence?: string | null;
+  /** The node's acceptance check, delivered at a `specify` step's
+   * close with status `closed`, as `fence`, `docs` and `next` are
+   * (P6-N006, child A1): null, or paths plus a command. Refused with
+   * nothing committed unless every path is provably disjoint from the
+   * node's fence. */
+  acceptanceCheck?: AcceptanceCheck | null;
   session?: string;
   /** The files or the report this task showcases (P5-N056): titles
    * and paths only, checked against the pull request's tree by the
@@ -1038,6 +1049,15 @@ export function closeTask(
     if (task.step === "specify" && input.fence !== undefined) {
       assertFenceAssignable(state, input.fence);
       node.fence = input.fence;
+    }
+    if (task.step === "specify" && input.acceptanceCheck !== undefined) {
+      node.acceptanceCheck = input.acceptanceCheck;
+    }
+    if (
+      task.step === "specify" &&
+      (input.fence !== undefined || input.acceptanceCheck !== undefined)
+    ) {
+      assertAcceptanceCheckDisjoint(state, node);
     }
     // A verification's questions go on the node it verified: its own
     // check node is done now, and hidden. Opened before `closeOut`, so
@@ -1204,6 +1224,11 @@ export interface AddInput {
    * name is not in the registry, or its resolved `roles` omit
    * `implementer`. */
   fence?: string | null;
+  /** The node's acceptance check, by paths and a command, or null (the
+   * default): a `break down` step may enter a child with one already
+   * set (P6-N006, child A1). Refused with nothing committed unless
+   * every path is provably disjoint from `fence`. */
+  acceptanceCheck?: AcceptanceCheck | null;
   /** The run's stop condition (docs/process/runs.md): refused with a
    * budgeted ancestor, naming it (P6-N010, criterion 6) — a brand new
    * node has no descendants yet to carry one of its own. */
@@ -1271,6 +1296,9 @@ export function addNode(
     done: null,
     note: input.note ?? null,
     ...(input.fence !== undefined ? { fence: input.fence } : {}),
+    ...(input.acceptanceCheck !== undefined
+      ? { acceptanceCheck: input.acceptanceCheck }
+      : {}),
     ...(input.budget !== undefined ? { budget: input.budget } : {}),
     ...(input.mergeRule !== undefined ? { mergeRule: input.mergeRule } : {}),
   };
@@ -1297,6 +1325,7 @@ export function addNode(
       }
     }
   }
+  assertAcceptanceCheckDisjoint(state, node);
   state.nodes.push(node);
   return {
     node,

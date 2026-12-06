@@ -8,6 +8,7 @@
  */
 
 import {
+  disjointnessFailure,
   matchesFencePattern,
   resolveFencePure,
   type ResolvedFence,
@@ -17,6 +18,7 @@ import {
   FENCE_NAME,
   type Fence,
   type FenceRole,
+  type Node,
   type State,
 } from "./schema.js";
 
@@ -71,6 +73,33 @@ export function assertFenceAssignable(
     throw new NotFoundError(
       `refused: fence ${fence}'s resolved roles (${resolved.roles.join(", ")}) omit implementer, the only role a close is checked against today. Nothing was committed.`,
     );
+  }
+}
+
+/** The disjointness rule's refusal (docs/plans/
+ * p6-n006-acceptance-check-on-a-node.md, The disjointness rule): when
+ * `node` carries both a fence and an acceptance check, every path of
+ * the latter must be provably disjoint from the former, or the write
+ * is refused, naming the path, the fence entry and that case 1 (an
+ * exclusion covering it) failed too — nothing committed. A node with
+ * no fence takes any acceptance check (case 9); called wherever either
+ * field is set: `node_add`, `node_update` and a `specify` step's
+ * `task_close`. */
+export function assertAcceptanceCheckDisjoint(state: State, node: Node): void {
+  const fence = node.fence ?? null;
+  const acceptanceCheck = node.acceptanceCheck ?? null;
+  if (fence === null || acceptanceCheck === null) return;
+  const resolved = resolveFence(state, fence);
+  for (const path of acceptanceCheck.paths) {
+    const failure = disjointnessFailure(path, resolved);
+    if (failure !== null) {
+      throw new NotFoundError(
+        `refused: ${failure.path} is not provably disjoint from fence ` +
+          `${fence}: not covered by an exclusion (case 1), and not ` +
+          `divergent from its include entry ${failure.fenceEntry} (case ` +
+          `2). Nothing was committed.`,
+      );
+    }
   }
 }
 
