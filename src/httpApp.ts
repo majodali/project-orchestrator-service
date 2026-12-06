@@ -114,6 +114,11 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       status: "ok",
       service: identity.service,
       version: identity.version,
+      // The build commit `service_identity` already answers (node
+      // P2-N229, criterion 15): a consumer repository's own check
+      // reads it here, unauthenticated, to run the version that wrote
+      // its plan rather than a hand-moved pin.
+      commit: identity.commit,
       // Last seen on any GitHub call, never a call of its own (node
       // P2-N179, criterion 5).
       githubRateLimit: describeLastSeenGithubRateLimit(),
