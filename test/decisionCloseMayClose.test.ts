@@ -4,7 +4,7 @@ import { createApp } from "../src/httpApp.js";
 import {
   ACKNOWLEDGE_ANSWER,
   REPORT_QUESTION_PREFIX,
-  RUN_NOW_ANSWER,
+  runNowAnswerFor,
 } from "../src/fire/decide.js";
 import { journalPathFor, StateStore } from "../src/model/store.js";
 import type { State } from "../src/model/schema.js";
@@ -46,7 +46,7 @@ function baseState(): State {
         id: "D001",
         node: "P1-N001",
         question: QUESTION,
-        options: [ACKNOWLEDGE_ANSWER, RUN_NOW_ANSWER],
+        options: [ACKNOWLEDGE_ANSWER, runNowAnswerFor("P1-N001")],
         default: ACKNOWLEDGE_ANSWER,
       }),
     ],
@@ -258,12 +258,12 @@ describe("decision_close under triager.mayClose", () => {
     const taskId = (opened.structuredContent as { taskId: string }).taskId;
     const result = await call(app, "decision_close", {
       decisionId: "D001",
-      chosen: RUN_NOW_ANSWER,
+      chosen: runNowAnswerFor("P1-N001"),
       session: "session_attached",
       task: taskId,
     });
     expect(result.isError).toBeUndefined();
     const d = stateAtHead(repo).decisions.find((x) => x.id === "D001")!;
-    expect(d.chosen).toBe(RUN_NOW_ANSWER);
+    expect(d.chosen).toBe(runNowAnswerFor("P1-N001"));
   });
 });

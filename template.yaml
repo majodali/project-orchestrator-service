@@ -987,6 +987,16 @@ Resources:
       RouteKey: "POST /view/{owner}/{repo}/node/{id}/operation"
       Target: !Sub "integrations/${McpIntegration}"
 
+  # node P5-N100 — the "Fire again" button: a journal-only write
+  # through src/fire/run.ts's runFireAgain, never
+  # orchestration/state.json, the same route shape as the four above.
+  ViewNodeFireAgainRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "POST /view/{owner}/{repo}/node/{id}/fire-again"
+      Target: !Sub "integrations/${McpIntegration}"
+
   # node P5-N056 — a showcase entry's own bytes, authenticated by its
   # own signed `{token}` segment rather than the view cookie
   # (src/view/viewAuth.ts's `signShowcaseToken` doc comment, criterion

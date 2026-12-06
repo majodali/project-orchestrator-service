@@ -263,7 +263,7 @@ describe("GET /view/<owner>/<repo>/api/node/<id>", () => {
     metRepo.heads.set("main", SHA_A);
     metRepo.setFile(SHA_A, "orchestration/state.json", stateJson(met));
     const { html: metHtml } = await get(appOver(metRepo), panelPath("P1-N004"));
-    expect(metHtml).toContain('data-verify-judgement="met"');
+    expect(metHtml).toContain('data-verify-status="passed"');
     expect(metHtml).toContain("T010");
 
     // Unmet: the rework is offered again, so the node stays verifying
@@ -299,14 +299,14 @@ describe("GET /view/<owner>/<repo>/api/node/<id>", () => {
       appOver(blockedRepo),
       panelPath("P1-N004"),
     );
-    expect(blockedHtml).toContain('data-verify-judgement="unmet"');
+    expect(blockedHtml).toContain('data-verify-status="failed"');
     expect(blockedHtml).toContain("T011");
     expect(blockedHtml).toContain("Criterion 3 was not met.");
   });
 
   it("says a node is not yet verified when it carries no check child", async () => {
     const { html } = await get(appOver(sampleRepo()), panelPath("P1-N002"));
-    expect(html).toContain('data-verify-judgement="none"');
+    expect(html).toContain('data-verify-status="none"');
   });
 
   it("carries the check child's own id as the verification's anchor, for the search box to land on (node P5-N088, criterion 3)", async () => {
@@ -725,7 +725,7 @@ describe("the node panel's pull request detail (P5-N036)", () => {
     const criteriaHtml = html.slice(criteriaAt, criteriaEnd);
     expect(criteriaHtml).toContain("data-panel-pull-requests");
     expect(criteriaHtml).toContain(`data-pull-request="${PASSING}"`);
-    expect(criteriaHtml).toContain("data-verify-judgement");
+    expect(criteriaHtml).toContain("data-verify-status");
     // No longer duplicated inside the folded tasks section.
     const tasksAt = html.indexOf("<details data-panel-tasks>");
     const tasksEnd = html.indexOf("</details>", tasksAt);

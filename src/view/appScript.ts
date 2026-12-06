@@ -1125,6 +1125,32 @@ export const VIEW_APP_SCRIPT = `(function () {
     }
   }
 
+  // Node P5-N100, criterion 1: the plain word a fresh render would
+  // carry in the row's own title attribute, mirroring
+  // ../model/check.js's VERIFICATION_STATUS_LABEL.
+  var VERIFY_STATUS_LABEL = {
+    waiting: "waiting for a reviewer",
+    reviewing: "being reviewed",
+    failed: "failed",
+    passed: "passed",
+  };
+
+  /** This row's own "data-verify-status" and its plain-word title
+   * (node P5-N100, criterion 1), kept in step with a fresh render's
+   * own attribute; removed once the skeleton answers none. */
+  function patchVerifyStatus(row, n) {
+    if (n.verifyStatus) {
+      row.setAttribute("data-verify-status", n.verifyStatus);
+      row.setAttribute(
+        "title",
+        VERIFY_STATUS_LABEL[n.verifyStatus] || n.verifyStatus,
+      );
+    } else {
+      row.removeAttribute("data-verify-status");
+      row.removeAttribute("title");
+    }
+  }
+
   /** Patches one row's always-present fields (mark, title) from its
    * skeleton entry, together with the marks the owner's attention and
    * D222's quasi-status depend on, and its own decision count
@@ -1140,6 +1166,7 @@ export const VIEW_APP_SCRIPT = `(function () {
     patchOwnQuasi(row, n);
     patchDecisionCount(row, n);
     patchAttention(row, n);
+    patchVerifyStatus(row, n);
   }
 
   /** Fetches the skeleton and patches the rendered rows against it in

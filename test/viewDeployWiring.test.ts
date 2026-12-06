@@ -77,10 +77,11 @@ describe("V18 — the template", () => {
         // P5-N051 for "Discuss with the assistant"'s own
         // write-shaped POST route, P5-N056 for a showcase entry's
         // own bytes, P6-N011 for the live page's background focus
-        // post and the owner's attention and reverted marks, and
-        // P2-N234 for the operations allowlist's own route.
+        // post and the owner's attention and reverted marks, P2-N234
+        // for the operations allowlist's own route, and P5-N100 for
+        // the "Fire again" button's own route.
         expect(key).toMatch(
-          /^(GET \/view|GET \/view\/sign-in|POST \/view\/sign-in|GET \/view\/node\/\{nodeId\}|GET \/view\/task\/\{taskId\}|GET \/view\/app\.js|GET \/view\/version|GET \/view\/go|POST \/view\/\{owner\}\/\{repo\}\/decision\/\{id\}\/close|POST \/view\/\{owner\}\/\{repo\}\/decision\/\{id\}\/discuss|POST \/view\/\{owner\}\/\{repo\}\/node\/\{id\}\/action|POST \/view\/\{owner\}\/\{repo\}\/node\/\{id\}\/operation|POST \/view\/\{owner\}\/\{repo\}\/focus|POST \/view\/\{owner\}\/\{repo\}\/node\/\{id\}\/attention|POST \/view\/\{owner\}\/\{repo\}\/node\/\{id\}\/reverted|GET \/view\/\{proxy\+\}|GET \/view\/\{owner\}\/\{repo\}|GET \/view\/\{owner\}\/\{repo\}\/node\/\{id\}|GET \/view\/\{owner\}\/\{repo\}\/task\/\{id\}|GET \/view\/\{owner\}\/\{repo\}\/version|GET \/view\/\{owner\}\/\{repo\}\/api\/node\/\{id\}|GET \/view\/\{owner\}\/\{repo\}\/api\/changed-since\/\{sha\}|GET \/view\/\{owner\}\/\{repo\}\/api\/tree|GET \/view\/\{owner\}\/\{repo\}\/showcase\/\{taskId\}\/\{token\}\/\{path\+\})$/,
+          /^(GET \/view|GET \/view\/sign-in|POST \/view\/sign-in|GET \/view\/node\/\{nodeId\}|GET \/view\/task\/\{taskId\}|GET \/view\/app\.js|GET \/view\/version|GET \/view\/go|POST \/view\/\{owner\}\/\{repo\}\/decision\/\{id\}\/close|POST \/view\/\{owner\}\/\{repo\}\/decision\/\{id\}\/discuss|POST \/view\/\{owner\}\/\{repo\}\/node\/\{id\}\/action|POST \/view\/\{owner\}\/\{repo\}\/node\/\{id\}\/operation|POST \/view\/\{owner\}\/\{repo\}\/focus|POST \/view\/\{owner\}\/\{repo\}\/node\/\{id\}\/attention|POST \/view\/\{owner\}\/\{repo\}\/node\/\{id\}\/reverted|POST \/view\/\{owner\}\/\{repo\}\/node\/\{id\}\/fire-again|GET \/view\/\{proxy\+\}|GET \/view\/\{owner\}\/\{repo\}|GET \/view\/\{owner\}\/\{repo\}\/node\/\{id\}|GET \/view\/\{owner\}\/\{repo\}\/task\/\{id\}|GET \/view\/\{owner\}\/\{repo\}\/version|GET \/view\/\{owner\}\/\{repo\}\/api\/node\/\{id\}|GET \/view\/\{owner\}\/\{repo\}\/api\/changed-since\/\{sha\}|GET \/view\/\{owner\}\/\{repo\}\/api\/tree|GET \/view\/\{owner\}\/\{repo\}\/showcase\/\{taskId\}\/\{token\}\/\{path\+\})$/,
         );
       }
     }
