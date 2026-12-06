@@ -1721,6 +1721,14 @@ export function registerStateTools(
               "task, while an open execute task stands on this node: the " +
               "fence is not the worker's to widen.",
           ),
+        acceptanceCheck: nodeSchema.shape.acceptanceCheck.describe(
+          "The node's acceptance check — paths and a command — or null to " +
+            "clear it. Counts as the node's scope. Refused, naming the task, " +
+            "while an open execute or verify task stands on this node: the " +
+            "oracle is not the worker's or the reviewer's to edit. Refused, " +
+            "naming the path and the fence entry, unless every path is " +
+            "provably disjoint from the node's fence.",
+        ),
         note: z.string().nullable().optional(),
         after: z
           .array(nodeId)
@@ -2919,6 +2927,13 @@ export function registerStateTools(
               "the name is not in the registry, or its resolved roles omit " +
               "implementer.",
           ),
+        acceptanceCheck: nodeSchema.shape.acceptanceCheck.describe(
+          "What a `specify` step closing `closed` delivers as the node's " +
+            "acceptance check, by paths and a command, as it delivers " +
+            "`fence`, `docs` and `next`. Refused, naming the path and the " +
+            "fence entry, unless every path is provably disjoint from the " +
+            "node's fence.",
+        ),
         branch: z
           .string()
           .min(1)
@@ -3593,6 +3608,12 @@ export function registerStateTools(
               "implementer. For a break down step entering a child specified " +
               "with its fence already set.",
           ),
+        acceptanceCheck: nodeSchema.shape.acceptanceCheck.describe(
+          "The node's acceptance check — paths and a command — for a break " +
+            "down step entering a child with one already set. Refused, " +
+            "naming the path and the fence entry, unless every path is " +
+            "provably disjoint from `fence`.",
+        ),
         budget: nodeSchema.shape.budget.describe(
           "The run's stop condition. Refused with a budgeted ancestor, naming it.",
         ),

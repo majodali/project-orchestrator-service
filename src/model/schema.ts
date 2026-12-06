@@ -124,6 +124,36 @@ const fenceName = z
 export const FENCE_ROLES = ["planner", "implementer", "reviewer"] as const;
 export type FenceRole = (typeof FENCE_ROLES)[number];
 
+/** An `acceptanceCheck` path's syntax: the fence's own
+ * (`fencePatternProblem`), narrowed by refusing a leading `!` — an
+ * acceptance check carries no exclusions, so the disjointness rule
+ * has one side to read (docs/plans/p6-n006-acceptance-check-on-a-node.md,
+ * The field). */
+export function acceptanceCheckPathProblem(pattern: string): string | null {
+  if (pattern.startsWith("!")) {
+    return `a pattern must not start with !: an acceptance check carries no exclusions (${pattern})`;
+  }
+  return fencePatternProblem(pattern);
+}
+
+const acceptanceCheckPath = z.string().superRefine((value, ctx) => {
+  const problem = acceptanceCheckPathProblem(value);
+  if (problem !== null) ctx.addIssue({ code: "custom", message: problem });
+});
+
+/** A node's `acceptanceCheck` (the plan, The field): `paths`, 1 to 100
+ * patterns in the fence's syntax with no leading `!`; `command`, one
+ * command line, 1 to 500 characters, run complete as written from the
+ * root of a checkout of the node's repository, the reviewer adding no
+ * argument; `note`, optional, at most 500 characters, what the output
+ * means. */
+export const acceptanceCheckSchema = z.object({
+  paths: z.array(acceptanceCheckPath).min(1).max(100),
+  command: z.string().min(1).max(500),
+  note: z.string().min(1).max(500).nullable().optional(),
+});
+export type AcceptanceCheck = z.infer<typeof acceptanceCheckSchema>;
+
 export const nodeSchema = z.object({
   id: nodeId,
   kind: z.enum(NODE_KINDS).default("work"),
@@ -148,6 +178,13 @@ export const nodeSchema = z.object({
    * `node_update`; counts as the node's scope. Absent reads as null,
    * and nothing migrates the file (`.optional()` with no default). */
   fence: fenceName.nullable().optional(),
+  /** A node's acceptance check (docs/plans/
+   * p6-n006-acceptance-check-on-a-node.md, The field): null, or paths
+   * plus a command, the reviewer's own, never the service's. Written
+   * at the specify close, and by `node_add` and `node_update`; counts
+   * as the node's scope, like `fence`. Absent reads as null, and
+   * nothing migrates the file (`.optional()` with no default). */
+  acceptanceCheck: acceptanceCheckSchema.nullable().optional(),
   /** Nodes this one waits for. Sibling order implies nothing. */
   after: z.array(nodeId),
   hold: holdSchema.nullable(),

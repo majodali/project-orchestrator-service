@@ -1093,6 +1093,13 @@ describe("the claim and the close-out", () => {
     expect(scopeOf({ ...a, fence: "f1" })).not.toBe(scopeOf(a));
     expect(scopeOf({ ...a, fence: null })).toBe(scopeOf(a));
   });
+
+  it("counts a node's acceptanceCheck as its scope too (P6-N006, child A1, criterion 3)", () => {
+    const a = node({ id: "P1-N001", title: "A node", stage: "specified" });
+    const ac = { paths: ["src/**"], command: "npm test" };
+    expect(scopeOf({ ...a, acceptanceCheck: ac })).not.toBe(scopeOf(a));
+    expect(scopeOf({ ...a, acceptanceCheck: null })).toBe(scopeOf(a));
+  });
 });
 
 describe("the way a task was taken (P5-N010)", () => {
