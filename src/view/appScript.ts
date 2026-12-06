@@ -196,7 +196,7 @@ export const VIEW_APP_SCRIPT = `(function () {
   var POLL_MS = ${POLL_MS};
   var ACTION_TIMEOUT_MS = ${ACTION_TIMEOUT_MS};
   var TEXT_FIELDS = 'input[type="text"], input:not([type]), textarea';
-  var ACTION_FORMS = "form.decide, form.act, form.discuss";
+  var ACTION_FORMS = "form.decide, form.act, form.discuss, form.operate";
 
   function isLive() {
     var header = document.querySelector("header[data-live]");
@@ -1490,6 +1490,14 @@ export const VIEW_APP_SCRIPT = `(function () {
       var button = form.querySelector('button[type="submit"]');
       if (button && label) button.textContent = label;
       showActionStatus(form, data.discuss.message, !data.discuss.posted);
+    }
+    // An operation (node P2-N234): the same shape as "Discuss with the
+    // assistant" above — never a page or a panel to replace, since the
+    // call writes no state, only the journal.
+    if (data.operation && form) {
+      var opButton = form.querySelector('button[type="submit"]');
+      if (opButton && label) opButton.textContent = label;
+      showActionStatus(form, data.operation.message, !data.operation.started);
     }
   }
 

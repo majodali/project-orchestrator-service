@@ -680,6 +680,29 @@ describe("the tree page", () => {
     );
     expect(html).not.toContain("data-merge-watch-failures");
   });
+
+  it("carries the rerun-failed-run button for the run its own failing check names (node P2-N234)", async () => {
+    const { html } = await get(
+      appOver(failedWatchRepo()),
+      `/view/${OWNER}/${REPO}`,
+    );
+    expect(html).toContain('data-operation="rerun-failed-run"');
+    expect(html).toContain('data-run="9"');
+    expect(html).toContain(
+      `action="/view/${OWNER}/${REPO}/node/P1-N002/operation"`,
+    );
+  });
+
+  it("names the run's own repository in the button, not the page's project, when they differ (node P2-N234 rework)", async () => {
+    const { html } = await get(
+      appOver(failedWatchRepo()),
+      `/view/${OWNER}/${REPO}`,
+    );
+    expect(WATCH_REPO).not.toBe(`${OWNER}/${REPO}`);
+    expect(html).toContain(
+      `<input type="hidden" name="repository" value="${WATCH_REPO}">`,
+    );
+  });
 });
 
 describe("the highlights panel (P5-N052)", () => {
@@ -1327,6 +1350,26 @@ describe("the node page", () => {
     const sectionAt = html.indexOf("data-merge-watch-failures");
     expect(sectionAt).toBeGreaterThan(headerEnd);
     expect(sectionAt).toBeLessThan(html.indexOf("<main data-node-main"));
+  });
+
+  it("carries the rerun-failed-run button on the decision D100 opened, not only on the report (node P2-N234)", async () => {
+    const repo = failedWatchRepo();
+    const { html } = await get(
+      appOver(repo),
+      `/view/${OWNER}/${REPO}/node/P1-N002`,
+    );
+    const decisionRow = all(html, "data-decision").find((t) =>
+      t.includes("D100"),
+    )!;
+    expect(decisionRow).toContain("Rerun run 9");
+    const decisionStart = html.indexOf('data-decision="D100"');
+    const decisionSection = html.slice(
+      decisionStart,
+      html.indexOf("</li>", decisionStart),
+    );
+    expect(decisionSection).toContain(
+      `<input type="hidden" name="repository" value="${WATCH_REPO}">`,
+    );
   });
 
   it("shows nothing on a node the failed watch does not name, or once the owner has answered it", async () => {

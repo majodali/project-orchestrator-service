@@ -37,6 +37,8 @@ import { GithubAppPullRequestDetails } from "./pullRequestDetails.js";
 import type { PullRequestDetails } from "./pullRequestDetails.js";
 import { GithubAppPreviewDispatch } from "./previewDispatch.js";
 import type { PreviewDispatch } from "./previewDispatch.js";
+import { GithubAppRerunFailedRun } from "./rerunFailedRun.js";
+import type { RerunFailedRun } from "./rerunFailedRun.js";
 import { GithubAppRegisterFetcher } from "./registerFetcher.js";
 import type { CommitReader, RegisterFetcher } from "./registerFetcher.js";
 import { GithubAppShowcaseFiles } from "./showcaseFiles.js";
@@ -241,6 +243,31 @@ export function getDefaultPreviewDispatch(
   return dispatch;
 }
 
+const rerunFailedRunCache = new Map<string, GithubAppRerunFailedRun>();
+
+/** The rerun-failed-run operation's dispatcher for one repository
+ * (node P2-N234): its own App token, cached the same way as the
+ * preview dispatcher above. */
+export function getDefaultRerunFailedRun(
+  owner: string,
+  repo: string,
+  env: NodeJS.ProcessEnv = process.env,
+): RerunFailedRun {
+  const key = repoKey(owner, repo);
+  const cached = rerunFailedRunCache.get(key);
+  if (cached) return cached;
+  const result = loadGithubAppConfig(env);
+  if (!result.ok) {
+    throw new GithubAppNotConfiguredError(result.missing);
+  }
+  const dispatch = new GithubAppRerunFailedRun(
+    sharedTokenProvider(owner, repo, result.config),
+    instrumentedFetch,
+  );
+  rerunFailedRunCache.set(key, dispatch);
+  return dispatch;
+}
+
 const writerCache = new Map<string, GithubAppGitWriter>();
 
 /** The writer the state store commits through, for one repository:
@@ -373,6 +400,7 @@ export function resetDefaultRegisterFetcherForTests(): void {
   pullRequestsCache.clear();
   pullRequestDetailsCache.clear();
   previewDispatchCache.clear();
+  rerunFailedRunCache.clear();
   checksCache.clear();
   tokenProviders.clear();
   showcaseFilesSingleton = null;

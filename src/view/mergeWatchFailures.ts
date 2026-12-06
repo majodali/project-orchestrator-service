@@ -66,3 +66,24 @@ export function failedWatchesForNode(
 ): FailedWatch[] {
   return watches.filter((w) => w.node === nodeId);
 }
+
+/** A GitHub Actions run id embedded in a check's `details_url`
+ * (P2-N223, C2): every such URL names the run that produced the check
+ * as `.../actions/runs/<id>/…`. */
+const RUN_ID_IN_URL = /\/actions\/runs\/(\d+)(?:[/?]|$)/;
+
+/** The distinct run ids among a failed watch's own named checks (node
+ * P2-N234): a check with no `detailsUrl`, or one that does not match
+ * the shape above, contributes none. Several failing checks from the
+ * same push can span more than one workflow run, so this can answer
+ * more than one id — one `rerun-failed-run` button per id, never a
+ * free command. */
+export function runIdsOf(watch: FailedWatch): string[] {
+  const ids = new Set<string>();
+  for (const f of watch.failing) {
+    if (!f.detailsUrl) continue;
+    const m = RUN_ID_IN_URL.exec(f.detailsUrl);
+    if (m) ids.add(m[1]!);
+  }
+  return [...ids];
+}
