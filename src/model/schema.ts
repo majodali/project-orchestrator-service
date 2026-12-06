@@ -309,6 +309,11 @@ export const taskSchema = z.object({
    * with none, or on any other step. Neither passes nor fails the
    * verification. */
   findings: z.lazy(() => findingsSchema).optional(),
+  /** What a verify close's command printed, on a node with an
+   * acceptance check (docs/plans/p6-n006-acceptance-check-on-a-node.md,
+   * The refusals at two closes): written only by `task_close` on a
+   * `verify` step; absent on a task with none, or on any other step. */
+  acceptance: z.lazy(() => acceptanceRecordSchema).optional(),
 });
 export type Task = z.infer<typeof taskSchema>;
 
@@ -382,6 +387,34 @@ export type FindingEntry = z.infer<typeof findingEntrySchema>;
 export const findingsSchema = z
   .array(findingEntrySchema)
   .max(FINDING_MAX_ENTRIES);
+
+/** At most this many characters a verify close's `acceptance.output`
+ * is stored whole (docs/plans/p6-n006-acceptance-check-on-a-node.md,
+ * The refusals at two closes); over that, the first and last
+ * `ACCEPTANCE_OUTPUT_KEEP_CHARS` are kept and the middle replaced by
+ * one line counting what was dropped. */
+export const ACCEPTANCE_OUTPUT_BOUND_CHARS = 8000;
+
+/** How many characters are kept at each end of an over-bound
+ * acceptance output. */
+export const ACCEPTANCE_OUTPUT_KEEP_CHARS = 4000;
+
+/** Over this many characters, a verify close's `acceptance.output` is
+ * refused outright rather than bounded. */
+export const ACCEPTANCE_OUTPUT_MAX_CHARS = 200000;
+
+/** A verify close's acceptance record (docs/plans/
+ * p6-n006-acceptance-check-on-a-node.md, The refusals at two closes):
+ * `command`, what the reviewer ran, checked character-identical to
+ * the node's `acceptanceCheck.command`; `exitCode`, recorded and read
+ * by nothing; `output`, standard output and standard error in the
+ * order they arrived, at least one character, bounded at close. */
+export const acceptanceRecordSchema = z.object({
+  command: z.string().min(1),
+  exitCode: z.number().int(),
+  output: z.string().min(1),
+});
+export type AcceptanceRecord = z.infer<typeof acceptanceRecordSchema>;
 
 export const decisionSchema = z.object({
   id: decisionId,
