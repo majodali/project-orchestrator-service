@@ -301,6 +301,12 @@ export const PAGE_CSS = [
   // clipping only while a list is actually open, past band1's 40px cap.
   ".chip-wrap{position:relative}",
   ".chip-list{position:absolute;top:100%;left:0;z-index:2;margin:4px 0 0;padding:4px 0;list-style:none;background:var(--card);border:1px solid var(--line);border-radius:8px;max-height:min(320px,70vh);overflow:auto;min-width:200px;max-width:min(320px,calc(100vw - 24px))}",
+  // A chip past the middle of a narrow viewport opens a list that
+  // would run past the right edge anchored at `left:0`; appScript.ts
+  // measures that at open and adds this class instead of a style
+  // attribute, which the CSP above would block (criterion 4, phone
+  // width).
+  ".chip-list.chip-list--flip{left:auto;right:0}",
   ".chip-list[hidden]{display:none}",
   ".chip-list li{padding:0}",
   ".chip-list button.linklike{display:block;width:100%;text-align:left;padding:6px 10px;white-space:normal}",

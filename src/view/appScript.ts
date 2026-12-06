@@ -885,6 +885,19 @@ export const VIEW_APP_SCRIPT = `(function () {
     }
   }
 
+  /** Flips a just-opened list from its default \`left:0\` to anchor on
+   * the chip's own right edge instead, when \`left:0\` would run the
+   * list past the viewport's right edge — a narrow phone screen, a
+   * chip past the middle of band 1 (criterion 4). A class, never a
+   * style attribute, which the page's CSP would block. */
+  function positionChipList(list) {
+    list.classList.remove("chip-list--flip");
+    var vw = document.documentElement.clientWidth || window.innerWidth;
+    if (list.getBoundingClientRect().right > vw) {
+      list.classList.add("chip-list--flip");
+    }
+  }
+
   function toggleChipList(button) {
     var wrap = button.closest("[data-chip-wrap]");
     var list = wrap ? wrap.querySelector("[data-chip-list]") : null;
@@ -892,6 +905,7 @@ export const VIEW_APP_SCRIPT = `(function () {
     if (list.hasAttribute("hidden")) {
       closeOtherChipLists(list);
       list.removeAttribute("hidden");
+      positionChipList(list);
       button.setAttribute("aria-expanded", "true");
     } else {
       closeChipList(list);
