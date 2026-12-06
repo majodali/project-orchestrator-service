@@ -31,20 +31,31 @@ export interface Fire429Line {
 /** Written for a fire whose `fired` line went on to answer no session
  * at all (P2-N154, criterion 1): the call failed with something other
  * than the 429 `Fire429Line` already covers, or it answered 2xx with
- * no session identifier. Tied to its `fired` line the same way
- * `FiredSessionLine` is, by `ts`, `node`, `step` and `task` — the two
- * lines are mutually exclusive outcomes of the same fire. */
+ * no session identifier. `session-unconfirmed` (P2-N252, criterion 1)
+ * is the one case the endpoint did answer a session for: the write
+ * that would have tied it to this fire (`appendFiredSessionWithRetry`,
+ * `src/fire/run.ts`) failed on both its attempts, so this line is the
+ * only trace of that fire's outcome — the live journal's own evidence
+ * (several `fired` lines with neither a `fired-session` nor a
+ * `fire-no-session` line, and zero `fire-no-session` lines in the
+ * month: the failure was silent, logged only to the function's own
+ * logs, before this line existed). Tied to its `fired` line the same
+ * way `FiredSessionLine` is, by `ts`, `node`, `step` and `task` — the
+ * two lines are mutually exclusive outcomes of the same fire. */
 export interface FireNoSessionLine {
   readonly ts: string;
   readonly node: string;
   readonly step: string;
   readonly task: string;
-  readonly reason: "call-failed" | "no-session-id";
+  readonly reason: "call-failed" | "no-session-id" | "session-unconfirmed";
   /** The call's HTTP status, when the failure was one; null for
-   * `no-session-id`, whose call answered 2xx. */
+   * `no-session-id` and `session-unconfirmed`, whose call answered
+   * 2xx. */
   readonly status: number | null;
   /** Bounded the same way `src/fire/client.ts`'s `safeText` bounds a
-   * response body: never the full body, never a token. */
+   * response body: never the full body, never a token. For
+   * `session-unconfirmed`, names the session the endpoint answered,
+   * so a human reading the journal can still find it. */
   readonly detail: string;
 }
 
@@ -377,7 +388,9 @@ export function parseJournal(text: string): ParsedJournal {
       isString(obj.node) &&
       isString(obj.step) &&
       isString(obj.task) &&
-      (obj.reason === "call-failed" || obj.reason === "no-session-id") &&
+      (obj.reason === "call-failed" ||
+        obj.reason === "no-session-id" ||
+        obj.reason === "session-unconfirmed") &&
       (obj.status === null || typeof obj.status === "number") &&
       isString(obj.detail)
     ) {

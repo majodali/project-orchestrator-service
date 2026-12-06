@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Hono } from "hono";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createApp } from "../src/httpApp.js";
+import { createApp, mcpFaultResponse } from "../src/httpApp.js";
 import { githubRateLimitTrackerForTests } from "../src/planRegister/defaultFetcher.js";
 import { getServiceIdentity } from "../src/serviceInfo.js";
 
@@ -320,5 +321,46 @@ describe("POST /mcp — a misconfigured project list (P2-N054, criterion 4)", ()
     const body = (await res.json()) as { reason: string };
     expect(body.reason).toContain("majodali/project-orchestrator");
     expect(body.reason).toContain("majodali/methodology-tools");
+  });
+});
+
+describe("mcpFaultResponse (P2-N252, criterion 2)", () => {
+  /** A fault that escapes the MCP SDK's own `tools/call` dispatch —
+   * never a tool's own error, which `src/stateTools.ts`'s `run` and
+   * the SDK's own handler around it already catch and answer as a
+   * worded `CallToolResult` — would otherwise fall through to Hono's
+   * default `errorHandler`, which answers the bare text "Internal
+   * Server Error" at 500: the exact fault D581 records task_open
+   * answering twice for P2-N250. This is the one place that fault can
+   * still be reproduced directly, without reproducing whatever
+   * transport- or runtime-level trigger reached it live. */
+  it("answers a JSON-RPC error body at 200, never a bare 500", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const app = new Hono();
+    app.get("/boom", (c) => mcpFaultResponse(c, new Error("transport fault")));
+    const res = await app.request("/boom");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      jsonrpc: string;
+      id: null;
+      error: { code: number; message: string };
+    };
+    expect(body.jsonrpc).toBe("2.0");
+    expect(body.id).toBeNull();
+    expect(body.error.code).toBe(-32603);
+    expect(body.error.message).toContain("transport fault");
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    errorSpy.mockRestore();
+  });
+
+  it("answers the same way for a non-Error throw", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const app = new Hono();
+    app.get("/boom", (c) => mcpFaultResponse(c, "a plain string fault"));
+    const res = await app.request("/boom");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { error: { message: string } };
+    expect(body.error.message).toContain("a plain string fault");
+    errorSpy.mockRestore();
   });
 });

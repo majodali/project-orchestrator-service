@@ -25,7 +25,12 @@
  *                   shape a buffered Lambda-proxy response can carry.
  *                   The tools read and write orchestration/state.json
  *                   of the resolved project's repository through the
- *                   GitHub App (src/stateTools.ts).
+ *                   GitHub App (src/stateTools.ts). A fault that
+ *                   escapes the SDK's own `tools/call` dispatch —
+ *                   never a tool's own error, always caught and
+ *                   answered as a worded refusal — answers a JSON-RPC
+ *                   error body at 200, never Hono's bare "Internal
+ *                   Server Error" at 500 (`mcpFaultResponse`, P2-N252).
  *   GET  /view/sign-in, POST /view/sign-in, GET /view, GET /view/node/*,
  *   GET  /view/task/*
  *                 — the web view: server-rendered pages of the state
@@ -77,6 +82,37 @@ export interface CreateAppOptions {
   /** Test-only: the webhook route's project list, marker and secret
    * (src/webhook/route.ts). */
   webhook?: WebhookOptions;
+}
+
+/**
+ * What `/mcp/:owner/:repo` answers when something escapes the MCP
+ * SDK's own `tools/call` dispatch, which already catches a tool's own
+ * errors (`src/stateTools.ts`'s `run`, and the SDK's own handler
+ * around it) and answers them as a worded `CallToolResult` — never
+ * thrown this far (P2-N252, criterion 2). Anything that still reaches
+ * here is a transport- or protocol-level fault, not a tool's business
+ * logic: a Lambda timeout mid-request (`template.yaml`'s 29-second
+ * `Timeout`, tight for a `verify` claim's own sequential GitHub reads),
+ * or a fault inside the SDK or the transport itself. Unhandled, Hono's
+ * own default `errorHandler` (`node_modules/hono/dist/hono-base.js`)
+ * answers the bare text "Internal Server Error" at 500 — the exact
+ * fault a fired session hit calling `task_open` for P2-N250 (D581):
+ * answered HTTP 500 twice with no word a caller could read or act on.
+ * This answers instead a JSON-RPC error body a caller can read, at
+ * 200, so no caller ever sees a bare 500 from this route. Exported so
+ * a test can call it directly, without reproducing the exact fault
+ * that reaches it. */
+export function mcpFaultResponse(c: Context, err: unknown): Response {
+  const message = err instanceof Error ? err.message : String(err);
+  console.error("mcp request failed:", message);
+  return c.json(
+    {
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32603, message: `internal error: ${message}` },
+    },
+    200,
+  );
 }
 
 /** The invoked Lambda qualifier, for `service_identity`; undefined
@@ -179,6 +215,8 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     await server.connect(transport);
     try {
       return await transport.handleRequest(c.req.raw);
+    } catch (err) {
+      return mcpFaultResponse(c, err);
     } finally {
       await transport.close();
       await server.close();

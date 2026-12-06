@@ -128,16 +128,17 @@ function describeCallFailure(err: unknown): {
   return { status: null, detail: boundedDetail(message) };
 }
 
-/** Writes the one line that tells a call failure or a sessionless
- * answer apart from an ordinary bare attempt (P2-N154, criterion 1):
- * tied to the `fired` line already written by `ts`, `node`, `step` and
- * `task`, the same way `fired-session` is. */
+/** Writes the one line that tells a call failure, a sessionless
+ * answer, or a session the journal never recorded, apart from an
+ * ordinary bare attempt (P2-N154, criterion 1; the third reason,
+ * P2-N252, criterion 1): tied to the `fired` line already written by
+ * `ts`, `node`, `step` and `task`, the same way `fired-session` is. */
 async function writeFireNoSessionLine(
   store: StateStore,
   attempt: FireAttempt,
   firedTs: string,
   outcome: {
-    reason: "call-failed" | "no-session-id";
+    reason: "call-failed" | "no-session-id" | "session-unconfirmed";
     status: number | null;
     detail: string;
   },
@@ -162,12 +163,22 @@ async function writeFireNoSessionLine(
  * failure (P2-N154, criterion 2) — not only the `GitConflictError`
  * `appendJournalLine` itself already retries internally, but a second,
  * independent attempt on top of that. If both attempts fail, the
- * endpoint's answer — the session id and URL it gave — is logged
- * rather than lost: the service holds no state of its own to recover
- * it from otherwise. A later `task_next` from that session then finds
- * no `fired-session` line to match against `matchFiredFor`
- * (ledger.ts) and falls back to tree order, same as any unmatched
- * candidate (docs/process/how-we-work.md, The task loop). */
+ * endpoint's own answer is no longer only logged and lost (P2-N252,
+ * criterion 1 and 3): the live journal showed several `fired` lines
+ * with neither a `fired-session` nor a `fire-no-session` line after
+ * them, and zero `fire-no-session` lines in the same month — the only
+ * trace this double failure left was the function's own logs, which
+ * the plan holds none of. A `fire-no-session` line with reason
+ * `session-unconfirmed` now stands in its place, naming the session
+ * the endpoint did answer, so a human reading the journal can still
+ * find it, and `decideFires` (fire/decide.ts) treats the fire as
+ * already answered rather than waiting `checkAfterMinutes` to find
+ * out — the same bypass `call-failed` and `no-session-id` already
+ * get. A later `task_next` from that session still finds no
+ * `fired-session` line to match against `matchFiredFor` (ledger.ts)
+ * and falls back to tree order, same as any unmatched candidate
+ * (docs/process/how-we-work.md, The task loop); naming the session
+ * here does not fix that match, only the record of what happened. */
 async function appendFiredSessionWithRetry(
   store: StateStore,
   attempt: FireAttempt,
@@ -193,12 +204,24 @@ async function appendFiredSessionWithRetry(
       return;
     } catch (err) {
       if (attemptNo === 1) {
-        console.error(
-          `fire: fired-session append failed twice for ${attempt.node.id} ` +
-            `${attempt.step} (session ${response.claudeCodeSessionId}, ` +
-            `${response.claudeCodeSessionUrl}): ` +
-            `${err instanceof Error ? err.message : String(err)}`,
-        );
+        const message = `fire: fired-session append failed twice for ${attempt.node.id} ${attempt.step} (session ${response.claudeCodeSessionId}, ${response.claudeCodeSessionUrl}): ${err instanceof Error ? err.message : String(err)}`;
+        console.error(message);
+        try {
+          await writeFireNoSessionLine(store, attempt, firedTs, {
+            reason: "session-unconfirmed",
+            status: null,
+            detail: boundedDetail(
+              `the endpoint answered session ${response.claudeCodeSessionId} ` +
+                `(${response.claudeCodeSessionUrl}), but the journal append ` +
+                `failed twice: ${err instanceof Error ? err.message : String(err)}`,
+            ),
+          });
+        } catch (writeErr) {
+          console.error(
+            `fire: fire-no-session fallback also failed for ${attempt.node.id} ${attempt.step}: ` +
+              `${writeErr instanceof Error ? writeErr.message : String(writeErr)}`,
+          );
+        }
       }
     }
   }
