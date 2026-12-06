@@ -105,7 +105,7 @@ function failedWatchRepo(opts: { answered?: boolean } = {}): FakeRepository {
         failing: [
           {
             name: "CI",
-            detailsUrl: `https://github.com/${WATCH_REPO}/actions/runs/9`,
+            detailsUrl: `https://github.com/${WATCH_REPO}/actions/runs/9/job/99`,
           },
         ],
       }),
@@ -654,6 +654,18 @@ describe("the tree page", () => {
     const sectionAt = html.indexOf("data-merge-watch-failures");
     expect(sectionAt).toBeGreaterThan(headerEnd);
     expect(sectionAt).toBeLessThan(html.indexOf('data-band="work"'));
+  });
+
+  it("names the run and links its own summary page, not the failing check's job page (P2-N235, criterion 5)", async () => {
+    const { html } = await get(
+      appOver(failedWatchRepo()),
+      `/view/${OWNER}/${REPO}`,
+    );
+    const lines = all(html, "data-merge-watch-failed");
+    expect(lines[0]).toContain("run #9");
+    expect(html).toContain(
+      `href="https://github.com/${WATCH_REPO}/actions/runs/9"`,
+    );
   });
 
   it("shows no merge-watch-failed section when there is no open report", async () => {

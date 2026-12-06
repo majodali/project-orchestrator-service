@@ -224,7 +224,7 @@ describe("POST /mcp/:owner/:repo — several projects (P2-N054)", () => {
     );
   });
 
-  it("refuses the bare /mcp path with no project segment, naming that a project path is required (P2-N059)", async () => {
+  it("refuses the bare /mcp path with no project segment, naming the current address, that the called one is retired, and to stop and tell the person (P2-N059, P2-N230 criterion 7)", async () => {
     const app = createApp();
     const res = await app.request(
       mcpRequest(
@@ -234,8 +234,11 @@ describe("POST /mcp/:owner/:repo — several projects (P2-N054)", () => {
       ),
     );
     expect(res.status).toBe(404);
-    const body = (await res.json()) as { reason: string };
-    expect(body.reason).toContain("a project path is required");
+    const body = (await res.json()) as { error: string; reason: string };
+    expect(body.error).toBe("retired");
+    expect(body.reason).toContain("/mcp/<owner>/<repo>");
+    expect(body.reason).toContain("retired");
+    expect(body.reason).toContain("Stop and tell the person");
     expect(body.reason).not.toContain("test-token-123");
     expect(body.reason).not.toContain("methodology-tools");
     expect(body.reason).not.toContain("project-orchestrator");

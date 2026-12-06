@@ -11,10 +11,50 @@ Authorization Reference citations, the `CloudFormationSamTransform` and
 function-URL findings, and the two genuine `Resource: "*"` cases); this
 document only states what differs and why.
 
+> **Amended 2026-12-05 (node P2-N222).** Three statements are added
+> below — `HeldStateTableManagement`, `HeldStateMirrorQueueManagement`,
+> and `HeldStateMirrorEventSourceMappingManagement` — for the same four
+> resources the production document's own 2026-12-05 amendment adds
+> statements for (`HeldStateTable`, `HeldStateMirrorDeadLetterQueue`,
+> `HeldStateMirrorQueue`, `HeldStateMirrorEventSourceMapping`), which
+> every `workflow_dispatch` run of `preview.yml` against a commit
+> descended from node P2-N190's merge has failed to create (the
+> unread Deploy-step failure of 2026-12-05T02:32Z this node's own note
+> records). Read the production document's own entries for these
+> three Sids first; this section only states what differs.
+
+> **Corrected 2026-12-05 (node P2-N222, rework after task T850's failed
+> verification).** Applying the statements above live, the owner found
+> two errors specific to this document. `HeldStateMirrorEventSourceMappingManagement`'s
+> condition used the `StringLike` operator where IAM requires `ArnLike`
+> — the owner's words: "Use \"ArnLike\" operator rather than
+> \"StringLike\" operator"; see the production document's own entry for
+> why, and this document's own entry below for the same correction.
+> `ApiGatewayV2AuthoringHasNoResourceLevelPermissions` listed
+> `apigateway:TagResource` and `apigateway:UntagResource`, which IAM
+> refused outright: the owner's words, "The actions
+> \"apigateway:TagResource\" and \"apigateway:UntagResource\" don't
+> exist." They are removed below; that statement's own entry now names
+> the actions that do apply instead.
+
+> **Amended 2026-12-05 (node P2-N223, C1a).** This page is now the
+> **derivation**, not the thing pasted. The policy and trust blocks
+> below are applied to the live role by
+> `.github/workflows/ops-apply.yml`, from
+> `ops/iam/preview-deploy-role.policy.json` and
+> `ops/iam/preview-deploy-role.trust.json` — the files between this
+> page's own `<!-- ops/iam/... begin -->` / `end` markers, kept
+> byte-equal to them by `scripts/sync-ops-iam-docs.mjs` and a drift
+> check in `.github/workflows/checks.yml`. A pull request that adds a
+> resource type to `template.yaml` still updates this page's own notes
+> first, but now changes `ops/iam/preview-deploy-role.policy.json` in
+> the same pull request too — the same carrying-forward of P2-N222's
+> criterion 4 the production document's own amendment states.
+
 ## What this policy does not grant, beyond what the production document already lists
 
 - **No reach into the production stack, `stack/project-orchestrator-service/*`, or anything named `project-orchestrator-service-<non-preview>`.** Every scoped statement below carries the `-preview-` or `-preview` resource segment; there is no statement here with the bare `project-orchestrator-service-*` prefix the production policy uses.
-- **No DynamoDB statement at all.** The production policy's `DynamoDbLeaseTables` statement is a K-011 remnant for the two lease tables `template.yaml` no longer declares; the preview stack was never created with them, so this role needs no DynamoDB action, now or for that migration.
+- **A DynamoDB statement, unlike before (node P2-N222).** The production policy's `DynamoDbLeaseTables` statement is a K-011 remnant for the two lease tables `template.yaml` no longer declares, which the preview stack was never created with — that reasoning still holds, and this role grants no action on anything named like those two tables. But `HeldStateTable` (node P2-N190) is not a K-011 remnant: it is created in the preview stack exactly as it is in production, so `HeldStateTableManagement` below is a real, needed grant, not a mistaken copy of the legacy one.
 - **The three preview secrets only**, under the exact names D151's amendment fixed: `project-orchestrator-service-preview/mcp-auth-token`, `project-orchestrator-service-preview/github-app-private-key`, `project-orchestrator-service-preview/view-token`. Never the three production secret names.
 
 ## The policy
@@ -22,6 +62,8 @@ document only states what differs and why.
 Apply this as `project-orchestrator-service-preview-deploy`'s own
 permissions policy. Replace `<ACCOUNT_ID>` and `<REGION>`; never commit
 the filled-in version (S-001).
+
+<!-- ops/iam/preview-deploy-role.policy.json begin -->
 
 ```json
 {
@@ -124,6 +166,51 @@ the filled-in version (S-001).
       "Resource": "arn:aws:s3:::project-orchestrator-service-previ-planstatebucket-*"
     },
     {
+      "Sid": "HeldStateTableManagement",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:CreateTable",
+        "dynamodb:DescribeTable",
+        "dynamodb:UpdateTable",
+        "dynamodb:DeleteTable",
+        "dynamodb:TagResource",
+        "dynamodb:UntagResource",
+        "dynamodb:ListTagsOfResource"
+      ],
+      "Resource": "arn:aws:dynamodb:<REGION>:<ACCOUNT_ID>:table/project-orchestrator-service-preview-*"
+    },
+    {
+      "Sid": "HeldStateMirrorQueueManagement",
+      "Effect": "Allow",
+      "Action": [
+        "sqs:CreateQueue",
+        "sqs:DeleteQueue",
+        "sqs:GetQueueAttributes",
+        "sqs:SetQueueAttributes",
+        "sqs:GetQueueUrl",
+        "sqs:TagQueue",
+        "sqs:UntagQueue",
+        "sqs:ListQueueTags"
+      ],
+      "Resource": "arn:aws:sqs:<REGION>:<ACCOUNT_ID>:project-orchestrator-service-preview-HeldStateMirror*"
+    },
+    {
+      "Sid": "HeldStateMirrorEventSourceMappingManagement",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:CreateEventSourceMapping",
+        "lambda:GetEventSourceMapping",
+        "lambda:UpdateEventSourceMapping",
+        "lambda:DeleteEventSourceMapping"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ArnLike": {
+          "lambda:FunctionArn": "arn:aws:lambda:<REGION>:<ACCOUNT_ID>:function:project-orchestrator-service-preview-*:live"
+        }
+      }
+    },
+    {
       "Sid": "LambdaFunctionAliasesAndFunctionUrls",
       "Effect": "Allow",
       "Action": [
@@ -203,9 +290,7 @@ the filled-in version (S-001).
         "apigateway:GET",
         "apigateway:PATCH",
         "apigateway:DELETE",
-        "apigateway:PUT",
-        "apigateway:TagResource",
-        "apigateway:UntagResource"
+        "apigateway:PUT"
       ],
       "Resource": "*"
     },
@@ -223,34 +308,54 @@ the filled-in version (S-001).
 }
 ```
 
-`CloudFormationSamManagedArtifactStack` and the two `Resource: "*"`
-statements for `cloudformation:GetTemplateSummary` are identical to the
-production policy's — the managed artifact bucket's own stack has no
-narrower, resource-level form to scope to (see the production
-document's own entries for these `Sid`s for the citations); sharing
-the one managed bucket across both stacks is the same `--resolve-s3`
-default both deploys use, not a widening introduced here.
+<!-- ops/iam/preview-deploy-role.policy.json end -->
 
-`ApiGatewayV2AuthoringHasNoResourceLevelPermissions` carries three
-actions — `apigateway:PUT`, `apigateway:TagResource` and
-`apigateway:UntagResource` — the production document's copy of this
+`CloudFormationSamManagedArtifactStack`, `SamManagedArtifactBucket`,
+and the two `Resource: "*"` statements for
+`cloudformation:GetTemplateSummary` are identical to the production
+policy's — the managed artifact bucket's own stack has no narrower,
+resource-level form to scope to (see the production document's own
+entries for these `Sid`s for the citations, `SamManagedArtifactBucket`'s
+included — its own entry there now also says why IAM's redundant-ARN
+warning on this statement is correct but harmless, and why both
+`Resource` entries stay); sharing the one managed bucket across both
+stacks is the same `--resolve-s3` default both deploys use, not a
+widening introduced here.
+
+`ApiGatewayV2AuthoringHasNoResourceLevelPermissions` carries one
+action, `apigateway:PUT`, the production document's copy of this
 statement does not. HTTP API authoring has no resource-level
 permissions at all (the same citation the production document gives
-for its four actions), so there is no narrower form to scope any of
-these seven to either. `PUT` creates the `HttpApi` resource itself
-(`AWS::ApiGatewayV2::Api`); `TagResource` and `UntagResource` apply
-`template.yaml`'s `Tags: Stage: !Ref Stage` to the API and its default
-stage. Preview runs 4 and 5 (2026-11-28) each failed on one of these
-three while creating the stack from nothing — `not authorized to
-perform: apigateway:PUT` creating `HttpApi`, then `not authorized to
-perform: apigateway:TagResource` creating the default stage — and the
-owner applied them to the role directly. The production deploy role
-has only ever updated a stack the owner first created by hand with
-their own login, so it has never exercised creating one from nothing
-and this gap was never found there. Whether
-`docs/deploy-role-permissions.md` should gain the same three actions,
-for the same reason, is a question for the owner (this document does
-not decide another document's policy).
+for its four actions), so there is no narrower form to scope it to
+either. `PUT` creates the `HttpApi` resource itself
+(`AWS::ApiGatewayV2::Api`). Preview run 4 (2026-11-28) failed with
+`not authorized to perform: apigateway:PUT` creating `HttpApi` while
+creating the stack from nothing, and the owner applied it to the role
+directly. The production deploy role has only ever updated a stack
+the owner first created by hand with their own login, so it has never
+exercised creating one from nothing and this gap was never found
+there. Whether `docs/deploy-role-permissions.md` should gain the same
+action, for the same reason, is a question for the owner (this
+document does not decide another document's policy).
+
+> **Corrected 2026-12-05 (rework after task T850).** This statement
+> previously also carried `apigateway:TagResource` and
+> `apigateway:UntagResource`, applied for preview run 5's own
+> `apigateway:TagResource` denial creating the default stage. IAM
+> refused both actions outright when the owner tried
+> to apply them: neither exists. The AWS Service Authorization
+> Reference's own actions table for Amazon API Gateway Management V2
+> (read again 2026-12-05) lists no `TagResource` or `UntagResource`
+> action at all — tagging an `Api` or a `Stage` is one of the same
+> HTTP-verb actions this statement already grants: the reference's own
+> API-operation mapping gives `TagResource` as `apigateway:POST`,
+> `apigateway:PUT`, and `apigateway:PATCH` together, and `UntagResource`
+> as `apigateway:DELETE` and `apigateway:PATCH` together, each already
+> present above (`PATCH` creates the default stage's tags; `POST` and
+> `PUT` create the API's own). No action is added back: the five
+> actions already listed already cover both operations, the same
+> "every authoring call maps to one of these four [five, after `PUT`]
+> verbs" reasoning the production document gives for its own four.
 
 `PlanStateBucketManagement` is needed here too, confirmed rather than
 inferred: every `workflow_dispatch` run of `preview.yml` against a
@@ -273,6 +378,57 @@ The action list and its sourcing are exactly the production
 document's `PlanStateBucketManagement` entry (read that document's own
 entry for the full derivation); only the `Resource` differs, for the
 naming-caveat reason below.
+
+`HeldStateTableManagement`'s action list and sourcing are exactly the
+production document's own entry of the same name: no
+`TimeToLiveSpecification` on `HeldStateTable` here either, so the same
+seven actions, no TTL pair. `Resource` differs only in carrying the
+`-preview-` segment, under the same unconfirmed, broad naming-caveat
+hedge the production entry gives for this statement — no preview run
+has yet isolated a `CreateTable` denial on its own the way the queue
+and bucket failures below and above did, because the rollback a
+`CreateQueue` or `CreateBucket` denial causes cancels every resource
+still mid-create in the same stack update, this table included.
+
+`HeldStateMirrorQueueManagement`'s action list is exactly the
+production document's own entry, confirmed the same independent way:
+every SQS action it grants has resource type `queue*`, required.
+Unlike `PlanStateBucketManagement` and `HeldStateTableManagement`
+above, this session has no preview-specific failed run to read: the
+node's own note records that the preview deploy of 2026-12-05T02:32Z
+failed at its Deploy step too, but that failure is unread. `Resource`
+here is given at the full, un-truncated
+`project-orchestrator-service-preview-HeldStateMirror*` prefix — but
+the same 80-character FIFO queue-name limit the naming caveat below
+applies to `PlanStateBucketManagement`'s bucket name may apply here
+too: `project-orchestrator-service-preview` (36) + `-` +
+`HeldStateMirrorDeadLetterQueue` (30) + `-` + a 12-character generated
+suffix + `.fifo` (5) sums to 85, five over the limit, by the same
+arithmetic the naming caveat section below works through for the
+execution role name and the bucket name. If that arithmetic is right,
+CloudFormation would cut five characters from the stack-name segment
+the same way it already does for those two, and this `Resource` would
+need narrowing to whatever that cut prefix actually is — unconfirmed,
+because the one preview run that would show it was never read. This is
+flagged here rather than silently presented as confirmed; reading that
+run's own event (or the next preview deploy's) settles it the same way
+run `47220556610` settled `PlanStateBucketManagement`'s own prefix
+above.
+
+`HeldStateMirrorEventSourceMappingManagement`'s action list and
+`Condition` shape are exactly the production document's own entry:
+`CreateEventSourceMapping`, `GetEventSourceMapping`,
+`UpdateEventSourceMapping`, and `DeleteEventSourceMapping`, each
+scoped by `ArnLike` on `lambda:FunctionArn` rather than by
+`Resource`, since an event source mapping's own ARN carries a
+CloudFormation-generated UUID no prefix predicts (see the production
+entry for the full Service Authorization Reference citations,
+including why `ArnLike`, not `StringLike`, is the correct operator for
+this condition key). The condition value here names the preview function's own qualified ARN,
+`project-orchestrator-service-preview-*:live` — not cut, the same
+reason `LambdaFunctionAliasesAndFunctionUrls` above is not: the
+function name stays under Lambda's 64-character limit at 61
+characters, per the naming caveat section below.
 
 ## The naming caveat (carried from the production document, and the 64-character cut it does not hit)
 
@@ -325,6 +481,8 @@ Environment subject — not the `ref:refs/heads/main` form the production
 role trusts, so a pull request's own `scripts/deploy.sh` cannot use this
 token to reach the production role (D151, D157):
 
+<!-- ops/iam/preview-deploy-role.trust.json begin -->
+
 ```json
 {
   "Version": "2012-10-17",
@@ -345,6 +503,8 @@ token to reach the production role (D151, D157):
   ]
 }
 ```
+
+<!-- ops/iam/preview-deploy-role.trust.json end -->
 
 Source: the same GitHub "Security hardening your deployments — OIDC in
 AWS" guide the production document cites, which documents the

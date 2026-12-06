@@ -1,0 +1,67 @@
+{
+  "documents": [
+    {
+      "file": "deploy-role.policy.json",
+      "kind": "permissions",
+      "role": "project-orchestrator-service-deploy",
+      "policyName": "project-orchestrator-service-deploy-permissions",
+      "page": "docs/deploy-role-permissions.md"
+    },
+    {
+      "file": "deploy-role.trust.json",
+      "kind": "trust",
+      "role": "project-orchestrator-service-deploy",
+      "policyName": null,
+      "page": "docs/deploy-role-permissions.md"
+    },
+    {
+      "file": "preview-deploy-role.policy.json",
+      "kind": "permissions",
+      "role": "project-orchestrator-service-preview-deploy",
+      "policyName": "project-orchestrator-service-preview-deploy-permissions",
+      "page": "docs/deploy-role-permissions-preview.md"
+    },
+    {
+      "file": "preview-deploy-role.trust.json",
+      "kind": "trust",
+      "role": "project-orchestrator-service-preview-deploy",
+      "policyName": null,
+      "page": "docs/deploy-role-permissions-preview.md"
+    },
+    {
+      "file": "operations-role.policy.json",
+      "kind": "bootstrap",
+      "role": "ops-project-orchestrator-service",
+      "policyName": "ops-project-orchestrator-service-permissions",
+      "page": "docs/runbook.md"
+    },
+    {
+      "file": "operations-role.trust.json",
+      "kind": "bootstrap",
+      "role": "ops-project-orchestrator-service",
+      "policyName": null,
+      "page": "docs/runbook.md"
+    },
+    {
+      "file": "operations-read-role.policy.json",
+      "kind": "bootstrap",
+      "role": "ops-read-project-orchestrator-service",
+      "policyName": "ops-read-project-orchestrator-service-permissions",
+      "page": "docs/runbook.md"
+    },
+    {
+      "file": "operations-read-role.trust.json",
+      "kind": "bootstrap",
+      "role": "ops-read-project-orchestrator-service",
+      "policyName": null,
+      "page": "docs/runbook.md"
+    },
+    {
+      "file": "operations-boundary.policy.json",
+      "kind": "bootstrap",
+      "role": null,
+      "policyName": null,
+      "page": "docs/runbook.md"
+    }
+  ]
+}

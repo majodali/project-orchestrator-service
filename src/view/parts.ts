@@ -288,9 +288,44 @@ export function sessionKindLine(session: string): string {
     : escapeHtml(session);
 }
 
+/** A failing check's `details_url` names an Actions job,
+ * `.../actions/runs/<run>/job/<job>` (docs/backlog.md's own captured
+ * example); the run's own page — where its job summary lives,
+ * including the stack's last failure in plain words (node P2-N235,
+ * criterion 4) — is that URL with the `/job/<job>` suffix dropped.
+ * `null` when a failing check carries no `details_url`, or it is not
+ * shaped this way. */
+function runSummaryUrl(detailsUrl: string | null): string | null {
+  if (detailsUrl === null) return null;
+  const m =
+    /^(https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/\d+)\/job\/\d+\/?$/.exec(
+      detailsUrl,
+    );
+  return m ? m[1]! : null;
+}
+
+/** The distinct Actions runs behind a failed watch's failing checks,
+ * each named by its run number and linked to its own summary page
+ * (criterion 5 of node P2-N235's node, C3 of docs/specs/p2-n223-aws-
+ * operations.md): derived from `details_url` alone, never a second
+ * GitHub call. */
+function failedWatchRuns(
+  failing: FailedWatch["failing"],
+): { id: string; url: string }[] {
+  const seen = new Map<string, string>();
+  for (const f of failing) {
+    const url = runSummaryUrl(f.detailsUrl);
+    if (url === null) continue;
+    const id = url.split("/").pop()!;
+    if (!seen.has(id)) seen.set(id, url);
+  }
+  return [...seen].map(([id, url]) => ({ id, url }));
+}
+
 /** One open `merge-watch-failed` report: the repository, the short
- * commit, each failing check named and linked, and the node that
- * merge completed (P2-N080, C2, criterion 1). */
+ * commit, each failing check named and linked, the run that check
+ * belongs to (named and linked to its own summary), and the node that
+ * merge completed (P2-N080, C2, criterion 1; P2-N235, criterion 5). */
 function failedWatchLine(w: FailedWatch, commit: PageCommit): string {
   const failing =
     w.failing.length === 0
@@ -302,6 +337,10 @@ function failedWatchLine(w: FailedWatch, commit: PageCommit): string {
               : escapeHtml(f.name),
           )
           .join(", ");
+  const runs = failedWatchRuns(w.failing)
+    .map((r) => `<a href="${escapeHtml(r.url)}">run #${escapeHtml(r.id)}</a>`)
+    .join(", ");
+  const runPart = runs === "" ? "" : `, ${runs}`;
   const rerun = rerunFailedRunForms(
     commit.owner,
     commit.repo,
@@ -309,7 +348,7 @@ function failedWatchLine(w: FailedWatch, commit: PageCommit): string {
     runIdsOf(w),
     w.repository,
   );
-  return `<li data-merge-watch-failed="${escapeHtml(w.decision)}"><code>${escapeHtml(w.repository)}</code>@<code>${escapeHtml(w.sha.slice(0, 7))}</code>: <span class="checks-failing">${failing}</span>, node <a href="${escapeHtml(nodeHref(commit.owner, commit.repo, w.node, commit.requestedRef))}">${escapeHtml(w.node)}</a>${rerun}</li>`;
+  return `<li data-merge-watch-failed="${escapeHtml(w.decision)}"><code>${escapeHtml(w.repository)}</code>@<code>${escapeHtml(w.sha.slice(0, 7))}</code>: <span class="checks-failing">${failing}</span>${runPart}, node <a href="${escapeHtml(nodeHref(commit.owner, commit.repo, w.node, commit.requestedRef))}">${escapeHtml(w.node)}</a>${rerun}</li>`;
 }
 
 /** Every open `merge-watch-failed` report beside the commit-check line

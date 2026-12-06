@@ -219,7 +219,7 @@ jobs:
           echo "preprod now points at version ${NEW_VERSION}."
           echo "version=${NEW_VERSION}" >> "$GITHUB_OUTPUT"
 
-      # ---- Smoke test (G3) — three checks against the preprod
+      # ---- Smoke test (G3) — five checks against the preprod
       # Function URL. A non-zero exit here stops the run before the
       # promote step below ever runs (G5) — `live` is untouched.
       - name: Smoke test — preprod Function URL
@@ -228,6 +228,10 @@ jobs:
           # node P2-N059 — the bare /mcp path is retired; this
           # deployment's coordinating project.
           MCP_PROJECT: majodali/project-orchestrator
+          # node P2-N134 — check 5's write, D150's fixture project;
+          # exists at this endpoint path only once the owner adds it
+          # to MCP_PROJECTS (O-N025-2).
+          WRITE_CHECK_PROJECT: majodali/orchestrator-preview
         run: ./scripts/smoke-test.sh
 
       # ---- Promote (G4) — an alias repoint and nothing else, and
@@ -249,3 +253,13 @@ jobs:
             --region "$AWS_REGION" --function-name "$FUNCTION_NAME" \
             --name live --query FunctionVersion --output text)"
           echo "live now points at version ${LIVE_AFTER} (promoted from ${LIVE_BEFORE})."
+
+      # ---- On failure (node P2-N235, C3 of docs/specs/p2-n223-aws-
+      # operations.md in the coordinating repository): the stack's
+      # last CloudFormation failure, in plain words, in this job's own
+      # summary — under the DescribeStackEvents the deploy role
+      # already holds, no new AWS power, and never failing this run
+      # itself.
+      - name: Record the stack's last failure in plain words
+        if: failure()
+        run: ./scripts/stack-failure-summary.sh

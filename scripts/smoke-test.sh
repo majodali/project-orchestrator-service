@@ -2,13 +2,19 @@
 #
 # Smoke test for project-orchestrator-service (node P2-N016, chunk 2
 # child D of docs/specs/p2-n012-deploy-from-ci-on-merge.md in the
-# coordinating repository). Four checks, in order: `/health` returns
+# coordinating repository). Five checks, in order: `/health` returns
 # 200; `tools/list` carries the eleven tools; `plan_read` answers the
-# state file at a commit (a read: the smoke test never writes); and (node
+# state file at a commit (a read: checks 1 to 3 never write); (node
 # P2-N021, the web view) signing in with the view token, reading
 # `/view` (the index over this deployment's projects, node P2-N057),
 # and following its first project's own link, which returns 200 with
-# a 40-character SHA in the page's header.
+# a 40-character SHA in the page's header; and (node P2-N134, C2 of
+# docs/plans/p2-n025-service-state-store.md in the coordinating
+# repository) a write against the fixture project
+# majodali/orchestrator-preview's own node, `task_open` then
+# `task_close` with status `stale` — the service's only write this
+# script makes, converging the fixture back but for the task record
+# and two journal lines.
 # Any failure
 # prints "SMOKE FAILURE" naming the check and exits non-zero — the
 # deploy workflow (.github/workflows/deploy.yml) runs this against the
@@ -47,6 +53,13 @@
 #                             /mcp path is retired). This deployment's
 #                             coordinating project,
 #                             majodali/project-orchestrator.
+#   WRITE_CHECK_PROJECT        The "<owner>/<repo>" check 5 calls at
+#                             /mcp/<owner>/<repo> to exercise a write —
+#                             D150's fixture, majodali/orchestrator-preview
+#                             — resolved on the same bearer token as
+#                             every other check, through this
+#                             deployment's own project list
+#                             (MCP_PROJECTS; owner action O-N025-2).
 #
 # AWS credentials come from whatever the caller already has configured
 # (the deploy role's OIDC session in CI, or the operator's own AWS
@@ -59,6 +72,7 @@ set -euo pipefail
 : "${AUTH_TOKEN_SECRET_NAME:?Set AUTH_TOKEN_SECRET_NAME to the Secrets Manager secret holding the bearer token.}"
 : "${VIEW_TOKEN_SECRET_NAME:?Set VIEW_TOKEN_SECRET_NAME to the Secrets Manager secret holding the web view token (O-view-1).}"
 : "${MCP_PROJECT:?Set MCP_PROJECT to the \"<owner>/<repo>\" to call at /mcp/<owner>/<repo>.}"
+: "${WRITE_CHECK_PROJECT:?Set WRITE_CHECK_PROJECT to the \"<owner>/<repo>\" fixture project check 5 exercises a write against.}"
 
 # Strip exactly one trailing slash, so both $ENDPOINT (none) and
 # $PREPROD_ENDPOINT (a Function URL, which always carries one) work
@@ -91,10 +105,10 @@ mcp_call() {
 }
 
 echo
-echo "== Check 1/4: GET /health returns 200 =="
+echo "== Check 1/5: GET /health returns 200 =="
 HEALTH_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "${BASE_URL}/health")"
 if [ "$HEALTH_STATUS" != "200" ]; then
-  echo "SMOKE FAILURE (check 1/4, /health): GET ${BASE_URL}/health returned ${HEALTH_STATUS}, expected 200." >&2
+  echo "SMOKE FAILURE (check 1/5, /health): GET ${BASE_URL}/health returned ${HEALTH_STATUS}, expected 200." >&2
   # node P2-N016 (T036) — this exact failure (a 403 on preprod's own
   # /health) was Lambda's own function-URL authorization layer, not
   # the application (src/httpApp.ts never authenticates /health):
@@ -118,7 +132,7 @@ fi
 echo "OK — /health returned 200."
 
 echo
-echo "== Check 2/4: tools/list carries the eleven tools =="
+echo "== Check 2/5: tools/list carries the eleven tools =="
 # An answer reaches the helper on standard input, never through the
 # environment: Linux refuses a single environment value over about
 # 128 KB ("Argument list too long"), and plan_read's answer passed
@@ -150,14 +164,14 @@ MISSING_TOOLS="$(printf '%s' "$TOOLS_RESPONSE" | node -e '
   process.stdout.write(required.filter((name) => !names.has(name)).join(","));
 ')"
 if [ -n "$MISSING_TOOLS" ]; then
-  echo "SMOKE FAILURE (check 2/4, tools/list): missing tool(s): ${MISSING_TOOLS}." >&2
+  echo "SMOKE FAILURE (check 2/5, tools/list): missing tool(s): ${MISSING_TOOLS}." >&2
   echo "Full response: ${TOOLS_RESPONSE}" >&2
   exit 1
 fi
 echo "OK — tools/list carries the eleven tools."
 
 echo
-echo "== Check 3/4: plan_read answers the state file at a commit =="
+echo "== Check 3/5: plan_read answers the state file at a commit =="
 # A read only: the smoke test never writes the coordinating repository.
 READ_RESPONSE="$(mcp_call '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"plan_read","arguments":{}}}')"
 READ_SHA="$(printf '%s' "$READ_RESPONSE" | node -e '
@@ -174,14 +188,14 @@ READ_SHA="$(printf '%s' "$READ_RESPONSE" | node -e '
   if (typeof sha === "string" && /^[0-9a-f]{40}$/.test(sha) && nodes > 0) process.stdout.write(sha);
 ')"
 if [ -z "$READ_SHA" ]; then
-  echo "SMOKE FAILURE (check 3/4, plan_read): no 40-character SHA with nodes in the response." >&2
+  echo "SMOKE FAILURE (check 3/5, plan_read): no 40-character SHA with nodes in the response." >&2
   echo "Full response: ${READ_RESPONSE}" >&2
   exit 1
 fi
 echo "OK — plan_read answered the state file at commit ${READ_SHA}."
 
 echo
-echo "== Check 4/4: sign in to the web view and read the tree page =="
+echo "== Check 4/5: sign in to the web view and read the tree page =="
 # node P2-N021 (criterion V19). The view token is read from Secrets
 # Manager at run time, as the bearer token is above, and masked at
 # once. It reaches curl on standard input, never in its arguments.
@@ -201,7 +215,7 @@ SIGN_IN_STATUS="$(printf '%s' "$VIEW_TOKEN" | curl -sS -o /dev/null \
   -X POST "${BASE_URL}/view/sign-in" \
   --data-urlencode "token@-")"
 if [ "$SIGN_IN_STATUS" != "303" ]; then
-  echo "SMOKE FAILURE (check 4/4, /view sign-in): POST ${BASE_URL}/view/sign-in returned ${SIGN_IN_STATUS}, expected 303." >&2
+  echo "SMOKE FAILURE (check 4/5, /view sign-in): POST ${BASE_URL}/view/sign-in returned ${SIGN_IN_STATUS}, expected 303." >&2
   exit 1
 fi
 # The cookie is Secure; it is sent back as a header rather than through
@@ -210,7 +224,7 @@ VIEW_COOKIE="$(tr -d '\r' < "${VIEW_WORK_DIR}/sign-in-headers" \
   | sed -n 's/^[Ss][Ee][Tt]-[Cc][Oo][Oo][Kk][Ii][Ee]: \(po_view=[^;]*\).*/\1/p' \
   | head -n 1)"
 if [ -z "$VIEW_COOKIE" ]; then
-  echo "SMOKE FAILURE (check 4/4, /view sign-in): the 303 set no view cookie." >&2
+  echo "SMOKE FAILURE (check 4/5, /view sign-in): the 303 set no view cookie." >&2
   exit 1
 fi
 if [ -n "${GITHUB_ACTIONS:-}" ]; then
@@ -221,7 +235,7 @@ VIEW_STATUS="$(curl -sS -o "${VIEW_WORK_DIR}/view.html" -w '%{http_code}' \
   -H "@${VIEW_WORK_DIR}/cookie-header" \
   "${BASE_URL}/view")"
 if [ "$VIEW_STATUS" != "200" ]; then
-  echo "SMOKE FAILURE (check 4/4, /view): GET ${BASE_URL}/view returned ${VIEW_STATUS}, expected 200." >&2
+  echo "SMOKE FAILURE (check 4/5, /view): GET ${BASE_URL}/view returned ${VIEW_STATUS}, expected 200." >&2
   exit 1
 fi
 # /view is the index over the deployment's projects (node P2-N057): it
@@ -231,24 +245,97 @@ VIEW_PROJECT_PATH="$(grep -Eo '<a class="row-title" href="/view/[^"]+"' "${VIEW_
   | head -n 1 \
   | sed -E 's/^<a class="row-title" href="([^"]+)"$/\1/')"
 if [ -z "$VIEW_PROJECT_PATH" ]; then
-  echo "SMOKE FAILURE (check 4/4, /view): the index names no project." >&2
+  echo "SMOKE FAILURE (check 4/5, /view): the index names no project." >&2
   exit 1
 fi
 VIEW_TREE_STATUS="$(curl -sS -o "${VIEW_WORK_DIR}/view-tree.html" -w '%{http_code}' \
   -H "@${VIEW_WORK_DIR}/cookie-header" \
   "${BASE_URL}${VIEW_PROJECT_PATH}")"
 if [ "$VIEW_TREE_STATUS" != "200" ]; then
-  echo "SMOKE FAILURE (check 4/4, ${VIEW_PROJECT_PATH}): GET ${BASE_URL}${VIEW_PROJECT_PATH} returned ${VIEW_TREE_STATUS}, expected 200." >&2
+  echo "SMOKE FAILURE (check 4/5, ${VIEW_PROJECT_PATH}): GET ${BASE_URL}${VIEW_PROJECT_PATH} returned ${VIEW_TREE_STATUS}, expected 200." >&2
   exit 1
 fi
 VIEW_SHA="$(grep -Eo '<code data-sha>[0-9a-f]{40}</code>' "${VIEW_WORK_DIR}/view-tree.html" \
   | head -n 1 \
   | sed -E 's/<[^>]*>//g' || true)"
 if [ -z "$VIEW_SHA" ]; then
-  echo "SMOKE FAILURE (check 4/4, ${VIEW_PROJECT_PATH}): the page's header carries no 40-character SHA." >&2
+  echo "SMOKE FAILURE (check 4/5, ${VIEW_PROJECT_PATH}): the page's header carries no 40-character SHA." >&2
   exit 1
 fi
 echo "OK — /view returned 200 at commit ${VIEW_SHA}."
 
 echo
-echo "== Smoke test passed: all four checks OK against ${BASE_URL} =="
+echo "== Check 5/5: a write against the fixture project (node P2-N134) =="
+# majodali/orchestrator-preview's own node P1-N002, "Fixture leaf for
+# a write" (docs/runbook.md, "Criterion 11, second half"), offers
+# `plan` and never moves for it: `task_open` moves no node for a
+# `plan` or `specify` step, so claiming it and closing the task
+# `stale` converges the fixture back but for the task record and two
+# journal lines (criteria 4 and 5 of
+# docs/plans/p2-n025-service-state-store.md). The check names the
+# node and step it expects and fails naming both when the fixture
+# does not offer them (RU-013).
+WRITE_CHECK_NODE="P1-N002"
+WRITE_CHECK_STEP="plan"
+OPEN_RESPONSE="$(curl -sS -X POST "${BASE_URL}/mcp/${WRITE_CHECK_PROJECT}" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "Authorization: Bearer ${TOKEN}" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"task_open","arguments":{"nodeId":"P1-N002","step":"plan","taken":"service","session":"deploy-smoke-test"}}}')"
+WRITE_CHECK_TASK_ID="$(printf '%s' "$OPEN_RESPONSE" | node -e '
+  let body;
+  try {
+    body = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+  } catch {
+    process.exit(0);
+  }
+  const content = body.result?.structuredContent;
+  if (body.result?.isError || !content) process.exit(0);
+  const id = content.taskId;
+  if (typeof id === "string" && /^T\d{3,}$/.test(id)) process.stdout.write(id);
+')"
+if [ -z "$WRITE_CHECK_TASK_ID" ]; then
+  echo "SMOKE FAILURE (check 5/5, task_open): ${WRITE_CHECK_PROJECT}'s ${WRITE_CHECK_NODE} did not offer ${WRITE_CHECK_STEP} with a task_open answering a task." >&2
+  echo "Full response: ${OPEN_RESPONSE}" >&2
+  exit 1
+fi
+CLOSE_RESPONSE="$(WRITE_CHECK_TASK_ID="$WRITE_CHECK_TASK_ID" curl -sS -X POST "${BASE_URL}/mcp/${WRITE_CHECK_PROJECT}" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "Authorization: Bearer ${TOKEN}" \
+  -d "$(WRITE_CHECK_TASK_ID="$WRITE_CHECK_TASK_ID" node -e '
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: "task_close",
+        arguments: {
+          taskId: process.env.WRITE_CHECK_TASK_ID,
+          status: "stale",
+          summary: "Deploy smoke test (node P2-N134): exercises a write against the fixture only.",
+          session: "deploy-smoke-test",
+        },
+      },
+    }));
+  ')")"
+CLOSE_OK="$(printf '%s' "$CLOSE_RESPONSE" | node -e '
+  let body;
+  try {
+    body = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+  } catch {
+    process.exit(0);
+  }
+  const content = body.result?.structuredContent;
+  if (body.result?.isError || !content) process.exit(0);
+  process.stdout.write("true");
+')"
+if [ "$CLOSE_OK" != "true" ]; then
+  echo "SMOKE FAILURE (check 5/5, task_close): ${WRITE_CHECK_PROJECT}'s task ${WRITE_CHECK_TASK_ID} on ${WRITE_CHECK_NODE} did not close." >&2
+  echo "Full response: ${CLOSE_RESPONSE}" >&2
+  exit 1
+fi
+echo "OK — ${WRITE_CHECK_PROJECT}'s ${WRITE_CHECK_NODE} (${WRITE_CHECK_STEP}) was exercised with a write, task ${WRITE_CHECK_TASK_ID}, closed stale."
+
+echo
+echo "== Smoke test passed: all five checks OK against ${BASE_URL} =="
