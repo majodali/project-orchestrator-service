@@ -83,6 +83,11 @@ async function post(
     headers: {
       Cookie: validCookie(),
       "Content-Type": "application/x-www-form-urlencoded",
+      // The view's own script marks its fetch this way (node P5-N087,
+      // ./appScript.ts); every test here is standing in for that
+      // script, not a plain form submission, so it carries the same
+      // header.
+      Accept: "application/json",
     },
     body: new URLSearchParams(body).toString(),
   });
@@ -238,6 +243,77 @@ describe("POST /view/<owner>/<repo>/node/<id>/operation", () => {
       },
     });
     expect(res.status).toBe(403);
+  });
+});
+
+/**
+ * A plain form submission — the page's script not yet attached its
+ * delegated submit listener, or running with no script at all (D223)
+ * — carries no `Accept: application/json` (node P5-N087). Answering
+ * JSON there, as every write route did before this node, becomes the
+ * whole page: the incident this node answers. These post with no
+ * `Accept` header at all, the same as a browser's own form submission.
+ */
+describe("the operation route's answer to a plain form submission (no Accept: application/json)", () => {
+  async function postPlain(
+    app: ReturnType<typeof createApp>,
+    path: string,
+    body: Record<string, string>,
+  ): Promise<Response> {
+    return app.request(path, {
+      method: "POST",
+      headers: {
+        Cookie: validCookie(),
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams(body).toString(),
+    });
+  }
+
+  it("answers a readable page, not JSON, naming the started operation and a way back", async () => {
+    const fake = new FakeRerunFailedRun();
+    const res = await postPlain(
+      appOver(fake),
+      operationPath(OWNER, REPO, "P1-N006"),
+      { operation: "rerun-failed-run", runId: "47214781659" },
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toContain("text/html");
+    const html = await res.text();
+    expect(html).toContain("Restarting run 47214781659.");
+    expect(html).toContain(`href="/view/${OWNER}/${REPO}/node/P1-N006"`);
+  });
+
+  it("answers a readable page, not JSON, for a refused operation", async () => {
+    const res = await postPlain(
+      appOver(new FakeRerunFailedRun()),
+      operationPath(OWNER, REPO, "P1-N006"),
+      { operation: "delete-everything", runId: "1" },
+    );
+    expect(res.status).toBe(400);
+    expect(res.headers.get("Content-Type")).toContain("text/html");
+    const html = await res.text();
+    expect(html).toContain("not an operation this view offers");
+    expect(html).toContain(`href="/view/${OWNER}/${REPO}/node/P1-N006"`);
+  });
+
+  it("answers a readable page, not JSON, when the App's own call fails", async () => {
+    const fake = new FakeRerunFailedRun();
+    fake.failWith = new RerunFailedRunError(
+      "could not rerun failed jobs of run 1 on majodali/project-orchestrator",
+      404,
+      "",
+    );
+    const res = await postPlain(
+      appOver(fake),
+      operationPath(OWNER, REPO, "P1-N006"),
+      { operation: "rerun-failed-run", runId: "1" },
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toContain("text/html");
+    const html = await res.text();
+    expect(html).toContain("could not rerun failed jobs");
+    expect(html).toContain(`href="/view/${OWNER}/${REPO}/node/P1-N006"`);
   });
 });
 

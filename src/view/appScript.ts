@@ -1525,7 +1525,14 @@ export const VIEW_APP_SCRIPT = `(function () {
       credentials: "same-origin",
       redirect: "follow",
       signal: controller.signal,
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        // Tells an operation's own route apart from a plain form
+        // submission (node P5-N087): the one thing standing between a
+        // bare JSON document and this script's own takeover, once the
+        // takeover itself did not happen in time.
+        Accept: "application/json",
+      },
       body: formValues(form).toString(),
     })
       .then(function (res) {
