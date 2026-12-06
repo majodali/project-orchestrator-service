@@ -256,6 +256,7 @@ function needsSection(
   showcaseLink: ((taskId: string, path: string) => string) | undefined,
   hasRunStarted: boolean,
   failedWatches: readonly FailedWatch[],
+  children: Map<string, Node[]>,
   setting?: MergeRule,
 ): string {
   const hold = node.hold
@@ -272,8 +273,19 @@ function needsSection(
     setting,
   );
   const attention = attentionForm(node, owner, repo, hasRunStarted);
+  // A check child's own open decision is attributed to the node it
+  // verifies, the same way the tree's decision count already does
+  // (../view/treePage.ts's `openDecisionsByNode`): a check node is
+  // hidden from the tree and carries no panel of its own the owner
+  // would find by clicking, so without this its open decision would
+  // need the owner with no way to reach it (node P5-N088).
+  const checkIds = (children.get(node.id) ?? [])
+    .filter((c) => c.kind === "check")
+    .map((c) => c.id);
   const open = state.decisions.filter(
-    (d) => d.node === node.id && d.chosen === null,
+    (d) =>
+      d.chosen === null &&
+      (d.node === node.id || (d.node !== null && checkIds.includes(d.node))),
   );
   const decisionsHtml =
     open.length > 0
@@ -290,6 +302,47 @@ function needsSection(
     attention,
     decisionsHtml,
     "</section>",
+  ].join("\n");
+}
+
+/** One already-answered decision (node P5-N088, criterion 1): the
+ * full question, not the cut summary `openDecisionRow` shows for an
+ * open one, so the search box's own text match still finds it inside
+ * this folded section without having to open anything further. No
+ * form: a decision already answered is not the owner's to act on
+ * (`needsSection`'s own reasoning above), so this is a record, not a
+ * need. */
+function closedDecisionRow(d: Decision): string {
+  const answer =
+    d.chosen !== null
+      ? ` <span class="note">${richSpan(d.chosen)}${d.decided ? ` (${escapeHtml(d.decided)})` : ""}</span>`
+      : "";
+  return `<li id="${escapeHtml(d.id)}" data-decision="${escapeHtml(d.id)}"><span class="id">${escapeHtml(d.id)}</span> ${richSpan(d.question)}${answer}</li>`;
+}
+
+/** Closed decisions on this node or its check child, folded shut: the
+ * search box (node P5-N088, criterion 1) finds a decision "open or
+ * closed" by id or text, and this is where a closed one is "in sight"
+ * once its row is chosen — nowhere in the panel showed one before. */
+function closedDecisionsSection(
+  node: Node,
+  state: State,
+  children: Map<string, Node[]>,
+): string {
+  const checkIds = (children.get(node.id) ?? [])
+    .filter((c) => c.kind === "check")
+    .map((c) => c.id);
+  const closed = state.decisions.filter(
+    (d) =>
+      d.chosen !== null &&
+      (d.node === node.id || (d.node !== null && checkIds.includes(d.node))),
+  );
+  if (closed.length === 0) return "";
+  return [
+    "<details data-panel-decisions-closed>",
+    `<summary>Closed decisions (${closed.length})</summary>`,
+    `<ul class="plain">${closed.map(closedDecisionRow).join("")}</ul>`,
+    "</details>",
   ].join("\n");
 }
 
@@ -354,6 +407,14 @@ function criteriaSection(
         : judgement.status === "blocked"
           ? `<p class="error" data-verify-judgement="unmet">Verified: one or more criteria were not met (<a href="${escapeHtml(taskPagePath(commit.owner, commit.repo, judgement.taskId))}">${escapeHtml(judgement.taskId)}</a>).</p><p class="pre" data-verify-summary>${richText(judgement.summary ?? "")}</p>`
           : `<p class="note" data-verify-judgement="none">Verification is in progress.</p>`;
+  // The search box's own anchor for a check node's id (node P5-N088,
+  // criterion 3): searching it finds this node, and this is the
+  // verification "in sight" once chosen — the check node itself has no
+  // row of its own to carry the id when it is hidden.
+  const check = (children.get(node.id) ?? []).find((c) => c.kind === "check");
+  const judgementSection = check
+    ? `<div data-verify-of="${escapeHtml(check.id)}">${judgementHtml}</div>`
+    : judgementHtml;
   return [
     "<section data-panel-criteria>",
     "<h2>Outcome and criteria</h2>",
@@ -366,7 +427,7 @@ function criteriaSection(
       repo: commit.repo,
       nodeId: node.id,
     }),
-    judgementHtml,
+    judgementSection,
     "</section>",
   ].join("\n");
 }
@@ -990,8 +1051,10 @@ export function renderNodePanel(
       showcaseLink,
       hasRunStarted,
       failedWatches,
+      children,
       setting,
     ),
+    closedDecisionsSection(node, state, children),
     criteriaSection(node, state, children, commit, pullRequests),
     showcaseSection(node, state, showcaseLink),
     tasksSection(

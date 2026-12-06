@@ -1673,4 +1673,48 @@ describe("check nodes in the view", () => {
     expect(row).not.toContain("data-open-decision");
     expect(row).not.toContain("Does this meet the bar?");
   });
+
+  it("carries the hidden check node's id and the decision on it in a search index outside the tree, resolved to the node it verifies (node P5-N088, criteria 1 and 3)", async () => {
+    const repo = withChecks();
+    const sha = repo.heads.get("main")!;
+    const state = JSON.parse(
+      repo.files.get(sha)!.get("orchestration/state.json")!,
+    ) as State;
+    state.decisions.push(
+      decision({
+        id: "D900",
+        node: "P1-N010",
+        question: "Does this meet the bar?",
+        default: "yes",
+      }),
+    );
+    repo.setFile(sha, "orchestration/state.json", stateJson(state));
+
+    const { html } = await get(
+      appOver(repo),
+      `/view/${OWNER}/${REPO}?open=all`,
+    );
+    const treeEnd = html.indexOf("</ul>", html.indexOf("data-tree"));
+    const indexMatch = /data-search-index="([^"]*)"/.exec(html);
+    expect(indexMatch).not.toBeNull();
+    // Outside `[data-tree]`'s own closing `</ul>`: the index is never
+    // inside the tree (node P5-N063, C1, criterion 6, still binding).
+    expect(indexMatch!.index).toBeGreaterThan(treeEnd);
+    const decoded = indexMatch![1]!
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&amp;/g, "&");
+    const index = JSON.parse(decoded) as {
+      decisions: { id: string; node: string; text?: string }[];
+      checks: { id: string; node: string }[];
+    };
+    expect(index.checks).toContainEqual({ id: "P1-N010", node: "P1-N004" });
+    expect(index.decisions).toContainEqual({
+      id: "D900",
+      node: "P1-N004",
+      text: "Does this meet the bar?",
+    });
+  });
 });
