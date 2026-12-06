@@ -70,6 +70,7 @@ import {
   type FailedWatch,
 } from "./mergeWatchFailures.js";
 import type { PageCommit } from "./html.js";
+import { criteriaOf, type Criterion } from "./criteria.js";
 import { blobUrl, escapeHtml, richText } from "./html.js";
 import {
   classBadge,
@@ -382,10 +383,74 @@ function verifyJudgementOf(
   };
 }
 
-/** Section 2: the outcome, and the criteria as the text where they
- * live today — a linked document, or, lacking one, the note itself,
- * read but never parsed, as "Which criteria are met, today and
- * later" (P5-N003's specification) requires. Also the node's
+/** One row of the criteria table (node P5-N091, "The table"): the
+ * number as written and the text, the text cell wrapping anywhere so
+ * a criterion with no spaces in it (the longest today is 560
+ * characters, on P2-N218) cannot push the page sideways. */
+function criterionRow(c: Criterion): string {
+  return `<tr data-criterion="${escapeHtml(c.number)}"><td>${escapeHtml(c.number)}</td><td>${richText(c.text)}</td></tr>`;
+}
+
+/** The criteria table (node P5-N091, "The table"): two columns, no
+ * status, tick or evidence column — those are the next chunk, and
+ * ./criteria.ts is the only place that changes when they come. */
+function criteriaTable(items: readonly Criterion[]): string {
+  return [
+    '<div class="table-wrap"><table class="criteria" data-criteria-table>',
+    "<thead><tr><th>#</th><th>Criterion</th></tr></thead>",
+    `<tbody>${items.map(criterionRow).join("")}</tbody>`,
+    "</table></div>",
+  ].join("");
+}
+
+/** The document's link line (node P5-N091, Section 2, branch by
+ * branch): shown alone when no list is answered and the node names a
+ * document, and after the table when a list is answered and the node
+ * also names one (P4-N059 and P2-N218 are the two such nodes today). */
+function documentLine(
+  node: Node,
+  commit: PageCommit,
+): { label: string; path: string; html: string } | null {
+  const source = node.docs.plan
+    ? { label: "plan", path: node.docs.plan }
+    : node.docs.spec
+      ? { label: "spec", path: node.docs.spec }
+      : null;
+  if (!source) return null;
+  return {
+    ...source,
+    html: `<p><a data-document="${escapeHtml(source.label)}" href="${escapeHtml(blobUrl(commit, commit.sha, source.path))}" target="_blank" rel="noopener">${escapeHtml(source.label)}: ${escapeHtml(source.path)}</a></p>`,
+  };
+}
+
+/** Section 2's criteria part, the four branches node P5-N091's
+ * specification sets out ("Section 2, branch by branch"):
+ * `data-criteria-source` keeps exactly its three values `note`,
+ * `document` and `none` so the assertions from before this node
+ * stand; where no list is answered, `data-criteria-reason` carries
+ * the reason the rule gave (./criteria.ts), the fact the next
+ * chunk's status needs, recorded rather than announced at the owner. */
+function criteriaPart(node: Node, commit: PageCommit): string {
+  const result = criteriaOf(node.note);
+  const document = documentLine(node, commit);
+  if (result.kind === "list") {
+    const table = criteriaTable(result.items);
+    return `<div data-criteria-source="note">${table}${document ? document.html : ""}</div>`;
+  }
+  if (document) {
+    return `<div data-criteria-source="document" data-criteria-reason="${escapeHtml(result.reason)}">${document.html}</div>`;
+  }
+  if (node.note) {
+    return `<div data-criteria-source="note" data-criteria-reason="${escapeHtml(result.reason)}"><p class="note">From the note, read as free text and never ticked:</p><p class="pre" data-criteria-text>${richText(node.note)}</p></div>`;
+  }
+  return `<div data-criteria-source="none" data-criteria-reason="${escapeHtml(result.reason)}"><p class="note">No criteria recorded.</p></div>`;
+}
+
+/** Section 2: the outcome, and the criteria — a table read from the
+ * note by one stated rule (./criteria.ts), or, where it answers none,
+ * the text where they live instead: a linked document, or the note
+ * itself, read but never parsed, as "Which criteria are met, today
+ * and later" (P5-N003's specification) requires. Also the node's
  * pull-request check state (P5-N036) and, since no field records a
  * met count yet, the check child's one verify judgement (P5-N069,
  * criterion 2). */
@@ -396,16 +461,7 @@ function criteriaSection(
   commit: PageCommit,
   pullRequests: PullRequestPanelInfo[] | undefined,
 ): string {
-  const source = node.docs.plan
-    ? { label: "plan", path: node.docs.plan }
-    : node.docs.spec
-      ? { label: "spec", path: node.docs.spec }
-      : null;
-  const criteria = source
-    ? `<p data-criteria-source="document"><a data-document="${escapeHtml(source.label)}" href="${escapeHtml(blobUrl(commit, commit.sha, source.path))}" target="_blank" rel="noopener">${escapeHtml(source.label)}: ${escapeHtml(source.path)}</a></p>`
-    : node.note
-      ? `<p class="note" data-criteria-source="note">From the note, read as free text and never ticked:</p><p class="pre" data-criteria-text>${richText(node.note)}</p>`
-      : `<p class="note" data-criteria-source="none">No criteria recorded.</p>`;
+  const criteria = criteriaPart(node, commit);
   const judgement = verifyJudgementOf(node, state, children);
   const judgementSession = judgement ? taskSessionCell(judgement.session) : "";
   const judgementTaskLink = judgement
