@@ -22,6 +22,7 @@ import {
   SHA_A,
   SHA_B,
   attributeText,
+  expectGithubLinksOpenInNewTab,
   expectLinksPinned,
   expectViewHeaders,
   textOf,
@@ -994,6 +995,7 @@ describe("the node page", () => {
     ]);
     expect(textOf(html)).toContain("No task has run on this node");
     expectLinksPinned(html, undefined);
+    expectGithubLinksOpenInNewTab(html);
   });
 
   it("lists a node's own live watches, each with who set it, when, why, its expiry and its mailbox (P5-N043, criterion 11)", async () => {
@@ -1098,6 +1100,18 @@ describe("the node page", () => {
       "RU-001 Sketch or full implementation?",
     );
     expect(all(html, "data-decision")[0]).toContain("standing");
+  });
+
+  it("opens every github.com link in a new tab, with rel noopener (node P5-N089, criterion 1)", async () => {
+    const { html } = await get(
+      appOver(sampleRepo()),
+      `/view/${OWNER}/${REPO}/node/P1-N002`,
+    );
+    // The page's own source line, commit link, document link and
+    // pull-request link are all github.com links: every one of them
+    // carries target="_blank" rel="noopener".
+    expect(html).toContain("https://github.com/");
+    expectGithubLinksOpenInNewTab(html);
   });
 
   it("links a task's session when it names a Claude session, and shows it plainly otherwise (X7)", async () => {

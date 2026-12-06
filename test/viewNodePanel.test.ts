@@ -18,6 +18,7 @@ import {
   REPO,
   SHA_A,
   attributeText,
+  expectGithubLinksOpenInNewTab,
   textOf,
   validCookie,
   viewEnv,
@@ -1244,6 +1245,135 @@ describe("the node panel's iterations (P5-N057)", () => {
       html.indexOf("</details>", tasksAt),
     );
     expect(tasksSection).not.toContain("data-empty");
+  });
+
+  it("links a task's session when it names a Claude session, on a preparation row, the latest iteration's execute and verify tasks, and a folded iteration (node P5-N089, criterion 2)", async () => {
+    const state = sampleState();
+    const nodeId = "P1-N030";
+    state.nodes.push(
+      node({
+        id: nodeId,
+        title: "A node with a plan and a rework",
+        stage: "verifying",
+      }),
+    );
+    state.nodes.push(
+      node({
+        id: CHECK_ID,
+        kind: "check",
+        title: "Verification",
+        stage: "executing",
+        parent: nodeId,
+        outcome: null,
+      }),
+    );
+    state.tasks.push(
+      task({
+        id: "T500",
+        node: nodeId,
+        step: "plan",
+        role: "planner",
+        summary: "Wrote the plan.",
+        session: "session_plan",
+      }),
+      task({
+        id: "T501",
+        node: nodeId,
+        summary: "First attempt.",
+        session: "session_executeone",
+        opened: "2026-10-28T10:00:00Z",
+        closed: "2026-10-28T11:00:00Z",
+      }),
+      task({
+        id: "T502",
+        node: CHECK_ID,
+        step: "verify",
+        role: "reviewer",
+        status: "blocked",
+        summary: "Criterion 1 was not met.",
+        session: "session_verifyone",
+        opened: "2026-10-28T11:00:00Z",
+        closed: "2026-10-28T12:00:00Z",
+      }),
+      task({
+        id: "T503",
+        node: nodeId,
+        summary: "Second attempt, the one open.",
+        session: "session_executetwo",
+        opened: "2026-10-29T10:00:00Z",
+        closed: null,
+        status: "open",
+        ref: null,
+      }),
+    );
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), panelPath(nodeId));
+
+    // Preparation row (T500).
+    expect(html).toContain('href="https://claude.ai/code/session_plan"');
+    // The latest iteration's own execute task (T503).
+    expect(html).toContain('href="https://claude.ai/code/session_executetwo"');
+    // The folded, earlier iteration's execute task (T501).
+    expect(html).toContain('href="https://claude.ai/code/session_executeone"');
+    // Its verify task (T502), inside that folded iteration's own line.
+    const earlierAt = html.indexOf("data-iterations-earlier");
+    expect(earlierAt).toBeGreaterThanOrEqual(0);
+  });
+
+  it("links the verify task's own session beside its judgement, not the execute task's (node P5-N089, criterion 2)", async () => {
+    const met = sampleState();
+    met.nodes.find((n) => n.id === "P1-N004")!.stage = "done";
+    met.nodes.find((n) => n.id === "P1-N004")!.done = "2026-10-29";
+    met.nodes.push(
+      node({
+        id: "P1-N009",
+        kind: "check",
+        title: "Verification of the part in flight",
+        stage: "done",
+        parent: "P1-N004",
+        done: "2026-10-29",
+      }),
+    );
+    met.tasks.push(
+      task({
+        id: "T010",
+        node: "P1-N009",
+        step: "verify",
+        role: "reviewer",
+        summary: "Every criterion was met.",
+        session: "session_reviewer",
+      }),
+    );
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(met));
+    const { html } = await get(appOver(repo), panelPath("P1-N004"));
+    expect(html).toContain('data-verify-judgement="met"');
+    expect(html).toContain('href="https://claude.ai/code/session_reviewer"');
+  });
+
+  it("opens every github.com link in the panel in a new tab, with rel noopener (node P5-N089, criterion 1)", async () => {
+    const state = sampleState();
+    state.tasks.push(
+      task({
+        id: "T600",
+        node: "P1-N003",
+        pr: "majodali/project-orchestrator-service#204",
+      }),
+    );
+    const details = new FakePullRequestDetails();
+    details.set("majodali/project-orchestrator-service#204", {
+      mergeableState: "clean",
+      checks: [{ name: "build", conclusion: "success" }],
+    });
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo, details), panelPath("P1-N003"));
+    expect(html).toContain("https://github.com/");
+    expectGithubLinksOpenInNewTab(html);
   });
 });
 

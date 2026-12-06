@@ -276,11 +276,13 @@ export function committedLine(
   repo: RepoCoordinates,
   committed: string | undefined,
   pageSha: string,
+  newTab = false,
 ): string {
   if (committed === undefined) return "";
   const shown =
     committed === pageSha
       ? "This page reads it."
       : `This page reads ${escapeHtml(pageSha.slice(0, 7))}; reload until it shows the new commit.`;
-  return `<p class="committed" data-committed="${escapeHtml(committed)}">Committed as <a href="${escapeHtml(commitUrl(repo, committed))}"><code>${escapeHtml(committed.slice(0, 7))}</code></a>. ${shown}</p>`;
+  const attrs = newTab ? ' target="_blank" rel="noopener"' : "";
+  return `<p class="committed" data-committed="${escapeHtml(committed)}">Committed as <a href="${escapeHtml(commitUrl(repo, committed))}"${attrs}><code>${escapeHtml(committed.slice(0, 7))}</code></a>. ${shown}</p>`;
 }
