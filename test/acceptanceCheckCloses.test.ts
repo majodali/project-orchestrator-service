@@ -117,6 +117,31 @@ function plan(): State {
         parent: "P1-N008",
         outcome: "P1-N008 is verified against its outcome.",
       }),
+      node({
+        id: "P1-N010",
+        title: "An identified node with an acceptance check",
+        stage: "identified",
+        parent: "P1-N001",
+        repository: SERVICE_REPO,
+        acceptanceCheck: SINGLE_CHECK,
+      }),
+      node({
+        id: "P1-N011",
+        title: "A planned node with an acceptance check",
+        stage: "planned",
+        parent: "P1-N001",
+        repository: SERVICE_REPO,
+        acceptanceCheck: SINGLE_CHECK,
+      }),
+      node({
+        id: "P1-N012",
+        title: "A specified node offering break down, with an acceptance check",
+        stage: "specified",
+        nextStep: "break down",
+        parent: "P1-N001",
+        repository: SERVICE_REPO,
+        acceptanceCheck: SINGLE_CHECK,
+      }),
     ],
     tasks: [],
     decisions: [],
@@ -402,6 +427,76 @@ describe("execute close: a file inside the acceptance check (criteria 1-5)", () 
     expect(closed.isError).toBeUndefined();
     expect(closed.structuredContent!.status).toBe("closed");
   });
+
+  it("takes a plan, specify or break down close as before on a node with an acceptance check (criterion 5)", async () => {
+    const repo = repoWith(plan());
+    const prs = new FakePullRequests();
+    const planPr = `${SERVICE_REPO}#14`;
+    const specifyPr = `${SERVICE_REPO}#15`;
+    const breakDownPr = `${SERVICE_REPO}#16`;
+    for (const pr of [planPr, specifyPr, breakDownPr]) {
+      prs.setChangedFiles(pr, [{ filename: "docs/oracle.sh" }]);
+    }
+    const app = appOver(repo, prs);
+
+    const plannedOpen = await call(app, "task_open", {
+      nodeId: "P1-N010",
+      step: "plan",
+      role: "planner",
+      taken: "assistant",
+      summary: "Plan it.",
+    });
+    expect(plannedOpen.isError).toBeUndefined();
+    const planned = await call(app, "task_close", {
+      taskId: plannedOpen.structuredContent!.taskId as string,
+      status: "closed",
+      summary: "Planned.",
+      pr: planPr,
+    });
+    expect(planned.isError).toBeUndefined();
+    expect(stateAtHead(repo).nodes.find((n) => n.id === "P1-N010")!.stage).toBe(
+      "planned",
+    );
+
+    const specifyOpen = await call(app, "task_open", {
+      nodeId: "P1-N011",
+      step: "specify",
+      role: "planner",
+      taken: "assistant",
+      summary: "Specify it.",
+    });
+    expect(specifyOpen.isError).toBeUndefined();
+    const specified = await call(app, "task_close", {
+      taskId: specifyOpen.structuredContent!.taskId as string,
+      status: "closed",
+      summary: "Specified.",
+      next: "execute",
+      pr: specifyPr,
+    });
+    expect(specified.isError).toBeUndefined();
+    expect(stateAtHead(repo).nodes.find((n) => n.id === "P1-N011")!.stage).toBe(
+      "specified",
+    );
+
+    const breakDownOpen = await call(app, "task_open", {
+      nodeId: "P1-N012",
+      step: "break down",
+      role: "planner",
+      taken: "assistant",
+      summary: "Break it down.",
+    });
+    expect(breakDownOpen.isError).toBeUndefined();
+    const brokenDown = await call(app, "task_close", {
+      taskId: breakDownOpen.structuredContent!.taskId as string,
+      status: "closed",
+      summary: "Broken down.",
+      pr: breakDownPr,
+    });
+    expect(brokenDown.isError).toBeUndefined();
+    expect(stateAtHead(repo).nodes.find((n) => n.id === "P1-N012")!.stage).toBe(
+      "broken-down",
+    );
+  });
 });
 
 describe("verify close: the acceptance record (criteria 6-13)", () => {
@@ -557,9 +652,10 @@ describe("verify close: the acceptance record (criteria 6-13)", () => {
     expect(blocked.isError).toBeUndefined();
     const t = stateAtHead(repo).tasks.find((x) => x.id === taskId)!;
     expect(t.acceptance!.exitCode).toBe(127);
+    expect(t.acceptanceAbsent).toBeUndefined();
   });
 
-  it("never refuses a blocked or needs-judgment close for want of acceptance (criterion 11)", async () => {
+  it("never refuses a blocked close for want of acceptance, and notes its absence (criterion 11)", async () => {
     const repo = repoWith(plan());
     const app = appOver(repo);
     const taskId = await openVerify(app, "P1-N007");
@@ -571,6 +667,23 @@ describe("verify close: the acceptance record (criteria 6-13)", () => {
     expect(blocked.isError).toBeUndefined();
     const t = stateAtHead(repo).tasks.find((x) => x.id === taskId)!;
     expect(t.acceptance).toBeUndefined();
+    expect(t.acceptanceAbsent).toBe(true);
+  });
+
+  it("never refuses a needs-judgment close for want of acceptance, and notes its absence (criterion 11)", async () => {
+    const repo = repoWith(plan());
+    const app = appOver(repo);
+    const taskId = await openVerify(app, "P1-N007");
+    const gated = await call(app, "task_close", {
+      taskId,
+      status: "needs-judgment",
+      summary: "Two readings fit; the owner picks.",
+      asks: [{ question: "Which reading?", default: "The stricter one" }],
+    });
+    expect(gated.isError).toBeUndefined();
+    const t = stateAtHead(repo).tasks.find((x) => x.id === taskId)!;
+    expect(t.acceptance).toBeUndefined();
+    expect(t.acceptanceAbsent).toBe(true);
   });
 
   it("is unchanged on a verify close for a node with no acceptance check (criterion 13)", async () => {
@@ -585,6 +698,7 @@ describe("verify close: the acceptance record (criteria 6-13)", () => {
     expect(closed.isError).toBeUndefined();
     const t = stateAtHead(repo).tasks.find((x) => x.id === taskId)!;
     expect(t.acceptance).toBeUndefined();
+    expect(t.acceptanceAbsent).toBeUndefined();
   });
 
   it("refuses acceptance on any step but verify, naming the step", async () => {

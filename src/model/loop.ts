@@ -1081,6 +1081,14 @@ export function closeTask(
         exitCode: input.acceptance.exitCode,
         output: boundAcceptanceOutput(input.acceptance.output),
       };
+    } else if (
+      (status === "blocked" || status === "needs-judgment") &&
+      acceptanceCheck !== null
+    ) {
+      // Criterion 11: never refused for want of it, but noted rather
+      // than silently missing, so a later task and the reviewer see
+      // the command was not run this round.
+      task.acceptanceAbsent = true;
     }
   }
   if (status === "closed") {

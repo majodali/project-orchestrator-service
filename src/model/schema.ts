@@ -314,6 +314,11 @@ export const taskSchema = z.object({
    * The refusals at two closes): written only by `task_close` on a
    * `verify` step; absent on a task with none, or on any other step. */
   acceptance: z.lazy(() => acceptanceRecordSchema).optional(),
+  /** Set true when a `blocked` or `needs-judgment` verify close on a
+   * node with an acceptance check carries no `acceptance` (P6-N006,
+   * child A2, criterion 11): the absence is noted rather than missed,
+   * without refusing the close. Absent on any other task. */
+  acceptanceAbsent: z.literal(true).optional(),
 });
 export type Task = z.infer<typeof taskSchema>;
 
