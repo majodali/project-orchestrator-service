@@ -1,10 +1,11 @@
 /**
  * A hand-run check of the search box above the tree (node P5-N067,
- * C5, "Search, and reach in two actions") — the same pattern
- * `nextAttentionCheck.ts` uses, and for the same reason: filtering as
- * the owner types, and restoring the fold state when the box is
- * cleared, are DOM behaviour `appScript.ts` runs in a browser, which
- * `npm test`'s fakes never execute.
+ * C5, "Search, and reach in two actions", criteria 1 to 3; node
+ * P5-N088, criteria 1 and 3, extending it to decisions and check
+ * nodes) — the same pattern `nextAttentionCheck.ts` uses, and for the
+ * same reason: filtering as the owner types, and restoring the fold
+ * state when the box is cleared, are DOM behaviour `appScript.ts` runs
+ * in a browser, which `npm test`'s fakes never execute.
  *
  *   npx tsx src/view/preview/searchCheck.ts
  *
@@ -15,9 +16,14 @@
  * - an unrelated branch, `P1-N010`/`P1-N011`, matching nothing;
  * - `P1-N020`, a root whose title does not carry the term but whose
  *   outcome does;
- * - `P1-N099`, a root matched only by its identifier.
+ * - `P1-N099`, a root matched only by its identifier;
+ * - `P1-N030`, a root with an open decision, `D500`, and a hidden
+ *   check child, `P1-N031` (done, no hold, no open task — no row of
+ *   its own), which itself carries an open decision, `D502`;
+ * - `P1-N040`, a root with a closed, standing decision, `D501`.
  *
- * Over one browser session it checks (criteria 1 to 3):
+ * Over one browser session it checks (node P5-N067's criteria 1 to
+ * 3):
  *
  *   1. typing "zephyr" shows `P1-N006` and its whole ancestor path
  *      (`P1-N001` to `P1-N005`), shows `P1-N020` (an outcome match,
@@ -30,7 +36,23 @@
  *   3. clearing the box restores the fold state the owner had before
  *      typing — including a node opened by hand, and the chain's own
  *      root, auto-opened only for the search and closed again once it
- *      is cleared.
+ *      is cleared;
+ *
+ * and (node P5-N088's criteria 1 and 3, decisions and check nodes):
+ *
+ *   4. typing `D500`'s id shows `P1-N030`, and the second action opens
+ *      its panel with `D500` inside it;
+ *   5. typing `D501`'s id (closed) shows `P1-N040`, and the second
+ *      action opens its panel with the closed-decisions `<details>`
+ *      open and `D501` inside it — nothing showed a closed decision
+ *      anywhere in the panel before this node;
+ *   6. typing `P1-N031`'s id (the hidden check node) shows `P1-N030`,
+ *      its parent, and the second action opens that parent's panel
+ *      with the verification's own anchor, `[data-verify-of]`, inside
+ *      it;
+ *   7. typing `D502`'s id (a decision on the check node itself) shows
+ *      `P1-N030` too, and opens the same panel with `D502` inside it —
+ *      "reached the same way" as the check node's own id.
  *
  * Exits non-zero naming the first check that failed; prints each
  * check's result otherwise.
@@ -110,6 +132,57 @@ function plainNode(opts: {
   };
 }
 
+/** A hidden check node — done, no hold, no open task
+ * (`isHiddenCheck`, ../../model/check.ts) — so it carries no row of
+ * its own in the tree. */
+function hiddenCheckNode(opts: {
+  id: string;
+  parent: string;
+}): State["nodes"][number] {
+  return {
+    id: opts.id,
+    kind: "check",
+    title: "Verification",
+    outcome: null,
+    stage: "done",
+    parent: opts.parent,
+    repository: null,
+    nextStep: "execute",
+    after: [],
+    hold: null,
+    start: "auto",
+    docs: { plan: null, spec: null },
+    done: "2026-11-01",
+    note: null,
+  };
+}
+
+function decisionFixture(opts: {
+  id: string;
+  node: string;
+  question: string;
+  chosen?: string | null;
+  decided?: string | null;
+  standing?: boolean;
+}): State["decisions"][number] {
+  return {
+    id: opts.id,
+    node: opts.node,
+    question: opts.question,
+    options: [],
+    default: null,
+    chosen: opts.chosen ?? null,
+    decided: opts.decided ?? null,
+    rationale: null,
+    answeredBy: null,
+    ownerWords: null,
+    standing: opts.standing ?? false,
+    source: null,
+    replaces: null,
+    replacedBy: null,
+  };
+}
+
 function fixtureState(): State {
   return {
     schema: 0,
@@ -138,9 +211,31 @@ function fixtureState(): State {
         outcome: "The outcome mentions zephyr here, not the title.",
       }),
       plainNode({ id: "P1-N099", title: "Omega node", parent: null }),
+      plainNode({ id: "P1-N030", title: "Gizmo root", parent: null }),
+      hiddenCheckNode({ id: "P1-N031", parent: "P1-N030" }),
+      plainNode({ id: "P1-N040", title: "Widget root", parent: null }),
     ],
     tasks: [],
-    decisions: [],
+    decisions: [
+      decisionFixture({
+        id: "D500",
+        node: "P1-N030",
+        question: "Is the gizmo approved for launch?",
+      }),
+      decisionFixture({
+        id: "D501",
+        node: "P1-N040",
+        question: "Did the widget ship on schedule?",
+        chosen: "yes",
+        decided: "2026-11-01",
+        standing: true,
+      }),
+      decisionFixture({
+        id: "D502",
+        node: "P1-N031",
+        question: "Does the verification raise anything?",
+      }),
+    ],
   };
 }
 
@@ -192,11 +287,26 @@ interface AmbientElement {
   hasAttribute(name: string): boolean;
   tagName: string;
   open?: boolean;
+  innerHTML?: string;
   parentElement: AmbientElement | null;
 }
 declare const document: {
   querySelector(selector: string): AmbientElement | null;
 };
+
+async function detailsOpenAt(page: Page, selector: string): Promise<boolean> {
+  return page.evaluate((sel: string) => {
+    const el = document.querySelector(sel);
+    return !!el && el.open === true;
+  }, selector);
+}
+
+async function panelContains(page: Page, needle: string): Promise<boolean> {
+  return page.evaluate((text: string) => {
+    const panel = document.querySelector("[data-node-panel]");
+    return !!panel && (panel.innerHTML || "").indexOf(text) !== -1;
+  }, needle);
+}
 
 let failed = false;
 function check(name: string, ok: boolean, detail = ""): void {
@@ -424,6 +534,125 @@ async function main(): Promise<void> {
     check(
       "every row shows again once the box is empty",
       !(await isHidden(page, "P1-N010")) && !(await isHidden(page, "P1-N020")),
+    );
+
+    // 4. node P5-N088, criterion 1: an open decision's own id finds
+    // the node that carries it.
+    await page.fill("[data-search-input]", "d500");
+    await page.waitForFunction(
+      () => {
+        const el = document.querySelector('li[data-node="P1-N030"]');
+        return !!el && !el.hasAttribute("data-search-hidden");
+      },
+      undefined,
+      { timeout: 5_000 },
+    );
+    check(
+      "an open decision's id finds the node that carries it",
+      !(await isHidden(page, "P1-N030")),
+    );
+    check("an unrelated root stays hidden", await isHidden(page, "P1-N099"));
+    await page.click('li[data-node="P1-N030"] [data-select]');
+    await page.waitForFunction(
+      () => !!document.querySelector('[data-node-panel-for="P1-N030"]'),
+      undefined,
+      { timeout: 5_000 },
+    );
+    check(
+      "the second action opens the panel with the open decision inside it",
+      await panelContains(page, 'data-decision="D500"'),
+    );
+
+    // 5. node P5-N088, criterion 1: a closed decision's own id finds
+    // and reveals it too — nothing showed one anywhere in the panel
+    // before this node.
+    await page.fill("[data-search-input]", "d501");
+    await page.waitForFunction(
+      () => {
+        const el = document.querySelector('li[data-node="P1-N040"]');
+        return !!el && !el.hasAttribute("data-search-hidden");
+      },
+      undefined,
+      { timeout: 5_000 },
+    );
+    check(
+      "a closed decision's id finds the node that carries it",
+      !(await isHidden(page, "P1-N040")),
+    );
+    await page.click('li[data-node="P1-N040"] [data-select]');
+    await page.waitForFunction(
+      () => !!document.querySelector('[data-node-panel-for="P1-N040"]'),
+      undefined,
+      { timeout: 5_000 },
+    );
+    check(
+      "the closed decision is inside the panel",
+      await panelContains(page, 'data-decision="D501"'),
+    );
+    check(
+      "the second action opens the closed-decisions fold the term was found behind",
+      await detailsOpenAt(page, "[data-panel-decisions-closed]"),
+    );
+
+    // 6. node P5-N088, criterion 3: a hidden check node's own id, with
+    // no row to click, still finds its parent, carrying the
+    // verification "in sight".
+    await page.fill("[data-search-input]", "p1-n031");
+    await page.waitForFunction(
+      () => {
+        const el = document.querySelector('li[data-node="P1-N030"]');
+        return !!el && !el.hasAttribute("data-search-hidden");
+      },
+      undefined,
+      { timeout: 5_000 },
+    );
+    check(
+      "a hidden check node's id finds its parent, the row it has no own",
+      !(await isHidden(page, "P1-N030")),
+    );
+    check(
+      "the check node itself never gets a row",
+      (await page.evaluate(
+        () => !document.querySelector('li[data-node="P1-N031"]'),
+      )) === true,
+    );
+    check("an unrelated root stays hidden", await isHidden(page, "P1-N040"));
+    await page.click('li[data-node="P1-N030"] [data-select]');
+    await page.waitForFunction(
+      () => !!document.querySelector('[data-node-panel-for="P1-N030"]'),
+      undefined,
+      { timeout: 5_000 },
+    );
+    check(
+      "the parent's panel carries the verification's own anchor",
+      await panelContains(page, 'data-verify-of="P1-N031"'),
+    );
+
+    // 7. node P5-N088, criterion 3: a decision on the check node
+    // itself is "reached the same way" — its parent's panel, not a
+    // row of the check node's own.
+    await page.fill("[data-search-input]", "d502");
+    await page.waitForFunction(
+      () => {
+        const el = document.querySelector('li[data-node="P1-N030"]');
+        return !!el && !el.hasAttribute("data-search-hidden");
+      },
+      undefined,
+      { timeout: 5_000 },
+    );
+    check(
+      "a decision on the check node finds the check's own parent",
+      !(await isHidden(page, "P1-N030")),
+    );
+    await page.click('li[data-node="P1-N030"] [data-select]');
+    await page.waitForFunction(
+      () => !!document.querySelector('[data-node-panel-for="P1-N030"]'),
+      undefined,
+      { timeout: 5_000 },
+    );
+    check(
+      "the decision on the check node is inside the parent's panel",
+      await panelContains(page, 'data-decision="D502"'),
     );
 
     await context.close();

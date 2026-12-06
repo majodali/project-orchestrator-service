@@ -454,9 +454,58 @@ export const VIEW_APP_SCRIPT = `(function () {
     if (rest) el.appendChild(document.createTextNode(rest));
   }
 
+  /** The search box's own index of what the tree itself never carries
+   * (node P5-N088, criteria 1 to 3; node P5-N063, C1, criterion 6,
+   * still binding: no decision's question anywhere inside the tree) —
+   * a decision's id and text, open or closed, and a check node's id,
+   * each resolved to the node whose row should show as a match
+   * (../view/treePage.ts's \`searchIndexAttr\` — an attribute, not a
+   * \`<script>\`: V11 leaves this page none to spare). Read fresh on
+   * every search: cheap, and safe across a page the script replaces
+   * wholesale (\`replacePage\`). */
+  function searchIndex() {
+    var el = document.querySelector("[data-search-index]");
+    if (!el) return { decisions: [], checks: [] };
+    try {
+      var parsed = JSON.parse(el.getAttribute("data-search-index") || "{}");
+      return {
+        decisions: parsed.decisions || [],
+        checks: parsed.checks || [],
+      };
+    } catch (e) {
+      return { decisions: [], checks: [] };
+    }
+  }
+
+  /** Every node id the search index above resolves \`term\` to: a
+   * decision whose id or text (question and summary) carries it, or a
+   * check node whose id does (node P5-N088, criteria 1 to 3). */
+  function indexMatchedNodes(term) {
+    var index = searchIndex();
+    var matched = {};
+    for (var i = 0; i < index.decisions.length; i++) {
+      var d = index.decisions[i];
+      var id = (d.id || "").toLowerCase();
+      var text = (d.text || "").toLowerCase();
+      if (id.indexOf(term) !== -1 || text.indexOf(term) !== -1) {
+        matched[d.node] = true;
+      }
+    }
+    for (var j = 0; j < index.checks.length; j++) {
+      var c = index.checks[j];
+      if ((c.id || "").toLowerCase().indexOf(term) !== -1) {
+        matched[c.node] = true;
+      }
+    }
+    return matched;
+  }
+
   /** Whether \`row\` itself matches \`term\`, over its title, identifier
    * and outcome (the search box's own fields, C5.1) — the outcome read
-   * from \`data-outcome\` (../treePage.ts), never shown as text. */
+   * from \`data-outcome\` (../treePage.ts), never shown as text. Does
+   * not look at \`indexed\` (node P5-N088's decision and check index,
+   * \`indexMatchedNodes\`): that is resolved once per search, over
+   * every row, by the caller. */
   function rowMatchesSearch(row, term) {
     var title = row.querySelector(".row-title");
     var hay =
@@ -472,6 +521,12 @@ export const VIEW_APP_SCRIPT = `(function () {
    * character, restored when it is cleared again (criterion 3); null
    * while the box is empty. */
   var preSearchFolds = null;
+
+  /** The term the box currently carries, trimmed and lower-cased, or
+   * "" while it is empty (node P5-N088): \`selectNode\` reads this to
+   * find, inside a freshly loaded panel, the decision or verification
+   * that term found, and scroll it into sight. */
+  var activeSearchTerm = "";
 
   /** Reverts every row's hidden, dimmed and marked state to plain
    * (the search box cleared). */
@@ -492,6 +547,7 @@ export const VIEW_APP_SCRIPT = `(function () {
   function applySearch(term) {
     if (!document.querySelector("[data-tree]")) return;
     if (!term) {
+      activeSearchTerm = "";
       clearSearchMarks();
       if (preSearchFolds) {
         restoreDetailsState(preSearchFolds);
@@ -502,15 +558,18 @@ export const VIEW_APP_SCRIPT = `(function () {
       updateShownCount();
       return;
     }
+    activeSearchTerm = term;
     if (preSearchFolds === null) preSearchFolds = detailsState();
     var all = Array.prototype.slice.call(
       document.querySelectorAll("li[data-node]"),
     );
+    var indexed = indexMatchedNodes(term);
     var selfMatch = {};
     searchMatchCount = 0;
     for (var i = 0; i < all.length; i++) {
-      var matches = rowMatchesSearch(all[i], term);
-      selfMatch[all[i].getAttribute("data-node")] = matches;
+      var nodeId = all[i].getAttribute("data-node");
+      var matches = rowMatchesSearch(all[i], term) || !!indexed[nodeId];
+      selfMatch[nodeId] = matches;
       if (matches) searchMatchCount++;
     }
     for (var j = 0; j < all.length; j++) {
@@ -703,6 +762,41 @@ export const VIEW_APP_SCRIPT = `(function () {
     markIds(read.rows, requiredBy.indirect, "dep-required-by-indirect");
   }
 
+  /** The second action's own reach, into the panel (node P5-N088,
+   * criteria 1 and 3): the active search term's own decision or
+   * verification, scrolled into sight. A decision match is any
+   * \`[data-decision]\` whose id or whole text (its \`<details>\`'s own
+   * "View context", folded, included: \`textContent\` reads it
+   * regardless) carries the term; opens the closed-decisions
+   * \`<details>\` first when the match sits inside one. A check node's
+   * match is \`[data-verify-of]\` carrying its id. Does nothing when
+   * no search is running, or the panel carries no match of either
+   * kind — a plain title or identifier match needs no reveal beyond
+   * the row itself already selected. */
+  function revealSearchMatch(panel, term) {
+    if (!term) return;
+    var decisions = panel.querySelectorAll("[data-decision]");
+    for (var i = 0; i < decisions.length; i++) {
+      var el = decisions[i];
+      var id = (el.getAttribute("data-decision") || "").toLowerCase();
+      var text = (el.textContent || "").toLowerCase();
+      if (id.indexOf(term) !== -1 || text.indexOf(term) !== -1) {
+        var details = el.closest("details");
+        if (details) details.open = true;
+        el.scrollIntoView({ block: "center" });
+        return;
+      }
+    }
+    var checks = panel.querySelectorAll("[data-verify-of]");
+    for (var j = 0; j < checks.length; j++) {
+      var checkId = (checks[j].getAttribute("data-verify-of") || "").toLowerCase();
+      if (checkId.indexOf(term) !== -1) {
+        checks[j].scrollIntoView({ block: "center" });
+        return;
+      }
+    }
+  }
+
   function selectNode(id) {
     var panel = panelContainer();
     var base = panel && panel.getAttribute("data-panel-base");
@@ -719,6 +813,7 @@ export const VIEW_APP_SCRIPT = `(function () {
         // panel this fetch was for.
         if (panel.getAttribute("data-selected") === id) {
           panel.innerHTML = html;
+          revealSearchMatch(panel, activeSearchTerm);
         }
       })
       .catch(function () {

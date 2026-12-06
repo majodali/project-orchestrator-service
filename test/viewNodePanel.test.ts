@@ -309,6 +309,31 @@ describe("GET /view/<owner>/<repo>/api/node/<id>", () => {
     expect(html).toContain('data-verify-judgement="none"');
   });
 
+  it("carries the check child's own id as the verification's anchor, for the search box to land on (node P5-N088, criterion 3)", async () => {
+    const state = sampleState();
+    state.nodes.push(
+      node({
+        id: "P1-N009",
+        kind: "check",
+        title: "Verification of the part in flight",
+        stage: "done",
+        parent: "P1-N004",
+        done: "2026-10-29",
+      }),
+    );
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), panelPath("P1-N004"));
+    expect(html).toContain('data-verify-of="P1-N009"');
+    // Nothing when there is no check child at all.
+    const { html: noCheck } = await get(
+      appOver(sampleRepo()),
+      panelPath("P1-N002"),
+    );
+    expect(noCheck).not.toContain("data-verify-of");
+  });
+
   it("shows only the open decisions, with their forms, as what needs the owner", async () => {
     const { html } = await get(appOver(sampleRepo()), panelPath("P1-N003"));
     expect(all(html, "data-decision")).toEqual([
@@ -316,12 +341,19 @@ describe("GET /view/<owner>/<repo>/api/node/<id>", () => {
     ]);
     expect(html).toContain("decide");
 
-    // P1-N002 carries only a closed, standing decision: nothing to ask.
+    // P1-N002 carries only a closed, standing decision: nothing to
+    // ask, so it carries no "Open decisions" list — but the search box
+    // must still be able to find it by id or text and land on it here
+    // (node P5-N088, criterion 1), so it still shows, folded under
+    // "Closed decisions", with no form of its own.
     const { html: done } = await get(
       appOver(sampleRepo()),
       panelPath("P1-N002"),
     );
-    expect(done).not.toContain("data-decision=");
+    expect(done).not.toContain("data-panel-decisions>");
+    expect(done).toContain("<details data-panel-decisions-closed>");
+    expect(done).toContain('data-decision="RU-001"');
+    expect(done).not.toContain("decide");
   });
 
   it("offers the node's own lifecycle action where its start waits", async () => {

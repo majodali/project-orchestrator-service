@@ -372,6 +372,63 @@ function shownAfter(n: Node, byId: Map<string, Node>): string[] {
   return n.after.filter((id) => byId.has(id));
 }
 
+/** The node a decision or a check node's own id is found under (node
+ * P5-N088, criteria 1 to 3): itself for a work node, its parent for a
+ * check node — a hidden check node carries no row of its own to
+ * select, and a decision on one is "reached the same way" the
+ * criteria ask for a check node's own id. */
+function carryingNodeId(
+  id: string,
+  fullById: Map<string, Node>,
+): string | null {
+  const n = fullById.get(id);
+  if (!n) return null;
+  return n.kind === "check" ? n.parent : n.id;
+}
+
+/** One entry the search index below carries for a decision or a
+ * check node: the id the owner might type, and the node whose row
+ * should show as a match (../view/appScript.ts). `text` is the
+ * decision's own question and summary, absent for a check node. */
+interface SearchIndexEntry {
+  id: string;
+  node: string;
+  text?: string;
+}
+
+/** The search box's own index of what the tree itself must never
+ * carry (node P5-N063, C1, criterion 6: no decision's question
+ * anywhere inside `[data-tree]`, still binding): a decision's id and
+ * text, open or closed, and a check node's id, each resolved to the
+ * node whose row the owner should land on (`carryingNodeId`).
+ * Rendered once, outside the tree, as an attribute on an otherwise
+ * empty, hidden element — never a `<script>` (V11: `script-src 'self'`
+ * leaves this page none to spare, and `../view/appScript.ts` is
+ * already the one it loads) — for that script to read and extend its
+ * row match. Nothing when there is neither a decision nor a check
+ * node to index. */
+function searchIndexAttr(state: State, fullById: Map<string, Node>): string {
+  const decisions: SearchIndexEntry[] = [];
+  for (const d of state.decisions) {
+    if (d.node === null) continue;
+    const node = carryingNodeId(d.node, fullById);
+    if (node === null) continue;
+    decisions.push({
+      id: d.id,
+      node,
+      text: `${d.question} ${d.summary ?? ""}`.trim(),
+    });
+  }
+  const checks: SearchIndexEntry[] = [];
+  for (const n of state.nodes) {
+    if (n.kind !== "check" || n.parent === null) continue;
+    checks.push({ id: n.id, node: n.parent });
+  }
+  if (decisions.length === 0 && checks.length === 0) return "";
+  const payload = JSON.stringify({ decisions, checks });
+  return `<div hidden data-search-index="${escapeHtml(payload)}"></div>`;
+}
+
 function renderTree(
   state: State,
   classes: Map<string, NodeClass>,
@@ -686,6 +743,7 @@ export function renderTreePage(
     "<section data-plan>",
     searchRow(totalAttention, shownDefault, state.nodes.length),
     renderTree(state, classes, openDecisions, quasi, questioned, mode, commit),
+    searchIndexAttr(read.state, fullById),
     problemsSection(read.findings),
     "</section>",
     // The node panel (P5-N017, X1): the owner's queue (node P5-N068,
