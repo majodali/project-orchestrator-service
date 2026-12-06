@@ -1598,10 +1598,41 @@ authority (D244). Rule 5 of the plan
 (`docs/plans/p2-n025-service-state-store.md`) is explicit that no
 git-only fallback is built (D014, not superseded) and that a `ref`
 read stays a read of the record at the commit named — never a second
-source of the plan's current truth, which the held state answers for,
-and which `plan_read`'s own default (no `ref` given) only reaches
-through the default branch head once it, too, answers from the held
-state (C4's `on`, not this child).
+source of the plan's current truth, which the held state answers for.
+`plan_read`'s own default (no `ref` given) reaches it through
+`StateStore.read()`: under `HELD_STATE=on`, with a mirrored version
+already taken, that bare read answers the held state's own current
+content, with no GitHub call (P2-N195, criterion 9) — so a read right
+after a write sees it even while its mirror is still pending; a `ref`
+given stays a read of the record either way.
+
+### Turning `HELD_STATE` to `on` (node P2-N025, C4; P2-N195, criterion 17)
+
+`on` answers a write from the held state with no GitHub call in that
+path, and mirrors the commit asynchronously (the queue consumer, this
+same function on a second event source). Turning it on is refused
+outright, for a project with no mirrored version yet, naming
+`HeldStateNotMirroredError` — so the cutover can never open a window
+in which neither copy is trustworthy:
+
+1. Deploy with `HELD_STATE=mirror` first (if not already live — see
+   "Monthly cost" above, measured while it was) and confirm at least
+   one write has mirrored: `HeldStateTable`'s item for the project
+   shows `mirroredVersion` at or past `version`.
+2. Redeploy with `HELD_STATE=on`. Every write after that answers with
+   no GitHub round trip; the first write after the redeploy still
+   finds a mirrored version from step 1, so there is no gap.
+3. To turn it back off, redeploy with `HELD_STATE=off` or `mirror`:
+   `write` and a bare `read()` return to reading and committing
+   through git exactly as they did before this node — no setting
+   leaves a project mid-cutover.
+
+A project's writes serialize to the mirror's own pace under `on`: the
+write right after one that has not mirrored yet is refused
+(`HeldStatePendingError`, P2-N193, criterion 13) rather than answered
+against a stale assumption — expected under normal load, since the
+mirror (one SQS message, one Lambda invocation) typically catches up
+in well under a second.
 
 ## Troubleshooting
 
