@@ -272,6 +272,21 @@ export function claudeSessionUrl(session: string): string | null {
   return m ? `https://claude.ai/code/${m[0]}` : null;
 }
 
+/** A task's own session, linked when it names a Claude session, empty
+ * when the task carries none (X7; node P5-N089, criterion 2): the
+ * rendering `src/view/nodePage.ts`'s task rows and
+ * `src/view/taskPage.ts`'s session field already used, shared here so
+ * the panel's task rows (`src/view/nodePanel.ts`) carry it too — a
+ * session a scheduled task fired names a Claude session the same way
+ * one a person started does, so no special case is needed for it. */
+export function taskSessionCell(session: string | null): string {
+  if (!session) return "";
+  const url = claudeSessionUrl(session);
+  return url
+    ? `<a href="${escapeHtml(url)}">${escapeHtml(session)}</a>`
+    : escapeHtml(session);
+}
+
 /** The journal's `session` for a write made in the view itself
  * (./routes.ts), rather than by a Claude session. */
 export const VIEW_SESSION = "the owner, in the view";
@@ -326,19 +341,27 @@ function failedWatchRuns(
  * commit, each failing check named and linked, the run that check
  * belongs to (named and linked to its own summary), and the node that
  * merge completed (P2-N080, C2, criterion 1; P2-N235, criterion 5). */
-function failedWatchLine(w: FailedWatch, commit: PageCommit): string {
+function failedWatchLine(
+  w: FailedWatch,
+  commit: PageCommit,
+  newTab: boolean,
+): string {
+  const attrs = newTab ? ' target="_blank" rel="noopener"' : "";
   const failing =
     w.failing.length === 0
       ? "no failing check named"
       : w.failing
           .map((f) =>
             f.detailsUrl
-              ? `<a href="${escapeHtml(f.detailsUrl)}">${escapeHtml(f.name)}</a>`
+              ? `<a href="${escapeHtml(f.detailsUrl)}"${attrs}>${escapeHtml(f.name)}</a>`
               : escapeHtml(f.name),
           )
           .join(", ");
   const runs = failedWatchRuns(w.failing)
-    .map((r) => `<a href="${escapeHtml(r.url)}">run #${escapeHtml(r.id)}</a>`)
+    .map(
+      (r) =>
+        `<a href="${escapeHtml(r.url)}"${attrs}>run #${escapeHtml(r.id)}</a>`,
+    )
     .join(", ");
   const runPart = runs === "" ? "" : `, ${runs}`;
   const rerun = rerunFailedRunForms(
@@ -356,13 +379,14 @@ function failedWatchLine(w: FailedWatch, commit: PageCommit): string {
 export function failedWatchesSection(
   watches: readonly FailedWatch[],
   commit: PageCommit,
+  newTab = false,
 ): string {
   if (watches.length === 0) return "";
   return [
     '<section class="merge-watch-failed" data-merge-watch-failures>',
     "<h2>Failed post-merge checks</h2>",
     '<ul class="plain">',
-    ...watches.map((w) => failedWatchLine(w, commit)),
+    ...watches.map((w) => failedWatchLine(w, commit, newTab)),
     "</ul>",
     "</section>",
   ].join("\n");

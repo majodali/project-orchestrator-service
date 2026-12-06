@@ -387,11 +387,13 @@ export const STATE_PATH = "orchestration/state.json";
 export function sourceLine(
   repo: RepoCoordinates | undefined,
   sha: string | undefined,
+  newTab = false,
 ): string {
   const authority =
     "the progress truth during the rebuild, under the deviation from K-003 recorded in docs/classification.md";
   if (repo && sha) {
-    return `<p class="source" data-source>Rendered from <a href="${escapeHtml(blobUrl(repo, sha, STATE_PATH))}"><code>${escapeHtml(STATE_PATH)}</code> at ${escapeHtml(sha.slice(0, 7))}</a>, ${authority}.</p>`;
+    const attrs = newTab ? ' target="_blank" rel="noopener"' : "";
+    return `<p class="source" data-source>Rendered from <a href="${escapeHtml(blobUrl(repo, sha, STATE_PATH))}"${attrs}><code>${escapeHtml(STATE_PATH)}</code> at ${escapeHtml(sha.slice(0, 7))}</a>, ${authority}.</p>`;
   }
   return `<p class="source" data-source>Renders <code>${escapeHtml(STATE_PATH)}</code>, ${authority}. No commit resolved for this page.</p>`;
 }
@@ -466,11 +468,13 @@ export function projectSelect(
 export function pageHeader(
   commit: PageCommit | ErrorPageCommit,
   selfPath: string,
+  newTab = false,
 ): string {
+  const shaAttrs = newTab ? ' target="_blank" rel="noopener"' : "";
   const shaLine =
     commit.sha === undefined
       ? `<p>Commit: <span data-sha>none, the ref did not resolve</span></p>`
-      : `<p>Commit: <a href="${escapeHtml(commitUrl(commit, commit.sha))}"><code data-sha>${escapeHtml(commit.sha)}</code></a></p>`;
+      : `<p>Commit: <a href="${escapeHtml(commitUrl(commit, commit.sha))}"${shaAttrs}><code data-sha>${escapeHtml(commit.sha)}</code></a></p>`;
   const reload = viewLink(selfPath, commit.requestedRef);
   const checks = "checks" in commit ? commit.checks : undefined;
   const checksLine =
