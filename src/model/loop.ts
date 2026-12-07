@@ -16,6 +16,11 @@ import {
 } from "./fences.js";
 import { boundAcceptanceOutput } from "./acceptanceOutput.js";
 import {
+  renderReviewFile,
+  reviewFilePath,
+  reviewRoundsOf,
+} from "./reviewFile.js";
+import {
   lastCloseTimestamp,
   type FiredLine,
   type FiredSessionLine,
@@ -24,6 +29,7 @@ import { NotFoundError, type WriteEvent } from "./store.js";
 import { parsePullRequestRef } from "../planRegister/pullRequests.js";
 import {
   ACCEPTANCE_OUTPUT_MAX_CHARS,
+  REPORT_MAX_CHARS,
   SUMMARY_MAX_WORDS,
   type AcceptanceCheck,
   type AcceptanceRecord,
@@ -942,6 +948,12 @@ export interface CloseInput {
    * outright over `ACCEPTANCE_OUTPUT_MAX_CHARS`. Refused on any step
    * but `verify`. Needs no I/O, so this runs the whole check itself. */
   acceptance?: AcceptanceRecord;
+  /** The review round's full text (P6-N052): required at a verify
+   * close's `closed`, `blocked` and `needs-judgment`, refused over
+   * `REPORT_MAX_CHARS`. Refused on any step but `verify`. Written, in
+   * this same commit, to the state repository rather than kept on the
+   * task (./reviewFile.ts). */
+  report?: string;
 }
 
 export interface CloseResult {
@@ -1000,11 +1012,22 @@ export function closeTask(
       `refused: acceptance is only for a verify close, not ${task.step}. Nothing was committed.`,
     );
   }
+  if (input.report !== undefined && task.step !== "verify") {
+    throw new NotFoundError(
+      `refused: report is only for a verify close, not ${task.step}. Nothing was committed.`,
+    );
+  }
+  if (input.report !== undefined && input.report.length > REPORT_MAX_CHARS) {
+    throw new NotFoundError(
+      `refused: report is ${input.report.length} characters, over the ${REPORT_MAX_CHARS} cap. Nothing was committed.`,
+    );
+  }
 
   let status = input.status;
   let summary = input.summary;
   let stop: string | null = null;
   const moved: string[] = [];
+  let reportFile: { path: string; content: string } | undefined;
   const scopeChanged = scopeAtBase !== null && scopeAtBase !== scopeOf(node);
   if (scopeChanged) {
     status = "needs-judgment";
@@ -1129,6 +1152,41 @@ export function closeTask(
       task.acceptanceAbsent = true;
     }
   }
+  // The review round as a file (P6-N052): required at closed, blocked
+  // and needs-judgment, never at a stale close, which no session
+  // makes (criterion 2). Written, in this same commit, to the state
+  // repository rather than kept on the task (./reviewFile.ts).
+  if (verifies !== undefined) {
+    if (
+      (status === "closed" ||
+        status === "blocked" ||
+        status === "needs-judgment") &&
+      input.report === undefined
+    ) {
+      throw new NotFoundError(
+        `refused: a ${status} verify close on ${verifies.id} needs report, the round's full text. Nothing was committed.`,
+      );
+    }
+    if (input.report !== undefined) {
+      const rounds = reviewRoundsOf(state, verifies, childrenOf(state));
+      const mine = rounds.find((r) => r.task.id === task.id);
+      const round = mine ? mine.round : rounds.length + 1;
+      reportFile = {
+        path: reviewFilePath(verifies.id, round, task.id),
+        content: renderReviewFile({
+          verifiedNodeId: verifies.id,
+          checkNodeId: node.id,
+          taskId: task.id,
+          status,
+          session: task.session,
+          model: task.model,
+          date: today,
+          pullRequests: pullRequestsOf(state, verifies.id),
+          report: input.report,
+        }),
+      };
+    }
+  }
   if (status === "closed") {
     if (input.title !== undefined) node.title = input.title;
     if (input.outcome !== undefined) node.outcome = input.outcome;
@@ -1212,6 +1270,7 @@ export function closeTask(
       node: node.id,
       session: input.session ?? null,
       note: `task_close ${task.id} ${status}${moved.length > 0 ? ` (${moved.join("; ")})` : ""}: ${summary}`,
+      ...(reportFile ? { reportFile } : {}),
     },
   };
 }

@@ -366,6 +366,9 @@ describe("preview_reserve (P2-N194, D473)", () => {
         status,
         summary: `Closing T002 as ${status} for the close-status matrix.`,
         pr: PR,
+        ...(status === "stale"
+          ? {}
+          : { report: `Reviewed, closing as ${status}.` }),
       });
       expect(closed.isError).toBeFalsy();
 

@@ -200,6 +200,7 @@ describe("a parked decision", () => {
       taskId: verifyTaskId,
       status: "closed",
       summary: "Meets its outcome.",
+      report: "Checked every criterion by hand: it meets its outcome.",
     });
     expect(verified.isError).toBeUndefined();
     // `nodeStage` is the task's own node, the check node itself: a
@@ -226,6 +227,7 @@ describe("a parked decision", () => {
       taskId: verifyTaskId,
       status: "closed",
       summary: "Meets its outcome.",
+      report: "Checked every criterion by hand: it meets its outcome.",
     });
     const s1 = stateAtHead(repo);
     const parkedId = s1.decisions.find(
@@ -259,6 +261,7 @@ describe("a parked decision", () => {
       taskId: verifyTaskId,
       status: "closed",
       summary: "Meets its outcome.",
+      report: "Checked every criterion by hand: it meets its outcome.",
     });
     const s1 = stateAtHead(repo);
     const parked = s1.decisions.filter(
@@ -293,6 +296,7 @@ describe("a parked decision", () => {
       taskId: verifyTaskId,
       status: "closed",
       summary: "Meets its outcome.",
+      report: "Checked every criterion by hand: it meets its outcome.",
     });
 
     const toDone = await call(app, "node_update", {

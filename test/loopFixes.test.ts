@@ -446,6 +446,7 @@ describe("done needs the pull request merged", () => {
       taskId: "T002",
       status: "closed",
       summary: "Meets its outcome.",
+      report: "Checked every criterion by hand: it meets its outcome.",
     });
     expect(verified.isError).toBeUndefined();
     expect(verified.structuredContent!.merged).toEqual([PR]);
@@ -467,6 +468,7 @@ describe("done needs the pull request merged", () => {
       taskId: "T002",
       status: "closed",
       summary: "Meets its outcome.",
+      report: "Checked every criterion by hand: it meets its outcome.",
     });
     expect(refused.isError).toBe(true);
     expect(refused.content[0]!.text).toContain(
@@ -505,6 +507,7 @@ describe("done needs the pull request merged", () => {
       taskId: "T002",
       status: "blocked",
       summary: "No tests.",
+      report: "The outcome is not met: no tests cover the new code.",
     });
     expect(failed.isError).toBeUndefined();
     expect(prs.merges).toEqual([]);
@@ -858,6 +861,7 @@ describe("a superseded pull request left out of a node's merge (P2-N146)", () =>
       taskId: "T002",
       status: "blocked",
       summary: "No tests.",
+      report: "The outcome is not met: no tests cover the new code.",
     });
     // The old pull request's branch cannot take a push; the rework
     // opens a new one and closes the old one, unmerged, on GitHub.
@@ -882,6 +886,7 @@ describe("a superseded pull request left out of a node's merge (P2-N146)", () =>
       taskId: "T004",
       status: "closed",
       summary: "Verified.",
+      report: "Checked every criterion by hand, this round.",
     });
     expect(verified.isError).toBeFalsy();
     expect(verified.structuredContent!.merged).toEqual([PR_NEW]);
@@ -1094,6 +1099,7 @@ describe("close validated before its pull request is merged (P4-N073)", () => {
       taskId: "T002",
       status: "closed",
       summary: "Meets its outcome.",
+      report: "Checked every criterion by hand: it meets its outcome.",
     });
     expect(refused.isError).toBe(true);
     expect(prs.merges).toEqual([PR]);

@@ -14,6 +14,7 @@ import { checkState, childrenOf, type Finding } from "./check.js";
 import { orderSiblingsByDependency } from "./order.js";
 import { renderBacklog, renderPlan, renderRegister } from "./render.js";
 import { formatState, type State } from "./schema.js";
+import { REVIEW_FILE_PATTERN } from "./reviewFile.js";
 import type { CommitReader } from "../planRegister/registerFetcher.js";
 import {
   FileTooLargeError,
@@ -62,7 +63,8 @@ export function isWritablePath(path: string): boolean {
     path === REGISTER_PATH ||
     path === PLAN_PATH ||
     path === BACKLOG_PATH ||
-    JOURNAL_FILE_PATTERN.test(path)
+    JOURNAL_FILE_PATTERN.test(path) ||
+    REVIEW_FILE_PATTERN.test(path)
   );
 }
 
@@ -82,6 +84,10 @@ export interface WriteEvent {
   session: string | null;
   note: string;
   kind?: WriteEventKind;
+  /** A verify close's review-round file (P6-N052, ./reviewFile.ts),
+   * added to this commit beside the state file and its renderings.
+   * Absent on every other write. */
+  reportFile?: { path: string; content: string };
 }
 
 export interface ReadResult {
@@ -621,6 +627,9 @@ export class StateStore {
         [BACKLOG_PATH, renderBacklog(next)],
         [journalPath, appendLine(journal, line)],
       ]);
+      if (event.reportFile) {
+        files.set(event.reportFile.path, event.reportFile.content);
+      }
       for (const path of files.keys()) {
         if (!isWritablePath(path)) {
           throw new Error(`refusing to write ${path}: not on the allowlist`);
