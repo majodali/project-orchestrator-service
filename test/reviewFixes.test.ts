@@ -58,6 +58,7 @@ function plan(): State {
     ],
     tasks: [],
     decisions: [],
+    lines: { P1: { name: "The founding line", purpose: "Everything here." } },
   };
 }
 
@@ -553,6 +554,7 @@ describe("a verify claim's pull requests (P2-N087)", () => {
         task({ id: "T002", node: "P1-N002", pr: SECOND_PR }),
       ],
       decisions: [],
+      lines: { P1: { name: "The founding line", purpose: "Everything here." } },
     };
     expect(checkState(state).findings).toEqual([]);
     const repo = repoWith(state);

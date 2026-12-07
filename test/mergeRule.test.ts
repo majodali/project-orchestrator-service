@@ -187,6 +187,7 @@ function plan(): State {
     ],
     tasks: [],
     decisions: [],
+    lines: { P1: { name: "The founding line", purpose: "Everything here." } },
   };
 }
 

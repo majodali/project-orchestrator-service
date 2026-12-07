@@ -600,6 +600,10 @@ describe("the tree page", () => {
     const repo = sampleRepo();
     const state = sampleState();
     state.nodes[1]!.outcome = null; // a done node with no outcome: invariant 4
+    state.lines = {
+      P1: { name: "The first line", purpose: "x" },
+      P2: { name: "The second line", purpose: "y" },
+    };
     repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
     const { html } = await get(appOver(repo), `/view/${OWNER}/${REPO}`);
     expect(all(html, "data-problem")).toEqual([
@@ -1530,7 +1534,7 @@ describe("the project select, with one project (node P5-N048, criteria 1-2)", ()
 });
 
 describe("over the coordinating repository's state file at d4cbb7e", () => {
-  it("renders the tree with 57 nodes, one gated node, no open decision, and no problem", async () => {
+  it("renders the tree with 57 nodes, one gated node, no open decision, and no violation", async () => {
     const { res, html } = await get(
       appOver(repositoryd4cbb7e()),
       `/view/${OWNER}/${REPO}`,
@@ -1542,7 +1546,14 @@ describe("over the coordinating repository's state file at d4cbb7e", () => {
     ).toHaveLength(57);
     expect(html).toContain('data-count-owner="1"');
     expect(html).not.toContain("data-open-decision");
-    expect(html).not.toContain("data-problems");
+    // This fixture predates plan lines (P5-N099): its three lines (P1,
+    // P2, P3) have no entry yet, each a warning under invariant 17,
+    // never a violation.
+    expect(all(html, "data-problem")).toEqual([
+      expect.stringContaining("warning, invariant 17, P1:"),
+      expect.stringContaining("warning, invariant 17, P2:"),
+      expect.stringContaining("warning, invariant 17, P3:"),
+    ]);
   });
 
   it("renders the node page of P2-N021 and the task page of T094", async () => {

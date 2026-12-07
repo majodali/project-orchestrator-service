@@ -24,18 +24,21 @@ import {
   matchesFencePattern,
   resolveFence,
 } from "./model/fences.js";
+import { setLine } from "./model/lines.js";
 import {
   COST_SOURCES,
   DECISION_SUMMARY_MAX_CHARS,
   FENCE_NAME,
   FENCE_ROLES,
   HIGHLIGHTS_MAX_CHARS,
+  LINE_ID,
   STAGES,
   STEPS,
   TASK_STATUSES,
   TAKEN_VALUES,
   acceptanceRecordSchema,
   holdSchema,
+  lineSchema,
   nodeSchema,
   showcaseSchema,
   findingsSchema,
@@ -3904,6 +3907,70 @@ export function registerStateTools(
               { name, fence },
               input.session,
               idempotencyFor("fence_add", input.idempotencyKey, argsHash),
+            );
+          },
+        ),
+      ),
+  );
+
+  server.registerTool(
+    "line_set",
+    {
+      title: "Set a plan line's name and purpose",
+      description:
+        "Sets one plan line's name and purpose, or replaces them, and commits: " +
+        "unlike a fence's name, a line's words are not fixed for the file's " +
+        "life, since the owner may amend one. Shown above that line's roots by " +
+        "docs/plan.md's rendering and the view's node tree. Refused, naming the " +
+        "line, when no node's identifier is in it: a key is never made for a " +
+        "line that does not exist. Refused without the open task it names, " +
+        "unless it carries ownerInstruction. " +
+        WARNINGS_NOTE,
+      inputSchema: {
+        line: z
+          .string()
+          .regex(LINE_ID, "a plan line, P<n>")
+          .describe("The plan line, such as P5."),
+        name: lineSchema.shape.name.describe(
+          "The line's name in the owner's own words: at least two words, at " +
+            "most 60 characters.",
+        ),
+        purpose: lineSchema.shape.purpose.describe(
+          "One sentence saying what the thread is for, 1 to 240 characters.",
+        ),
+        reason: z
+          .string()
+          .min(1)
+          .describe(
+            "Why, in one sentence; goes in the commit and the journal.",
+          ),
+        ...authorityFields,
+        session: sessionField,
+        idempotencyKey: idempotencyField,
+      },
+    },
+    async (input) =>
+      run(() =>
+        withIdempotency(
+          "line_set",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            let line: unknown;
+            const result = await guardedWrite(
+              input,
+              `line ${input.line} set`,
+              (state) => {
+                const set = setLine(state, input);
+                line = set.line;
+                return set.event;
+              },
+            );
+            return afterWrite(
+              result,
+              { line: input.line, entry: line },
+              input.session,
+              idempotencyFor("line_set", input.idempotencyKey, argsHash),
             );
           },
         ),

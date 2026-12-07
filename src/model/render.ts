@@ -16,6 +16,7 @@ import {
   shownNodes,
   type NodeClass,
 } from "./check.js";
+import { lineOf } from "./loop.js";
 import type { Decision, Node, State } from "./schema.js";
 
 const GENERATED_LINE =
@@ -200,49 +201,78 @@ export function renderPlan(full: State): string {
 
   lines.push("## The plan", "");
   const children = childrenOf(state);
+  // Roots group by plan line, shown in ascending numeric order of the
+  // line's number; within a line the roots keep the state file's own
+  // order (P5-N099, criterion 8). A line with an entry in `lines`
+  // (P5-N099, "The field") gets a `###` header above its roots, each
+  // then a `####` heading instead of today's `###` (criteria 5, 6).
+  const rootsByLine = new Map<string, Node[]>();
   for (const root of state.nodes.filter((n) => n.parent === null)) {
-    lines.push(`### ${nodeLabel(root, state.project)}`, "");
-    lines.push(
-      `Stage: ${root.stage}, ${NODE_CLASS_LABELS[classes.get(root.id)!]}.`,
-    );
-    if (root.outcome) lines.push("", md(root.outcome));
-    const links = docLinks(root);
-    if (links) lines.push("", `Documents: ${links}.`);
-    if (root.note) lines.push("", `Note: ${md(root.note)}`);
-    lines.push("");
-    const visit = (n: Node, depth: number): void => {
-      const indent = "  ".repeat(depth);
-      const cls = classes.get(n.id)!;
-      const hold = n.hold ? `, ${n.hold.kind}: ${md(n.hold.reason)}` : "";
-      const stage = n.stage === "done" && n.done ? `done ${n.done}` : n.stage;
-      const kind = n.kind === "check" ? "check: " : "";
-      const repo = repoSuffix(n, state.project);
-      const head = `${indent}- ${kind}**${md(n.title)}** (${n.id}, ${stage}${hold})${repo}`;
-      lines.push(head);
-      if (n.outcome) lines.push(`${indent}  ${md(n.outcome)}`);
-      const detail: string[] = [];
-      if (cls === "waiting") {
-        const pending = n.after.filter((d) => byId.get(d)?.stage !== "done");
-        detail.push(`after ${pending.join(", ")}`);
-      } else if (n.after.length > 0) {
-        detail.push(`after ${n.after.join(", ")}`);
-      }
-      const dl = docLinks(n);
-      if (dl) detail.push(dl);
-      const decisions = state.decisions.filter(
-        (d) => d.node === n.id && d.chosen === null,
-      );
-      if (decisions.length > 0) {
-        detail.push(
-          `${decisions.length} open decision${decisions.length > 1 ? "s" : ""}`,
+    const group = rootsByLine.get(lineOf(root.id));
+    if (group) group.push(root);
+    else rootsByLine.set(lineOf(root.id), [root]);
+  }
+  // With no `lines` section at all, the groups stay in the order they
+  // were first seen — the state file's own order, unchanged, so a
+  // state file with none renders byte for byte as it does today
+  // (criterion 6). Once the section exists, the lines sort ascending
+  // (criterion 8).
+  const lineIds =
+    state.lines === undefined
+      ? [...rootsByLine.keys()]
+      : [...rootsByLine.keys()].sort(
+          (a, b) => Number(a.slice(1)) - Number(b.slice(1)),
         );
-      }
-      if (detail.length > 0) lines.push(`${indent}  ${detail.join(" · ")}`);
-      if (n.note) lines.push(`${indent}  Note: ${md(n.note)}`);
-      for (const c of children.get(n.id) ?? []) visit(c, depth + 1);
-    };
-    for (const c of children.get(root.id) ?? []) visit(c, 0);
-    lines.push("");
+  for (const lineId of lineIds) {
+    const entry = state.lines?.[lineId];
+    if (entry) {
+      lines.push(`### ${entry.name} (${lineId})`, "", md(entry.purpose), "");
+    }
+    const rootHeading = entry ? "####" : "###";
+    for (const root of rootsByLine.get(lineId)!) {
+      lines.push(`${rootHeading} ${nodeLabel(root, state.project)}`, "");
+      lines.push(
+        `Stage: ${root.stage}, ${NODE_CLASS_LABELS[classes.get(root.id)!]}.`,
+      );
+      if (root.outcome) lines.push("", md(root.outcome));
+      const links = docLinks(root);
+      if (links) lines.push("", `Documents: ${links}.`);
+      if (root.note) lines.push("", `Note: ${md(root.note)}`);
+      lines.push("");
+      const visit = (n: Node, depth: number): void => {
+        const indent = "  ".repeat(depth);
+        const cls = classes.get(n.id)!;
+        const hold = n.hold ? `, ${n.hold.kind}: ${md(n.hold.reason)}` : "";
+        const stage = n.stage === "done" && n.done ? `done ${n.done}` : n.stage;
+        const kind = n.kind === "check" ? "check: " : "";
+        const repo = repoSuffix(n, state.project);
+        const head = `${indent}- ${kind}**${md(n.title)}** (${n.id}, ${stage}${hold})${repo}`;
+        lines.push(head);
+        if (n.outcome) lines.push(`${indent}  ${md(n.outcome)}`);
+        const detail: string[] = [];
+        if (cls === "waiting") {
+          const pending = n.after.filter((d) => byId.get(d)?.stage !== "done");
+          detail.push(`after ${pending.join(", ")}`);
+        } else if (n.after.length > 0) {
+          detail.push(`after ${n.after.join(", ")}`);
+        }
+        const dl = docLinks(n);
+        if (dl) detail.push(dl);
+        const decisions = state.decisions.filter(
+          (d) => d.node === n.id && d.chosen === null,
+        );
+        if (decisions.length > 0) {
+          detail.push(
+            `${decisions.length} open decision${decisions.length > 1 ? "s" : ""}`,
+          );
+        }
+        if (detail.length > 0) lines.push(`${indent}  ${detail.join(" · ")}`);
+        if (n.note) lines.push(`${indent}  Note: ${md(n.note)}`);
+        for (const c of children.get(n.id) ?? []) visit(c, depth + 1);
+      };
+      for (const c of children.get(root.id) ?? []) visit(c, 0);
+      lines.push("");
+    }
   }
 
   lines.push("## Decisions taken", "");
