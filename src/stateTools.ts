@@ -67,6 +67,7 @@ import {
   expectedHeads,
   failedCheckNode,
   mergesAtClose,
+  mergeSetOf,
   nextDecisionId,
   nextTaskId,
   offerOn,
@@ -82,6 +83,7 @@ import {
   setHighlights,
   staleTasks,
   STEP_ROLES,
+  taskToSupersede,
   type Candidate,
   supersededPullRequestsOf,
   type CloseInput,
@@ -2111,7 +2113,7 @@ export function registerStateTools(
                     );
                     const ensured = await ensureMerged(
                       pullRequests,
-                      pullRequestsOf(state, input.nodeId),
+                      mergeSetOf(state, input.nodeId),
                       undefined,
                       expectedHeads(state, input.nodeId),
                       supersededPullRequestsOf(state, input.nodeId),
@@ -2561,8 +2563,11 @@ export function registerStateTools(
         ? {
             checkNode: failed.id,
             failed: failed.hold!.reason,
-            pullRequests: pullRequestsOf(state, node.id),
-            note: "This is the rework of a failed verification. Fix what the verification names, on the same pull request, then close this task: the check node gets a new round.",
+            pullRequests: pullRequestsOf(state, node.id).map((ref) => ({
+              ref,
+              head: expectedHeads(state, node.id).get(ref)?.sha ?? null,
+            })),
+            note: "This is the rework of a failed verification. For each pull request above, branch from its head onto a branch named for this task, base the default branch, and name that pull request and what failed in the new one's description; the service marks the one you branched from superseded and closes it. Then close this task: the check node gets a new round.",
           }
         : null,
       ancestors: ancestorsOf(node, byId)
@@ -3420,6 +3425,12 @@ export function registerStateTools(
             // (P6-N006, child A2, criterion 5): named in the answer at
             // a blocked or needs-judgment close, never refusing it.
             let filesInsideAcceptanceCheck: string[] | undefined;
+            // The supersession (P2-N255): the earlier task this close's
+            // own pull request replaces, its pull request, and what
+            // GitHub's comment-and-close call answered, when it ran.
+            let supersedeTaskId: string | undefined;
+            let supersedePrRef: string | undefined;
+            let supersedeGithubError: string | undefined;
             const step = async (state: State): Promise<void> => {
               const task = state.tasks.find((t) => t.id === input.taskId);
               const headNode = state.nodes.find((n) => n.id === task?.node);
@@ -3548,6 +3559,50 @@ export function registerStateTools(
                     }
                   }
                 }
+                // The supersession (P2-N255): a pull request this
+                // close records on a node that already carries a
+                // different, unmerged, not-yet-superseded pull
+                // request from an earlier closed execute task in the
+                // same repository is marked superseded, in this
+                // close's own commit, and closed on GitHub with a
+                // comment naming the new one — the comment first, so
+                // the closed pull request shows why. A GitHub refusal
+                // there does not fail this close: the record stands,
+                // and the close's answer and the journal name what
+                // was refused.
+                if (prRef !== null) {
+                  const candidate = taskToSupersede(
+                    state,
+                    task.node,
+                    task.id,
+                    prRef,
+                  );
+                  if (candidate && candidate.pr !== null) {
+                    let candidateState: PullRequestState | undefined;
+                    try {
+                      candidateState = await pullRequests().get(candidate.pr);
+                    } catch {
+                      // Unreadable: left alone rather than guessed; a
+                      // later close on this node tries again.
+                      candidateState = undefined;
+                    }
+                    if (candidateState && !candidateState.merged) {
+                      supersedeTaskId = candidate.id;
+                      supersedePrRef = candidate.pr;
+                      if (candidateState.open) {
+                        try {
+                          await pullRequests().comment(
+                            candidate.pr,
+                            `Superseded by ${prRef} on ${headNode.id}.`,
+                          );
+                          await pullRequests().close(candidate.pr);
+                        } catch (err) {
+                          supersedeGithubError = describeError(err);
+                        }
+                      }
+                    }
+                  }
+                }
               }
               // A showcase path is read against the pull request's tree at
               // its head, before anything merges (P5-N056, criterion 1):
@@ -3607,7 +3662,7 @@ export function registerStateTools(
                   effectiveMergeRule(parent, mergeRuleSetting) ===
                     "owner-approves"
                 ) {
-                  const refs = pullRequestsOf(state, parent.id);
+                  const refs = mergeSetOf(state, parent.id);
                   if (refs.length > 0) {
                     alreadyMerged = true;
                     for (const ref of refs) {
@@ -3676,6 +3731,9 @@ export function registerStateTools(
                       ...(headAtClose === undefined
                         ? {}
                         : { ref: headAtClose }),
+                      ...(supersedeTaskId === undefined
+                        ? {}
+                        : { supersedes: supersedeTaskId }),
                       status: input.status as CloseInput["status"],
                     },
                     scopeAtBase,
@@ -3689,6 +3747,12 @@ export function registerStateTools(
                     closed.event.note += `; left out ${leftOut
                       .map((l) => `${l.ref} (superseded by ${l.replacedBy})`)
                       .join(", ")}`;
+                  }
+                  if (supersedePrRef !== undefined && closed.task.pr !== null) {
+                    closed.event.note += `; ${supersedePrRef} superseded by ${closed.task.pr}`;
+                    if (supersedeGithubError !== undefined) {
+                      closed.event.note += ` (could not close ${supersedePrRef} on GitHub: ${supersedeGithubError})`;
+                    }
                   }
                   return closed.event;
                 },
@@ -3745,6 +3809,12 @@ export function registerStateTools(
                   : {}),
                 ...(filesInsideAcceptanceCheck !== undefined
                   ? { filesInsideAcceptanceCheck }
+                  : {}),
+                ...(supersedePrRef !== undefined
+                  ? { supersededPullRequest: supersedePrRef }
+                  : {}),
+                ...(supersedeGithubError !== undefined
+                  ? { supersedeGithubError }
                   : {}),
               },
               input.session,
@@ -3854,7 +3924,7 @@ export function registerStateTools(
             stillHeld.push(nodeId);
             continue;
           }
-          const refs = pullRequestsOf(read.state, nodeId);
+          const refs = mergeSetOf(read.state, nodeId);
           let allMerged = refs.length > 0;
           for (const ref of refs) {
             // F7: reads each ref's own state directly, never
@@ -4660,7 +4730,7 @@ export function registerStateTools(
                   );
                   const ensured = await ensureMerged(
                     pullRequests,
-                    pullRequestsOf(state, nodeId),
+                    mergeSetOf(state, nodeId),
                     undefined,
                     expectedHeads(state, nodeId),
                     supersededPullRequestsOf(state, nodeId),

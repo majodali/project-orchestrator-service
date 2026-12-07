@@ -847,6 +847,80 @@ describe("merge_rule_check, the notice of a hand merge (criterion 7)", () => {
     expect(s.nodes.find((n) => n.id === "P1-N021")!.stage).toBe("verifying");
   });
 
+  it("does not hold a node for a superseded pull request, merged or not (P2-N255)", async () => {
+    const repo = repoWith(planWithRule());
+    const pullRequests = new FakePullRequests();
+    const app = appOver(repo, pullRequests);
+
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N002",
+      step: "execute",
+    });
+    await call(app, "task_close", {
+      taskId: opened.structuredContent!.taskId as string,
+      status: "closed",
+      summary: "Built.",
+      pr: "majodali/project-orchestrator#61",
+    });
+    const checkId = stateAtHead(repo).nodes.find(
+      (n) => n.parent === "P1-N002" && n.kind === "check",
+    )!.id;
+    const openedVerify = await call(app, "task_open", {
+      nodeId: checkId,
+      step: "verify",
+    });
+    await call(app, "task_close", {
+      taskId: openedVerify.structuredContent!.taskId as string,
+      status: "blocked",
+      summary: "No tests.",
+      report: "The outcome is not met: no tests cover the new code.",
+    });
+    // The rework: a new pull request of its own, superseding the one
+    // the failed round left behind.
+    const reopened = await call(app, "task_open", {
+      nodeId: "P1-N002",
+      step: "execute",
+    });
+    const reclosed = await call(app, "task_close", {
+      taskId: reopened.structuredContent!.taskId as string,
+      status: "closed",
+      summary: "Opened a new pull request; the old one is superseded.",
+      pr: "majodali/project-orchestrator#62",
+    });
+    expect(reclosed.structuredContent!.supersededPullRequest).toBe(
+      "majodali/project-orchestrator#61",
+    );
+    const checkId2 = stateAtHead(repo).nodes.find(
+      (n) => n.parent === "P1-N002" && n.kind === "check" && n.stage !== "done",
+    )!.id;
+    const openedVerify2 = await call(app, "task_open", {
+      nodeId: checkId2,
+      step: "verify",
+    });
+    const closedVerify2 = await call(app, "task_close", {
+      taskId: openedVerify2.structuredContent!.taskId as string,
+      status: "closed",
+      summary: "Meets its outcome.",
+      report: "Checked every criterion by hand: it meets its outcome.",
+    });
+    expect(closedVerify2.isError).toBeUndefined();
+
+    // The newest pull request merges by hand on GitHub; the
+    // superseded one, closed by the rework's own close, never merges.
+    pullRequests.set("majodali/project-orchestrator#62", {
+      merged: true,
+      open: false,
+    });
+
+    const checked = await call(app, "merge_rule_check");
+    expect(checked.isError).toBeUndefined();
+    expect(checked.structuredContent!.finished).toEqual(["P1-N002"]);
+    expect(checked.structuredContent!.stillHeld).toEqual([]);
+    expect(stateAtHead(repo).nodes.find((n) => n.id === "P1-N002")!.stage).toBe(
+      "done",
+    );
+  });
+
   it("is a no-op where nothing is held for the merge rule", async () => {
     const repo = repoWith(plan());
     const app = appOver(repo);
