@@ -124,6 +124,36 @@ const fenceName = z
 export const FENCE_ROLES = ["planner", "implementer", "reviewer"] as const;
 export type FenceRole = (typeof FENCE_ROLES)[number];
 
+/** An `acceptanceCheck` path's syntax: the fence's own
+ * (`fencePatternProblem`), narrowed by refusing a leading `!` — an
+ * acceptance check carries no exclusions, so the disjointness rule
+ * has one side to read (docs/plans/p6-n006-acceptance-check-on-a-node.md,
+ * The field). */
+export function acceptanceCheckPathProblem(pattern: string): string | null {
+  if (pattern.startsWith("!")) {
+    return `a pattern must not start with !: an acceptance check carries no exclusions (${pattern})`;
+  }
+  return fencePatternProblem(pattern);
+}
+
+const acceptanceCheckPath = z.string().superRefine((value, ctx) => {
+  const problem = acceptanceCheckPathProblem(value);
+  if (problem !== null) ctx.addIssue({ code: "custom", message: problem });
+});
+
+/** A node's `acceptanceCheck` (the plan, The field): `paths`, 1 to 100
+ * patterns in the fence's syntax with no leading `!`; `command`, one
+ * command line, 1 to 500 characters, run complete as written from the
+ * root of a checkout of the node's repository, the reviewer adding no
+ * argument; `note`, optional, at most 500 characters, what the output
+ * means. */
+export const acceptanceCheckSchema = z.object({
+  paths: z.array(acceptanceCheckPath).min(1).max(100),
+  command: z.string().min(1).max(500),
+  note: z.string().min(1).max(500).nullable().optional(),
+});
+export type AcceptanceCheck = z.infer<typeof acceptanceCheckSchema>;
+
 export const nodeSchema = z.object({
   id: nodeId,
   kind: z.enum(NODE_KINDS).default("work"),
@@ -148,6 +178,13 @@ export const nodeSchema = z.object({
    * `node_update`; counts as the node's scope. Absent reads as null,
    * and nothing migrates the file (`.optional()` with no default). */
   fence: fenceName.nullable().optional(),
+  /** A node's acceptance check (docs/plans/
+   * p6-n006-acceptance-check-on-a-node.md, The field): null, or paths
+   * plus a command, the reviewer's own, never the service's. Written
+   * at the specify close, and by `node_add` and `node_update`; counts
+   * as the node's scope, like `fence`. Absent reads as null, and
+   * nothing migrates the file (`.optional()` with no default). */
+  acceptanceCheck: acceptanceCheckSchema.nullable().optional(),
   /** Nodes this one waits for. Sibling order implies nothing. */
   after: z.array(nodeId),
   hold: holdSchema.nullable(),
@@ -272,6 +309,16 @@ export const taskSchema = z.object({
    * with none, or on any other step. Neither passes nor fails the
    * verification. */
   findings: z.lazy(() => findingsSchema).optional(),
+  /** What a verify close's command printed, on a node with an
+   * acceptance check (docs/plans/p6-n006-acceptance-check-on-a-node.md,
+   * The refusals at two closes): written only by `task_close` on a
+   * `verify` step; absent on a task with none, or on any other step. */
+  acceptance: z.lazy(() => acceptanceRecordSchema).optional(),
+  /** Set true when a `blocked` or `needs-judgment` verify close on a
+   * node with an acceptance check carries no `acceptance` (P6-N006,
+   * child A2, criterion 11): the absence is noted rather than missed,
+   * without refusing the close. Absent on any other task. */
+  acceptanceAbsent: z.literal(true).optional(),
 });
 export type Task = z.infer<typeof taskSchema>;
 
@@ -345,6 +392,34 @@ export type FindingEntry = z.infer<typeof findingEntrySchema>;
 export const findingsSchema = z
   .array(findingEntrySchema)
   .max(FINDING_MAX_ENTRIES);
+
+/** At most this many characters a verify close's `acceptance.output`
+ * is stored whole (docs/plans/p6-n006-acceptance-check-on-a-node.md,
+ * The refusals at two closes); over that, the first and last
+ * `ACCEPTANCE_OUTPUT_KEEP_CHARS` are kept and the middle replaced by
+ * one line counting what was dropped. */
+export const ACCEPTANCE_OUTPUT_BOUND_CHARS = 8000;
+
+/** How many characters are kept at each end of an over-bound
+ * acceptance output. */
+export const ACCEPTANCE_OUTPUT_KEEP_CHARS = 4000;
+
+/** Over this many characters, a verify close's `acceptance.output` is
+ * refused outright rather than bounded. */
+export const ACCEPTANCE_OUTPUT_MAX_CHARS = 200000;
+
+/** A verify close's acceptance record (docs/plans/
+ * p6-n006-acceptance-check-on-a-node.md, The refusals at two closes):
+ * `command`, what the reviewer ran, checked character-identical to
+ * the node's `acceptanceCheck.command`; `exitCode`, recorded and read
+ * by nothing; `output`, standard output and standard error in the
+ * order they arrived, at least one character, bounded at close. */
+export const acceptanceRecordSchema = z.object({
+  command: z.string().min(1),
+  exitCode: z.number().int(),
+  output: z.string().min(1),
+});
+export type AcceptanceRecord = z.infer<typeof acceptanceRecordSchema>;
 
 export const decisionSchema = z.object({
   id: decisionId,

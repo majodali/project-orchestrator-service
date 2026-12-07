@@ -18,7 +18,12 @@ import {
   type Finding,
 } from "./model/check.js";
 import { originsOfDecisions } from "./model/decisionOrigins.js";
-import { addFence, insideFence, resolveFence } from "./model/fences.js";
+import {
+  addFence,
+  insideFence,
+  matchesFencePattern,
+  resolveFence,
+} from "./model/fences.js";
 import {
   COST_SOURCES,
   DECISION_SUMMARY_MAX_CHARS,
@@ -29,10 +34,12 @@ import {
   STEPS,
   TASK_STATUSES,
   TAKEN_VALUES,
+  acceptanceRecordSchema,
   holdSchema,
   nodeSchema,
   showcaseSchema,
   findingsSchema,
+  type AcceptanceCheck,
   type Decision,
   type Node,
   type State,
@@ -502,6 +509,25 @@ function outsideFenceFiles(
     }
   }
   return [...outside];
+}
+
+/** The changed files of an execute close's pull request that lie
+ * inside a node's acceptance check (P6-N006, child A2, criterion 2): a
+ * rename's two paths are judged separately, each counted once. */
+function insideAcceptanceCheckFiles(
+  files: ChangedFile[],
+  acceptanceCheck: AcceptanceCheck,
+): string[] {
+  const matches = (path: string): boolean =>
+    acceptanceCheck.paths.some((p) => matchesFencePattern(path, p));
+  const inside = new Set<string>();
+  for (const f of files) {
+    if (matches(f.filename)) inside.add(f.filename);
+    if (f.previousFilename !== undefined && matches(f.previousFilename)) {
+      inside.add(f.previousFilename);
+    }
+  }
+  return [...inside];
 }
 
 function today(now: () => Date): string {
@@ -1723,6 +1749,14 @@ export function registerStateTools(
               "task, while an open execute task stands on this node: the " +
               "fence is not the worker's to widen.",
           ),
+        acceptanceCheck: nodeSchema.shape.acceptanceCheck.describe(
+          "The node's acceptance check — paths and a command — or null to " +
+            "clear it. Counts as the node's scope. Refused, naming the task, " +
+            "while an open execute or verify task stands on this node: the " +
+            "oracle is not the worker's or the reviewer's to edit. Refused, " +
+            "naming the path and the fence entry, unless every path is " +
+            "provably disjoint from the node's fence.",
+        ),
         note: z.string().nullable().optional(),
         after: z
           .array(nodeId)
@@ -2921,6 +2955,13 @@ export function registerStateTools(
               "the name is not in the registry, or its resolved roles omit " +
               "implementer.",
           ),
+        acceptanceCheck: nodeSchema.shape.acceptanceCheck.describe(
+          "What a `specify` step closing `closed` delivers as the node's " +
+            "acceptance check, by paths and a command, as it delivers " +
+            "`fence`, `docs` and `next`. Refused, naming the path and the " +
+            "fence entry, unless every path is provably disjoint from the " +
+            "node's fence.",
+        ),
         branch: z
           .string()
           .min(1)
@@ -2951,6 +2992,18 @@ export function registerStateTools(
               "of at most 200 characters. Refused on any step but verify, " +
               "and when a kind is outside the set, naming the kind and " +
               "the set. A close with none is accepted and counted as none.",
+          ),
+        acceptance: acceptanceRecordSchema
+          .optional()
+          .describe(
+            "What a verify close's command ran, on a node with an " +
+              "acceptance check: `command`, character-identical to the " +
+              "node's `acceptanceCheck.command` or the close is refused, " +
+              "naming both; `exitCode`, recorded and read by nothing; " +
+              "`output`, at least one character, bounded at 8,000 and " +
+              "refused over 200,000. A closed close on such a node " +
+              "without this is refused, naming the node's command. " +
+              "Refused on any step but verify.",
           ),
         session: sessionField,
         idempotencyKey: idempotencyField,
@@ -3038,6 +3091,10 @@ export function registerStateTools(
             // named in the answer so the next task knows"): best
             // effort, never refuses the close and never thrown past.
             let filesOutsideFence: string[] | undefined;
+            // Same, for a file inside the node's acceptance check
+            // (P6-N006, child A2, criterion 5): named in the answer at
+            // a blocked or needs-judgment close, never refusing it.
+            let filesInsideAcceptanceCheck: string[] | undefined;
             const step = async (state: State): Promise<void> => {
               const task = state.tasks.find((t) => t.id === input.taskId);
               const headNode = state.nodes.find((n) => n.id === task?.node);
@@ -3065,14 +3122,22 @@ export function registerStateTools(
                 task !== undefined &&
                 headNode !== undefined &&
                 task.step === "execute" &&
-                headNode.fence
+                (headNode.fence || headNode.acceptanceCheck)
               ) {
                 const prRef = pr ?? task.pr;
                 if (prRef !== null) {
                   try {
-                    const resolved = resolveFence(state, headNode.fence);
                     const files = await pullRequests().changedFiles(prRef);
-                    filesOutsideFence = outsideFenceFiles(files, resolved);
+                    if (headNode.fence) {
+                      const resolved = resolveFence(state, headNode.fence);
+                      filesOutsideFence = outsideFenceFiles(files, resolved);
+                    }
+                    if (headNode.acceptanceCheck) {
+                      filesInsideAcceptanceCheck = insideAcceptanceCheckFiles(
+                        files,
+                        headNode.acceptanceCheck,
+                      );
+                    }
                   } catch {
                     // Best effort: omitted from the answer rather than
                     // blocking a close this check does not gate.
@@ -3118,23 +3183,43 @@ export function registerStateTools(
                       `refused: ${prRef}'s base is ${prState.baseRef}, not ${repo}'s default branch (${defaultBranch}). Nothing was committed.`,
                     );
                   }
-                  if (headNode.fence) {
-                    const resolved = resolveFence(state, headNode.fence);
+                  if (headNode.fence || headNode.acceptanceCheck) {
                     let files: ChangedFile[];
                     try {
                       files = await pullRequests().changedFiles(prRef);
                     } catch (err) {
                       throw new NotFoundError(
-                        `refused: could not read ${prRef}'s changed files to check ${headNode.id}'s fence ${headNode.fence}: ${describeError(err)}. Nothing was committed.`,
+                        `refused: could not read ${prRef}'s changed files to check ${headNode.id}'s ${headNode.fence ? `fence ${headNode.fence}` : "acceptance check"}: ${describeError(err)}. Nothing was committed.`,
                       );
                     }
-                    const outside = outsideFenceFiles(files, resolved);
-                    if (outside.length > 0) {
-                      const shown = outside.slice(0, 10);
-                      const more = outside.length - shown.length;
-                      throw new NotFoundError(
-                        `refused: ${prRef} touches ${outside.length} file(s) outside ${headNode.id}'s fence ${headNode.fence}: ${shown.join(", ")}${more > 0 ? `, and ${more} more` : ""}. Nothing was committed.`,
+                    // Check 3 (P6-N006, child A2, criterion 2): a file
+                    // inside the acceptance check, whether or not the
+                    // node also has a fence — before check 4, the
+                    // fence, since the disjointness rule already puts
+                    // every acceptance-check path outside the fence.
+                    if (headNode.acceptanceCheck) {
+                      const inside = insideAcceptanceCheckFiles(
+                        files,
+                        headNode.acceptanceCheck,
                       );
+                      if (inside.length > 0) {
+                        const shown = inside.slice(0, 10);
+                        const more = inside.length - shown.length;
+                        throw new NotFoundError(
+                          `refused: ${prRef} touches ${inside.length} file(s) inside ${headNode.id}'s acceptance check: ${shown.join(", ")}${more > 0 ? `, and ${more} more` : ""}. Nothing was committed.`,
+                        );
+                      }
+                    }
+                    if (headNode.fence) {
+                      const resolved = resolveFence(state, headNode.fence);
+                      const outside = outsideFenceFiles(files, resolved);
+                      if (outside.length > 0) {
+                        const shown = outside.slice(0, 10);
+                        const more = outside.length - shown.length;
+                        throw new NotFoundError(
+                          `refused: ${prRef} touches ${outside.length} file(s) outside ${headNode.id}'s fence ${headNode.fence}: ${shown.join(", ")}${more > 0 ? `, and ${more} more` : ""}. Nothing was committed.`,
+                        );
+                      }
                     }
                   }
                 }
@@ -3332,6 +3417,9 @@ export function registerStateTools(
                 stop: done.stop,
                 ...(filesOutsideFence !== undefined
                   ? { filesOutsideFence }
+                  : {}),
+                ...(filesInsideAcceptanceCheck !== undefined
+                  ? { filesInsideAcceptanceCheck }
                   : {}),
               },
               input.session,
@@ -3595,6 +3683,12 @@ export function registerStateTools(
               "implementer. For a break down step entering a child specified " +
               "with its fence already set.",
           ),
+        acceptanceCheck: nodeSchema.shape.acceptanceCheck.describe(
+          "The node's acceptance check — paths and a command — for a break " +
+            "down step entering a child with one already set. Refused, " +
+            "naming the path and the fence entry, unless every path is " +
+            "provably disjoint from `fence`.",
+        ),
         budget: nodeSchema.shape.budget.describe(
           "The run's stop condition. Refused with a budgeted ancestor, naming it.",
         ),

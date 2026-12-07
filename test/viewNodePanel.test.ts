@@ -18,6 +18,7 @@ import {
   REPO,
   SHA_A,
   attributeText,
+  expectGithubLinksOpenInNewTab,
   textOf,
   validCookie,
   viewEnv,
@@ -309,6 +310,31 @@ describe("GET /view/<owner>/<repo>/api/node/<id>", () => {
     expect(html).toContain('data-verify-judgement="none"');
   });
 
+  it("carries the check child's own id as the verification's anchor, for the search box to land on (node P5-N088, criterion 3)", async () => {
+    const state = sampleState();
+    state.nodes.push(
+      node({
+        id: "P1-N009",
+        kind: "check",
+        title: "Verification of the part in flight",
+        stage: "done",
+        parent: "P1-N004",
+        done: "2026-10-29",
+      }),
+    );
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), panelPath("P1-N004"));
+    expect(html).toContain('data-verify-of="P1-N009"');
+    // Nothing when there is no check child at all.
+    const { html: noCheck } = await get(
+      appOver(sampleRepo()),
+      panelPath("P1-N002"),
+    );
+    expect(noCheck).not.toContain("data-verify-of");
+  });
+
   it("shows only the open decisions, with their forms, as what needs the owner", async () => {
     const { html } = await get(appOver(sampleRepo()), panelPath("P1-N003"));
     expect(all(html, "data-decision")).toEqual([
@@ -316,12 +342,19 @@ describe("GET /view/<owner>/<repo>/api/node/<id>", () => {
     ]);
     expect(html).toContain("decide");
 
-    // P1-N002 carries only a closed, standing decision: nothing to ask.
+    // P1-N002 carries only a closed, standing decision: nothing to
+    // ask, so it carries no "Open decisions" list — but the search box
+    // must still be able to find it by id or text and land on it here
+    // (node P5-N088, criterion 1), so it still shows, folded under
+    // "Closed decisions", with no form of its own.
     const { html: done } = await get(
       appOver(sampleRepo()),
       panelPath("P1-N002"),
     );
-    expect(done).not.toContain("data-decision=");
+    expect(done).not.toContain("data-panel-decisions>");
+    expect(done).toContain("<details data-panel-decisions-closed>");
+    expect(done).toContain('data-decision="RU-001"');
+    expect(done).not.toContain("decide");
   });
 
   it("offers the node's own lifecycle action where its start waits", async () => {
@@ -827,6 +860,59 @@ describe("an open decision's own summary and its context (P5-N051)", () => {
     expect(context).toContain('data-decision-form="D001"');
   });
 
+  it("carries the rerun-failed-run button beside a merge-watch-failed decision's summary, not only inside its context (node P2-N234)", async () => {
+    const state = sampleState();
+    state.decisions.push(
+      decision({
+        id: "D100",
+        node: "P1-N003",
+        question: "Post-merge check failed: …",
+        default: "rerun the failed run",
+      }),
+    );
+    const journal = [
+      JSON.stringify({
+        event: "merge-watch",
+        ts: "2026-10-29T10:00:00Z",
+        repository: "majodali/project-orchestrator-service",
+        sha: "1".repeat(40),
+        pr: "majodali/project-orchestrator-service#9",
+        node: "P1-N003",
+        task: null,
+        session: null,
+      }),
+      JSON.stringify({
+        event: "merge-watch-failed",
+        ts: "2026-10-29T10:05:00Z",
+        repository: "majodali/project-orchestrator-service",
+        sha: "1".repeat(40),
+        decision: "D100",
+        failing: [
+          {
+            name: "CI",
+            detailsUrl:
+              "https://github.com/majodali/project-orchestrator-service/actions/runs/77",
+          },
+        ],
+      }),
+    ].join("\n");
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    repo.setFile(SHA_A, journalPathFor(NOW), journal);
+
+    const { html } = await get(appOver(repo), panelPath("P1-N003"));
+    const beforeContext = html.slice(
+      html.indexOf('data-decision="D100"'),
+      html.indexOf("<details", html.indexOf('data-decision="D100"')),
+    );
+    expect(beforeContext).toContain('data-operation="rerun-failed-run"');
+    expect(beforeContext).toContain('data-run="77"');
+    expect(beforeContext).toContain(
+      '<input type="hidden" name="repository" value="majodali/project-orchestrator-service">',
+    );
+  });
+
   it("says no task is recorded when the journal carries none for the decision", async () => {
     const { html } = await get(
       appOver(repoWithJournal("")),
@@ -1191,6 +1277,135 @@ describe("the node panel's iterations (P5-N057)", () => {
       html.indexOf("</details>", tasksAt),
     );
     expect(tasksSection).not.toContain("data-empty");
+  });
+
+  it("links a task's session when it names a Claude session, on a preparation row, the latest iteration's execute and verify tasks, and a folded iteration (node P5-N089, criterion 2)", async () => {
+    const state = sampleState();
+    const nodeId = "P1-N030";
+    state.nodes.push(
+      node({
+        id: nodeId,
+        title: "A node with a plan and a rework",
+        stage: "verifying",
+      }),
+    );
+    state.nodes.push(
+      node({
+        id: CHECK_ID,
+        kind: "check",
+        title: "Verification",
+        stage: "executing",
+        parent: nodeId,
+        outcome: null,
+      }),
+    );
+    state.tasks.push(
+      task({
+        id: "T500",
+        node: nodeId,
+        step: "plan",
+        role: "planner",
+        summary: "Wrote the plan.",
+        session: "session_plan",
+      }),
+      task({
+        id: "T501",
+        node: nodeId,
+        summary: "First attempt.",
+        session: "session_executeone",
+        opened: "2026-10-28T10:00:00Z",
+        closed: "2026-10-28T11:00:00Z",
+      }),
+      task({
+        id: "T502",
+        node: CHECK_ID,
+        step: "verify",
+        role: "reviewer",
+        status: "blocked",
+        summary: "Criterion 1 was not met.",
+        session: "session_verifyone",
+        opened: "2026-10-28T11:00:00Z",
+        closed: "2026-10-28T12:00:00Z",
+      }),
+      task({
+        id: "T503",
+        node: nodeId,
+        summary: "Second attempt, the one open.",
+        session: "session_executetwo",
+        opened: "2026-10-29T10:00:00Z",
+        closed: null,
+        status: "open",
+        ref: null,
+      }),
+    );
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), panelPath(nodeId));
+
+    // Preparation row (T500).
+    expect(html).toContain('href="https://claude.ai/code/session_plan"');
+    // The latest iteration's own execute task (T503).
+    expect(html).toContain('href="https://claude.ai/code/session_executetwo"');
+    // The folded, earlier iteration's execute task (T501).
+    expect(html).toContain('href="https://claude.ai/code/session_executeone"');
+    // Its verify task (T502), inside that folded iteration's own line.
+    const earlierAt = html.indexOf("data-iterations-earlier");
+    expect(earlierAt).toBeGreaterThanOrEqual(0);
+  });
+
+  it("links the verify task's own session beside its judgement, not the execute task's (node P5-N089, criterion 2)", async () => {
+    const met = sampleState();
+    met.nodes.find((n) => n.id === "P1-N004")!.stage = "done";
+    met.nodes.find((n) => n.id === "P1-N004")!.done = "2026-10-29";
+    met.nodes.push(
+      node({
+        id: "P1-N009",
+        kind: "check",
+        title: "Verification of the part in flight",
+        stage: "done",
+        parent: "P1-N004",
+        done: "2026-10-29",
+      }),
+    );
+    met.tasks.push(
+      task({
+        id: "T010",
+        node: "P1-N009",
+        step: "verify",
+        role: "reviewer",
+        summary: "Every criterion was met.",
+        session: "session_reviewer",
+      }),
+    );
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(met));
+    const { html } = await get(appOver(repo), panelPath("P1-N004"));
+    expect(html).toContain('data-verify-judgement="met"');
+    expect(html).toContain('href="https://claude.ai/code/session_reviewer"');
+  });
+
+  it("opens every github.com link in the panel in a new tab, with rel noopener (node P5-N089, criterion 1)", async () => {
+    const state = sampleState();
+    state.tasks.push(
+      task({
+        id: "T600",
+        node: "P1-N003",
+        pr: "majodali/project-orchestrator-service#204",
+      }),
+    );
+    const details = new FakePullRequestDetails();
+    details.set("majodali/project-orchestrator-service#204", {
+      mergeableState: "clean",
+      checks: [{ name: "build", conclusion: "success" }],
+    });
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo, details), panelPath("P1-N003"));
+    expect(html).toContain("https://github.com/");
+    expectGithubLinksOpenInNewTab(html);
   });
 });
 

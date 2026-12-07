@@ -10,7 +10,11 @@
  */
 
 import { childrenOf, nodesById, openTaskByNode, pausedBy } from "./check.js";
-import { assertFenceAssignable } from "./fences.js";
+import {
+  assertAcceptanceCheckDisjoint,
+  assertFenceAssignable,
+} from "./fences.js";
+import { boundAcceptanceOutput } from "./acceptanceOutput.js";
 import {
   lastCloseTimestamp,
   type FiredLine,
@@ -19,7 +23,10 @@ import {
 import { NotFoundError, type WriteEvent } from "./store.js";
 import { parsePullRequestRef } from "../planRegister/pullRequests.js";
 import {
+  ACCEPTANCE_OUTPUT_MAX_CHARS,
   SUMMARY_MAX_WORDS,
+  type AcceptanceCheck,
+  type AcceptanceRecord,
   type CostSource,
   type Decision,
   type Node,
@@ -700,6 +707,7 @@ export function scopeOf(node: Node): string {
     parent: node.parent,
     repository: node.repository,
     fence: node.fence ?? null,
+    acceptanceCheck: node.acceptanceCheck ?? null,
     after: node.after,
     docs: node.docs,
   });
@@ -887,6 +895,12 @@ export interface CloseInput {
    * Refused when the name is not in the registry, or its resolved
    * `roles` omit `implementer`. */
   fence?: string | null;
+  /** The node's acceptance check, delivered at a `specify` step's
+   * close with status `closed`, as `fence`, `docs` and `next` are
+   * (P6-N006, child A1): null, or paths plus a command. Refused with
+   * nothing committed unless every path is provably disjoint from the
+   * node's fence. */
+  acceptanceCheck?: AcceptanceCheck | null;
   session?: string;
   /** The files or the report this task showcases (P5-N056): titles
    * and paths only, checked against the pull request's tree by the
@@ -898,6 +912,13 @@ export interface CloseInput {
    * cannot do — this records whatever it is given and refuses only
    * the step. */
   findings?: Task["findings"];
+  /** What a verify close's command ran (P6-N006, child A2): refused,
+   * on a `closed` close of a node with an `acceptanceCheck`, when
+   * absent or when `command` is not character-identical to it; its
+   * `output` is bounded at `ACCEPTANCE_OUTPUT_BOUND_CHARS` and refused
+   * outright over `ACCEPTANCE_OUTPUT_MAX_CHARS`. Refused on any step
+   * but `verify`. Needs no I/O, so this runs the whole check itself. */
+  acceptance?: AcceptanceRecord;
 }
 
 export interface CloseResult {
@@ -949,6 +970,11 @@ export function closeTask(
   if (input.findings !== undefined && task.step !== "verify") {
     throw new NotFoundError(
       `refused: findings are only for a verify close, not ${task.step}. Nothing was committed.`,
+    );
+  }
+  if (input.acceptance !== undefined && task.step !== "verify") {
+    throw new NotFoundError(
+      `refused: acceptance is only for a verify close, not ${task.step}. Nothing was committed.`,
     );
   }
 
@@ -1024,6 +1050,47 @@ export function closeTask(
     task.step === "verify" && node.kind === "check" && node.parent !== null
       ? state.nodes.find((n) => n.id === node.parent)
       : undefined;
+  // The acceptance record (P6-N006, child A2): on a node with an
+  // acceptance check, a closed close needs one, character-identical
+  // to the node's command, naming both when it refuses. Not refused
+  // at blocked or needs-judgment for want of it (criterion 11), and
+  // unaffected on a node with no acceptance check (criterion 13). The
+  // output bound and its own cap apply whenever one is given.
+  if (verifies !== undefined) {
+    const acceptanceCheck = verifies.acceptanceCheck ?? null;
+    if (status === "closed" && acceptanceCheck !== null) {
+      if (input.acceptance === undefined) {
+        throw new NotFoundError(
+          `refused: a closed verify close on ${verifies.id} needs an acceptance record, naming its command ${JSON.stringify(acceptanceCheck.command)}. Nothing was committed.`,
+        );
+      }
+      if (input.acceptance.command !== acceptanceCheck.command) {
+        throw new NotFoundError(
+          `refused: acceptance.command ${JSON.stringify(input.acceptance.command)} is not character-identical to ${verifies.id}'s acceptanceCheck.command ${JSON.stringify(acceptanceCheck.command)}. Nothing was committed.`,
+        );
+      }
+    }
+    if (input.acceptance !== undefined) {
+      if (input.acceptance.output.length > ACCEPTANCE_OUTPUT_MAX_CHARS) {
+        throw new NotFoundError(
+          `refused: the acceptance record's output is ${input.acceptance.output.length} characters, over the ${ACCEPTANCE_OUTPUT_MAX_CHARS} cap. Nothing was committed.`,
+        );
+      }
+      task.acceptance = {
+        command: input.acceptance.command,
+        exitCode: input.acceptance.exitCode,
+        output: boundAcceptanceOutput(input.acceptance.output),
+      };
+    } else if (
+      (status === "blocked" || status === "needs-judgment") &&
+      acceptanceCheck !== null
+    ) {
+      // Criterion 11: never refused for want of it, but noted rather
+      // than silently missing, so a later task and the reviewer see
+      // the command was not run this round.
+      task.acceptanceAbsent = true;
+    }
+  }
   if (status === "closed") {
     if (input.title !== undefined) node.title = input.title;
     if (input.outcome !== undefined) node.outcome = input.outcome;
@@ -1038,6 +1105,15 @@ export function closeTask(
     if (task.step === "specify" && input.fence !== undefined) {
       assertFenceAssignable(state, input.fence);
       node.fence = input.fence;
+    }
+    if (task.step === "specify" && input.acceptanceCheck !== undefined) {
+      node.acceptanceCheck = input.acceptanceCheck;
+    }
+    if (
+      task.step === "specify" &&
+      (input.fence !== undefined || input.acceptanceCheck !== undefined)
+    ) {
+      assertAcceptanceCheckDisjoint(state, node);
     }
     // A verification's questions go on the node it verified: its own
     // check node is done now, and hidden. Opened before `closeOut`, so
@@ -1204,6 +1280,11 @@ export interface AddInput {
    * name is not in the registry, or its resolved `roles` omit
    * `implementer`. */
   fence?: string | null;
+  /** The node's acceptance check, by paths and a command, or null (the
+   * default): a `break down` step may enter a child with one already
+   * set (P6-N006, child A1). Refused with nothing committed unless
+   * every path is provably disjoint from `fence`. */
+  acceptanceCheck?: AcceptanceCheck | null;
   /** The run's stop condition (docs/process/runs.md): refused with a
    * budgeted ancestor, naming it (P6-N010, criterion 6) — a brand new
    * node has no descendants yet to carry one of its own. */
@@ -1271,6 +1352,9 @@ export function addNode(
     done: null,
     note: input.note ?? null,
     ...(input.fence !== undefined ? { fence: input.fence } : {}),
+    ...(input.acceptanceCheck !== undefined
+      ? { acceptanceCheck: input.acceptanceCheck }
+      : {}),
     ...(input.budget !== undefined ? { budget: input.budget } : {}),
     ...(input.mergeRule !== undefined ? { mergeRule: input.mergeRule } : {}),
   };
@@ -1297,6 +1381,7 @@ export function addNode(
       }
     }
   }
+  assertAcceptanceCheckDisjoint(state, node);
   state.nodes.push(node);
   return {
     node,

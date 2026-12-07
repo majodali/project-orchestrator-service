@@ -216,12 +216,12 @@ export const PAGE_CSS = [
   ".choice{display:flex;align-items:center;gap:6px;flex-wrap:wrap}",
   ".choice input[type=radio],.choice input[type=checkbox]{margin:0;padding:0}",
   "form.decide input[type=text],form.act input[type=text]{font-size:14px;padding:5px 8px}",
-  "form.decide button,form.act button,form.discuss button{font-size:14px;padding:5px 12px}",
+  "form.decide button,form.act button,form.discuss button,form.operate button{font-size:14px;padding:5px 12px}",
   "form.act{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 8px}",
   "form.act [data-action-sentence]{flex-basis:100%}",
-  "form.act [data-action-status],form.discuss [data-action-status]{flex-basis:100%;margin:4px 0 0}",
+  "form.act [data-action-status],form.discuss [data-action-status],form.operate [data-action-status]{flex-basis:100%;margin:4px 0 0}",
   "[data-action-status]{font-weight:600}",
-  "form.discuss{display:inline-block;margin:0 0 4px}",
+  "form.discuss,form.operate{display:inline-block;margin:0 0 4px}",
   "[data-decision-context-body]{margin:6px 0 0}",
   ".checks-failing{color:var(--err);font-weight:600}.checks-passing{color:var(--done)}",
   ".kind{display:inline-block;font-size:11px;line-height:1.4;padding:0 6px;border-radius:4px;background:var(--soft);color:var(--muted);text-transform:uppercase;letter-spacing:.04em;vertical-align:middle}",
@@ -387,11 +387,13 @@ export const STATE_PATH = "orchestration/state.json";
 export function sourceLine(
   repo: RepoCoordinates | undefined,
   sha: string | undefined,
+  newTab = false,
 ): string {
   const authority =
     "the progress truth during the rebuild, under the deviation from K-003 recorded in docs/classification.md";
   if (repo && sha) {
-    return `<p class="source" data-source>Rendered from <a href="${escapeHtml(blobUrl(repo, sha, STATE_PATH))}"><code>${escapeHtml(STATE_PATH)}</code> at ${escapeHtml(sha.slice(0, 7))}</a>, ${authority}.</p>`;
+    const attrs = newTab ? ' target="_blank" rel="noopener"' : "";
+    return `<p class="source" data-source>Rendered from <a href="${escapeHtml(blobUrl(repo, sha, STATE_PATH))}"${attrs}><code>${escapeHtml(STATE_PATH)}</code> at ${escapeHtml(sha.slice(0, 7))}</a>, ${authority}.</p>`;
   }
   return `<p class="source" data-source>Renders <code>${escapeHtml(STATE_PATH)}</code>, ${authority}. No commit resolved for this page.</p>`;
 }
@@ -466,11 +468,13 @@ export function projectSelect(
 export function pageHeader(
   commit: PageCommit | ErrorPageCommit,
   selfPath: string,
+  newTab = false,
 ): string {
+  const shaAttrs = newTab ? ' target="_blank" rel="noopener"' : "";
   const shaLine =
     commit.sha === undefined
       ? `<p>Commit: <span data-sha>none, the ref did not resolve</span></p>`
-      : `<p>Commit: <a href="${escapeHtml(commitUrl(commit, commit.sha))}"><code data-sha>${escapeHtml(commit.sha)}</code></a></p>`;
+      : `<p>Commit: <a href="${escapeHtml(commitUrl(commit, commit.sha))}"${shaAttrs}><code data-sha>${escapeHtml(commit.sha)}</code></a></p>`;
   const reload = viewLink(selfPath, commit.requestedRef);
   const checks = "checks" in commit ? commit.checks : undefined;
   const checksLine =

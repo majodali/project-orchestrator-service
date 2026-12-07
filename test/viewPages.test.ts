@@ -22,6 +22,7 @@ import {
   SHA_A,
   SHA_B,
   attributeText,
+  expectGithubLinksOpenInNewTab,
   expectLinksPinned,
   expectViewHeaders,
   textOf,
@@ -680,6 +681,29 @@ describe("the tree page", () => {
     );
     expect(html).not.toContain("data-merge-watch-failures");
   });
+
+  it("carries the rerun-failed-run button for the run its own failing check names (node P2-N234)", async () => {
+    const { html } = await get(
+      appOver(failedWatchRepo()),
+      `/view/${OWNER}/${REPO}`,
+    );
+    expect(html).toContain('data-operation="rerun-failed-run"');
+    expect(html).toContain('data-run="9"');
+    expect(html).toContain(
+      `action="/view/${OWNER}/${REPO}/node/P1-N002/operation"`,
+    );
+  });
+
+  it("names the run's own repository in the button, not the page's project, when they differ (node P2-N234 rework)", async () => {
+    const { html } = await get(
+      appOver(failedWatchRepo()),
+      `/view/${OWNER}/${REPO}`,
+    );
+    expect(WATCH_REPO).not.toBe(`${OWNER}/${REPO}`);
+    expect(html).toContain(
+      `<input type="hidden" name="repository" value="${WATCH_REPO}">`,
+    );
+  });
 });
 
 describe("the highlights panel (P5-N052)", () => {
@@ -971,6 +995,7 @@ describe("the node page", () => {
     ]);
     expect(textOf(html)).toContain("No task has run on this node");
     expectLinksPinned(html, undefined);
+    expectGithubLinksOpenInNewTab(html);
   });
 
   it("lists a node's own live watches, each with who set it, when, why, its expiry and its mailbox (P5-N043, criterion 11)", async () => {
@@ -1075,6 +1100,18 @@ describe("the node page", () => {
       "RU-001 Sketch or full implementation?",
     );
     expect(all(html, "data-decision")[0]).toContain("standing");
+  });
+
+  it("opens every github.com link in a new tab, with rel noopener (node P5-N089, criterion 1)", async () => {
+    const { html } = await get(
+      appOver(sampleRepo()),
+      `/view/${OWNER}/${REPO}/node/P1-N002`,
+    );
+    // The page's own source line, commit link, document link and
+    // pull-request link are all github.com links: every one of them
+    // carries target="_blank" rel="noopener".
+    expect(html).toContain("https://github.com/");
+    expectGithubLinksOpenInNewTab(html);
   });
 
   it("links a task's session when it names a Claude session, and shows it plainly otherwise (X7)", async () => {
@@ -1327,6 +1364,26 @@ describe("the node page", () => {
     const sectionAt = html.indexOf("data-merge-watch-failures");
     expect(sectionAt).toBeGreaterThan(headerEnd);
     expect(sectionAt).toBeLessThan(html.indexOf("<main data-node-main"));
+  });
+
+  it("carries the rerun-failed-run button on the decision D100 opened, not only on the report (node P2-N234)", async () => {
+    const repo = failedWatchRepo();
+    const { html } = await get(
+      appOver(repo),
+      `/view/${OWNER}/${REPO}/node/P1-N002`,
+    );
+    const decisionRow = all(html, "data-decision").find((t) =>
+      t.includes("D100"),
+    )!;
+    expect(decisionRow).toContain("Rerun run 9");
+    const decisionStart = html.indexOf('data-decision="D100"');
+    const decisionSection = html.slice(
+      decisionStart,
+      html.indexOf("</li>", decisionStart),
+    );
+    expect(decisionSection).toContain(
+      `<input type="hidden" name="repository" value="${WATCH_REPO}">`,
+    );
   });
 
   it("shows nothing on a node the failed watch does not name, or once the owner has answered it", async () => {
@@ -1629,5 +1686,49 @@ describe("check nodes in the view", () => {
     expect(row).toContain('data-decisions-of="P1-N004">1<');
     expect(row).not.toContain("data-open-decision");
     expect(row).not.toContain("Does this meet the bar?");
+  });
+
+  it("carries the hidden check node's id and the decision on it in a search index outside the tree, resolved to the node it verifies (node P5-N088, criteria 1 and 3)", async () => {
+    const repo = withChecks();
+    const sha = repo.heads.get("main")!;
+    const state = JSON.parse(
+      repo.files.get(sha)!.get("orchestration/state.json")!,
+    ) as State;
+    state.decisions.push(
+      decision({
+        id: "D900",
+        node: "P1-N010",
+        question: "Does this meet the bar?",
+        default: "yes",
+      }),
+    );
+    repo.setFile(sha, "orchestration/state.json", stateJson(state));
+
+    const { html } = await get(
+      appOver(repo),
+      `/view/${OWNER}/${REPO}?open=all`,
+    );
+    const treeEnd = html.indexOf("</ul>", html.indexOf("data-tree"));
+    const indexMatch = /data-search-index="([^"]*)"/.exec(html);
+    expect(indexMatch).not.toBeNull();
+    // Outside `[data-tree]`'s own closing `</ul>`: the index is never
+    // inside the tree (node P5-N063, C1, criterion 6, still binding).
+    expect(indexMatch!.index).toBeGreaterThan(treeEnd);
+    const decoded = indexMatch![1]!
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&amp;/g, "&");
+    const index = JSON.parse(decoded) as {
+      decisions: { id: string; node: string; text?: string }[];
+      checks: { id: string; node: string }[];
+    };
+    expect(index.checks).toContainEqual({ id: "P1-N010", node: "P1-N004" });
+    expect(index.decisions).toContainEqual({
+      id: "D900",
+      node: "P1-N004",
+      text: "Does this meet the bar?",
+    });
   });
 });

@@ -441,8 +441,10 @@ const FENCE_MATCH_OPTIONS = {
 
 /** `docs/` becomes `docs/**`, read as written before this expansion
  * (the admission rule reads an entry before it): `picomatch` matches
- * no file path against a pattern ending in `/`. */
-function expandTrailingSlash(pattern: string): string {
+ * no file path against a pattern ending in `/`. Also the disjointness
+ * rule's own first step (the plan, The disjointness rule), on both the
+ * fence's entries and the acceptance-check path being judged. */
+export function expandTrailingSlash(pattern: string): string {
   return pattern.endsWith("/") ? `${pattern}**` : pattern;
 }
 
@@ -527,6 +529,84 @@ export function resolveFencePure(
     }
   }
   return resolved!;
+}
+
+/** A pattern segment (between `/`) with no `*` and no `?` (the plan,
+ * The disjointness rule). */
+function isLiteralSegment(segment: string): boolean {
+  return !segment.includes("*") && !segment.includes("?");
+}
+
+/** Case 1 of the disjointness rule: whether a fence's resolved
+ * exclusion entry `exclusion` (already trailing-slash-expanded) covers
+ * every path `a` (also expanded) can match — character-identical, or
+ * literal in every segment up to a trailing `/**`, whose directory
+ * part is a prefix of `a`. */
+function exclusionCovers(exclusion: string, a: string): boolean {
+  if (exclusion === a) return true;
+  if (!exclusion.endsWith("/**")) return false;
+  const dir = exclusion.slice(0, -2); // "docs/**" -> "docs/"
+  const dirSegments = dir.slice(0, -1).split("/");
+  if (!dirSegments.every(isLiteralSegment)) return false;
+  return a.startsWith(dir);
+}
+
+/** Case 2 of the disjointness rule: whether `a` and a fence's resolved
+ * include entry `include` (both trailing-slash-expanded) diverge — at
+ * some shared segment position both are literal and differ, with no
+ * `**` segment at an earlier position in either. Two divergent
+ * patterns can match no common path. */
+function patternsDiverge(a: string, include: string): boolean {
+  const segA = a.split("/");
+  const segI = include.split("/");
+  const n = Math.min(segA.length, segI.length);
+  let globBeforeA = false;
+  let globBeforeI = false;
+  for (let k = 0; k < n; k += 1) {
+    if (
+      !globBeforeA &&
+      !globBeforeI &&
+      isLiteralSegment(segA[k]!) &&
+      isLiteralSegment(segI[k]!) &&
+      segA[k] !== segI[k]
+    ) {
+      return true;
+    }
+    if (segA[k] === "**") globBeforeA = true;
+    if (segI[k] === "**") globBeforeI = true;
+  }
+  return false;
+}
+
+export interface DisjointnessFailure {
+  path: string;
+  /** The include entry `path` fails to diverge from (case 2); case 1
+   * (an exclusion covering it) failed too, or this would not be
+   * reported at all. */
+  fenceEntry: string;
+}
+
+/** The disjointness rule (docs/plans/
+ * p6-n006-acceptance-check-on-a-node.md, The disjointness rule):
+ * whether `path`, one entry of a node's `acceptanceCheck.paths`, is
+ * **provably disjoint** from its resolved fence — covered by an
+ * exclusion (case 1), or divergent from every include entry (case 2).
+ * `null` when it is; otherwise the include entry case 2 failed on,
+ * naming what to refuse with (the path, the fence entry and that case
+ * 1 found no covering exclusion either). */
+export function disjointnessFailure(
+  path: string,
+  resolved: ResolvedFence,
+): DisjointnessFailure | null {
+  const a = expandTrailingSlash(path);
+  const excluded = resolved.exclude.some((e) =>
+    exclusionCovers(expandTrailingSlash(e), a),
+  );
+  if (excluded) return null;
+  const failing = resolved.include.find(
+    (i) => !patternsDiverge(a, expandTrailingSlash(i)),
+  );
+  return failing === undefined ? null : { path, fenceEntry: failing };
 }
 
 /** Why a derived fence's `select` entry is not admitted under its
@@ -947,6 +1027,27 @@ export function checkState(value: unknown): {
           15,
           fenceId,
           `roles ${extra.join(", ")} is not a subset of its parent's roles (${parent.roles.join(", ")})`,
+        );
+      }
+    }
+  }
+
+  // 16. Where a node has both a fence and an acceptance check, every
+  // acceptance-check path is provably disjoint from the fence (P6-N006,
+  // child A1).
+  for (const n of state.nodes) {
+    const acceptanceCheck = n.acceptanceCheck ?? null;
+    if ((n.fence ?? null) === null || acceptanceCheck === null) continue;
+    const resolved = resolveFencePure(state, n.fence!);
+    if (resolved === null) continue; // invariants 13-14 already report this
+    for (const p of acceptanceCheck.paths) {
+      const failure = disjointnessFailure(p, resolved);
+      if (failure !== null) {
+        find(
+          "violation",
+          16,
+          n.id,
+          `acceptance-check path ${failure.path} is not provably disjoint from fence ${n.fence}'s entry ${failure.fenceEntry}`,
         );
       }
     }

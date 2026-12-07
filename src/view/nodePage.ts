@@ -24,7 +24,12 @@ import {
   type QuietTaskBadge,
 } from "../model/quietTaskBadges.js";
 import type { Project } from "../projects.js";
-import { committedLine, decisionForm, nodeActionsSection } from "./actions.js";
+import {
+  committedLine,
+  decisionForm,
+  decisionRerunForms,
+  nodeActionsSection,
+} from "./actions.js";
 import type { PageCommit } from "./html.js";
 import {
   blobUrl,
@@ -37,7 +42,6 @@ import {
   viewLink,
 } from "./html.js";
 import {
-  claudeSessionUrl,
   classBadge,
   failedWatchesSection,
   liveWatchesSection,
@@ -46,6 +50,7 @@ import {
   pullRequestUrl,
   projectPath,
   taskPagePath,
+  taskSessionCell,
 } from "./parts.js";
 import type { FailedWatch } from "./mergeWatchFailures.js";
 import type { LiveWatch } from "../watch/ledger.js";
@@ -109,7 +114,7 @@ function documentsField(node: Node, commit: PageCommit): string {
   ] as const) {
     if (p) {
       links.push(
-        `<a data-document="${label}" href="${escapeHtml(blobUrl(commit, commit.sha, p))}">${escapeHtml(label)}: ${escapeHtml(p)}</a>`,
+        `<a data-document="${label}" href="${escapeHtml(blobUrl(commit, commit.sha, p))}" target="_blank" rel="noopener">${escapeHtml(label)}: ${escapeHtml(p)}</a>`,
       );
     }
   }
@@ -118,7 +123,12 @@ function documentsField(node: Node, commit: PageCommit): string {
     : '<span class="note">none</span>';
 }
 
-function decisionRow(d: Decision, owner: string, repo: string): string {
+function decisionRow(
+  d: Decision,
+  owner: string,
+  repo: string,
+  failedWatches: readonly FailedWatch[],
+): string {
   const status =
     d.chosen === null
       ? `<span class="badge c-gated">open</span> ${d.default ? `default: ${richSpan(d.default)}` : ""}`
@@ -139,7 +149,7 @@ function decisionRow(d: Decision, owner: string, repo: string): string {
   const replaces = d.replaces
     ? `<br><span class="note" data-replaces>replaces <a href="#${escapeHtml(d.replaces)}">${escapeHtml(d.replaces)}</a></span>`
     : "";
-  return `<li id="${escapeHtml(d.id)}" data-decision="${escapeHtml(d.id)}"><span class="id">${escapeHtml(d.id)}</span> ${richSpan(d.question)}<br>${status}${d.rationale ? `<br>${richSpan(d.rationale, "note")}` : ""}${answeredBy}${ownerWords}${replaces}${replacedBy}${source}${decisionForm(d, owner, repo)}</li>`;
+  return `<li id="${escapeHtml(d.id)}" data-decision="${escapeHtml(d.id)}"><span class="id">${escapeHtml(d.id)}</span> ${richSpan(d.question)}<br>${status}${d.rationale ? `<br>${richSpan(d.rationale, "note")}` : ""}${answeredBy}${ownerWords}${replaces}${replacedBy}${source}${decisionRerunForms(d, failedWatches, owner, repo)}${decisionForm(d, owner, repo)}</li>`;
 }
 
 function decisionsSection(
@@ -147,6 +157,7 @@ function decisionsSection(
   state: State,
   owner: string,
   repo: string,
+  failedWatches: readonly FailedWatch[],
 ): string {
   const own = state.decisions.filter((d) => d.node === node.id);
   if (own.length === 0) return "";
@@ -156,19 +167,11 @@ function decisionsSection(
     "<section data-decisions>",
     "<h2>Decisions</h2>",
     '<ul class="plain">',
-    ...open.map((d) => decisionRow(d, owner, repo)),
-    ...closed.map((d) => decisionRow(d, owner, repo)),
+    ...open.map((d) => decisionRow(d, owner, repo, failedWatches)),
+    ...closed.map((d) => decisionRow(d, owner, repo, failedWatches)),
     "</ul>",
     "</section>",
   ].join("\n");
-}
-
-function sessionCell(t: Task): string {
-  if (!t.session) return "";
-  const url = claudeSessionUrl(t.session);
-  return url
-    ? `<a href="${escapeHtml(url)}">${escapeHtml(t.session)}</a>`
-    : escapeHtml(t.session);
 }
 
 /** The quiet-task badge (P2-N211, criterion 3): the same `badge
@@ -183,7 +186,7 @@ function taskRow(t: Task, commit: PageCommit, quiet?: QuietTaskBadge): string {
   const pr = t.pr ? pullRequestUrl(t.pr) : null;
   const prCell = t.pr
     ? pr
-      ? `<a href="${escapeHtml(pr)}">${escapeHtml(t.pr)}</a>`
+      ? `<a href="${escapeHtml(pr)}" target="_blank" rel="noopener">${escapeHtml(t.pr)}</a>`
       : escapeHtml(t.pr)
     : "";
   return [
@@ -194,7 +197,7 @@ function taskRow(t: Task, commit: PageCommit, quiet?: QuietTaskBadge): string {
     `<td>${escapeHtml(t.opened?.slice(0, 10) ?? "")}</td>`,
     `<td>${escapeHtml(t.closed?.slice(0, 10) ?? "")}</td>`,
     `<td>${prCell}</td>`,
-    `<td data-session>${sessionCell(t)}</td>`,
+    `<td data-session>${taskSessionCell(t.session)}</td>`,
     `<td class="pre">${richText(t.summary ?? "")}</td>`,
     "</tr>",
   ].join("");
@@ -241,6 +244,7 @@ export function renderNodeMain(
   liveWatches: readonly LiveWatch[] = [],
   setting?: MergeRule,
   journalText?: string | null,
+  failedWatches: readonly FailedWatch[] = [],
 ): string {
   const byId = nodesById(state);
   const classes = classifyAll(state);
@@ -264,7 +268,7 @@ export function renderNodeMain(
         ? `<p class="hold pre" data-hold>${richText(attentionReason(node, byId))}</p>`
         : "";
   return [
-    committedLine(commit, committed, commit.sha),
+    committedLine(commit, committed, commit.sha, true),
     crumbs(node, byId, commit),
     `<h1 data-title>${node.kind === "check" ? '<span class="kind" data-kind="check">check</span> ' : ""}${escapeHtml(node.title)}<span class="id" data-node-id>${escapeHtml(node.id)}</span></h1>`,
     `<p>${classBadge(cls)} <span class="stage" data-stage>${escapeHtml(stage)}</span>${cls === "done" || cls === "parked" ? "" : ` <span class="note">${escapeHtml(NODE_CLASS_LABELS[cls])}</span>`}</p>`,
@@ -338,7 +342,7 @@ export function renderNodeMain(
     "</section>",
     "</div>",
     nodeActionsSection(node, state, commit.owner, commit.repo, setting),
-    decisionsSection(node, state, commit.owner, commit.repo),
+    decisionsSection(node, state, commit.owner, commit.repo, failedWatches),
     tasksSection(node, state, commit, journalText),
     liveWatchesSection(liveWatches),
   ].join("\n");
@@ -360,10 +364,10 @@ export function renderNodePage(
   journalText?: string | null,
 ): string {
   const body = [
-    pageHeader(commit, nodePagePath(commit.owner, commit.repo, node.id)),
+    pageHeader(commit, nodePagePath(commit.owner, commit.repo, node.id), true),
     projectSelect(projects, commit),
-    failedWatchesSection(failedWatches, commit),
-    sourceLine(commit, commit.sha),
+    failedWatchesSection(failedWatches, commit, true),
+    sourceLine(commit, commit.sha, true),
     `<main data-node-main="${escapeHtml(node.id)}">`,
     renderNodeMain(
       state,
@@ -373,6 +377,7 @@ export function renderNodePage(
       liveWatches,
       setting,
       journalText,
+      failedWatches,
     ),
     "</main>",
   ].join("\n");

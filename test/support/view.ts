@@ -606,6 +606,21 @@ export function expectLinksPinned(
   return { documentLinks, pageLinks };
 }
 
+/** Every anchor on the page whose `href` points at github.com opens in
+ * a new tab, with `rel` carrying `noopener` (node P5-N089, criterion
+ * 1): asserts at least one such anchor exists, so a page carrying none
+ * cannot pass this check vacuously. */
+export function expectGithubLinksOpenInNewTab(html: string): void {
+  const anchors = [
+    ...html.matchAll(/<a\s[^>]*href="https:\/\/github\.com\/[^"]*"[^>]*>/g),
+  ].map((m) => m[0]);
+  expect(anchors.length).toBeGreaterThan(0);
+  for (const anchor of anchors) {
+    expect(anchor).toContain('target="_blank"');
+    expect(anchor).toMatch(/rel="[^"]*\bnoopener\b[^"]*"/);
+  }
+}
+
 /** The page carries a viewport meta tag, no inline or third-party
  * script (D085: at most the view's own `/view/app.js`, with no body of
  * its own), and no style sets a width above 360 CSS pixels (V12). */

@@ -61,8 +61,14 @@ import type {
 import {
   decisionDiscussForm,
   decisionForm,
+  decisionRerunForms,
   nodeActionForms,
 } from "./actions.js";
+import {
+  failedWatchesForNode,
+  openFailedWatches,
+  type FailedWatch,
+} from "./mergeWatchFailures.js";
 import type { PageCommit } from "./html.js";
 import { blobUrl, escapeHtml, richText } from "./html.js";
 import {
@@ -72,6 +78,7 @@ import {
   nodeRevertedPath,
   pullRequestUrl,
   taskPagePath,
+  taskSessionCell,
   type PullRequestPanelInfo,
 } from "./parts.js";
 
@@ -156,7 +163,8 @@ function decisionTaskLine(
   const task = state.tasks.find((t) => t.id === taskId);
   const link = `<a href="${escapeHtml(taskPagePath(owner, repo, taskId))}">${escapeHtml(taskId)}</a>`;
   const summary = task?.summary ? `: ${richSpan(task.summary)}` : "";
-  return `<p data-decision-task>Asked by ${link}${summary}</p>`;
+  const session = task ? taskSessionCell(task.session) : "";
+  return `<p data-decision-task>Asked by ${link}${session ? ` (${session})` : ""}${summary}</p>`;
 }
 
 /** The decision's full context (item 2): its own question, every
@@ -214,11 +222,13 @@ function openDecisionRow(
   repo: string,
   pullRequests: PullRequestPanelInfo[] | undefined,
   showcaseLink: ((taskId: string, path: string) => string) | undefined,
+  failedWatches: readonly FailedWatch[],
 ): string {
   const summary = decisionSummaryText(d);
   return [
     `<li id="${escapeHtml(d.id)}" data-decision="${escapeHtml(d.id)}">`,
     `<span class="id">${escapeHtml(d.id)}</span> ${richSpan(summary)}`,
+    decisionRerunForms(d, failedWatches, owner, repo),
     decisionDiscussForm(d, owner, repo),
     `<details data-decision-context>`,
     "<summary>View context</summary>",
@@ -247,6 +257,8 @@ function needsSection(
   origins: Map<string, DecisionOrigin>,
   showcaseLink: ((taskId: string, path: string) => string) | undefined,
   hasRunStarted: boolean,
+  failedWatches: readonly FailedWatch[],
+  children: Map<string, Node[]>,
   setting?: MergeRule,
 ): string {
   const hold = node.hold
@@ -263,12 +275,23 @@ function needsSection(
     setting,
   );
   const attention = attentionForm(node, owner, repo, hasRunStarted);
+  // A check child's own open decision is attributed to the node it
+  // verifies, the same way the tree's decision count already does
+  // (../view/treePage.ts's `openDecisionsByNode`): a check node is
+  // hidden from the tree and carries no panel of its own the owner
+  // would find by clicking, so without this its open decision would
+  // need the owner with no way to reach it (node P5-N088).
+  const checkIds = (children.get(node.id) ?? [])
+    .filter((c) => c.kind === "check")
+    .map((c) => c.id);
   const open = state.decisions.filter(
-    (d) => d.node === node.id && d.chosen === null,
+    (d) =>
+      d.chosen === null &&
+      (d.node === node.id || (d.node !== null && checkIds.includes(d.node))),
   );
   const decisionsHtml =
     open.length > 0
-      ? `<p class="note">Open decisions:</p><ul class="plain" data-panel-decisions>${open.map((d) => openDecisionRow(d, state, origins.get(d.id), owner, repo, pullRequests, showcaseLink)).join("")}</ul>`
+      ? `<p class="note">Open decisions:</p><ul class="plain" data-panel-decisions>${open.map((d) => openDecisionRow(d, state, origins.get(d.id), owner, repo, pullRequests, showcaseLink, failedWatches)).join("")}</ul>`
       : "";
   const nothing =
     hold === "" && actions === "" && attention === "" && decisionsHtml === "";
@@ -284,6 +307,47 @@ function needsSection(
   ].join("\n");
 }
 
+/** One already-answered decision (node P5-N088, criterion 1): the
+ * full question, not the cut summary `openDecisionRow` shows for an
+ * open one, so the search box's own text match still finds it inside
+ * this folded section without having to open anything further. No
+ * form: a decision already answered is not the owner's to act on
+ * (`needsSection`'s own reasoning above), so this is a record, not a
+ * need. */
+function closedDecisionRow(d: Decision): string {
+  const answer =
+    d.chosen !== null
+      ? ` <span class="note">${richSpan(d.chosen)}${d.decided ? ` (${escapeHtml(d.decided)})` : ""}</span>`
+      : "";
+  return `<li id="${escapeHtml(d.id)}" data-decision="${escapeHtml(d.id)}"><span class="id">${escapeHtml(d.id)}</span> ${richSpan(d.question)}${answer}</li>`;
+}
+
+/** Closed decisions on this node or its check child, folded shut: the
+ * search box (node P5-N088, criterion 1) finds a decision "open or
+ * closed" by id or text, and this is where a closed one is "in sight"
+ * once its row is chosen — nowhere in the panel showed one before. */
+function closedDecisionsSection(
+  node: Node,
+  state: State,
+  children: Map<string, Node[]>,
+): string {
+  const checkIds = (children.get(node.id) ?? [])
+    .filter((c) => c.kind === "check")
+    .map((c) => c.id);
+  const closed = state.decisions.filter(
+    (d) =>
+      d.chosen !== null &&
+      (d.node === node.id || (d.node !== null && checkIds.includes(d.node))),
+  );
+  if (closed.length === 0) return "";
+  return [
+    "<details data-panel-decisions-closed>",
+    `<summary>Closed decisions (${closed.length})</summary>`,
+    `<ul class="plain">${closed.map(closedDecisionRow).join("")}</ul>`,
+    "</details>",
+  ].join("\n");
+}
+
 /** The whole node's one met-or-not judgement: its check child's last
  * verify task, `closed` meaning every criterion was met and `blocked`
  * meaning one was not (the unmet ones in that task's summary). */
@@ -291,6 +355,7 @@ interface VerifyJudgement {
   taskId: string;
   status: "closed" | "blocked" | "none";
   summary: string | null;
+  session: string | null;
 }
 
 function verifyJudgementOf(
@@ -309,7 +374,12 @@ function verifyJudgementOf(
     latest.status === "closed" || latest.status === "blocked"
       ? latest.status
       : "none";
-  return { taskId: latest.id, status, summary: latest.summary };
+  return {
+    taskId: latest.id,
+    status,
+    summary: latest.summary,
+    session: latest.session,
+  };
 }
 
 /** Section 2: the outcome, and the criteria as the text where they
@@ -332,19 +402,31 @@ function criteriaSection(
       ? { label: "spec", path: node.docs.spec }
       : null;
   const criteria = source
-    ? `<p data-criteria-source="document"><a data-document="${escapeHtml(source.label)}" href="${escapeHtml(blobUrl(commit, commit.sha, source.path))}">${escapeHtml(source.label)}: ${escapeHtml(source.path)}</a></p>`
+    ? `<p data-criteria-source="document"><a data-document="${escapeHtml(source.label)}" href="${escapeHtml(blobUrl(commit, commit.sha, source.path))}" target="_blank" rel="noopener">${escapeHtml(source.label)}: ${escapeHtml(source.path)}</a></p>`
     : node.note
       ? `<p class="note" data-criteria-source="note">From the note, read as free text and never ticked:</p><p class="pre" data-criteria-text>${richText(node.note)}</p>`
       : `<p class="note" data-criteria-source="none">No criteria recorded.</p>`;
   const judgement = verifyJudgementOf(node, state, children);
+  const judgementSession = judgement ? taskSessionCell(judgement.session) : "";
+  const judgementTaskLink = judgement
+    ? `<a href="${escapeHtml(taskPagePath(commit.owner, commit.repo, judgement.taskId))}">${escapeHtml(judgement.taskId)}</a>${judgementSession ? ` (${judgementSession})` : ""}`
+    : "";
   const judgementHtml =
     judgement === null
       ? `<p class="note" data-verify-judgement="none">Not yet verified.</p>`
       : judgement.status === "closed"
-        ? `<p data-verify-judgement="met">Verified: every criterion was met (<a href="${escapeHtml(taskPagePath(commit.owner, commit.repo, judgement.taskId))}">${escapeHtml(judgement.taskId)}</a>).</p>`
+        ? `<p data-verify-judgement="met">Verified: every criterion was met (${judgementTaskLink}).</p>`
         : judgement.status === "blocked"
-          ? `<p class="error" data-verify-judgement="unmet">Verified: one or more criteria were not met (<a href="${escapeHtml(taskPagePath(commit.owner, commit.repo, judgement.taskId))}">${escapeHtml(judgement.taskId)}</a>).</p><p class="pre" data-verify-summary>${richText(judgement.summary ?? "")}</p>`
+          ? `<p class="error" data-verify-judgement="unmet">Verified: one or more criteria were not met (${judgementTaskLink}).</p><p class="pre" data-verify-summary>${richText(judgement.summary ?? "")}</p>`
           : `<p class="note" data-verify-judgement="none">Verification is in progress.</p>`;
+  // The search box's own anchor for a check node's id (node P5-N088,
+  // criterion 3): searching it finds this node, and this is the
+  // verification "in sight" once chosen — the check node itself has no
+  // row of its own to carry the id when it is hidden.
+  const check = (children.get(node.id) ?? []).find((c) => c.kind === "check");
+  const judgementSection = check
+    ? `<div data-verify-of="${escapeHtml(check.id)}">${judgementHtml}</div>`
+    : judgementHtml;
   return [
     "<section data-panel-criteria>",
     "<h2>Outcome and criteria</h2>",
@@ -357,7 +439,7 @@ function criteriaSection(
       repo: commit.repo,
       nodeId: node.id,
     }),
-    judgementHtml,
+    judgementSection,
     "</section>",
   ].join("\n");
 }
@@ -379,7 +461,7 @@ function taskRow(
   const pr = t.pr ? pullRequestUrl(t.pr) : null;
   const prCell = t.pr
     ? pr
-      ? `<a href="${escapeHtml(pr)}">${escapeHtml(t.pr)}</a>`
+      ? `<a href="${escapeHtml(pr)}" target="_blank" rel="noopener">${escapeHtml(t.pr)}</a>`
       : escapeHtml(t.pr)
     : "";
   return [
@@ -389,6 +471,7 @@ function taskRow(
     `<td>${escapeHtml(t.status)}${quietBadge(quiet)}</td>`,
     `<td>${escapeHtml(t.model ?? "")}</td>`,
     `<td>${prCell}</td>`,
+    `<td data-session>${taskSessionCell(t.session)}</td>`,
     `<td class="pre">${richText(t.summary ?? "")}</td>`,
     "</tr>",
   ].join("");
@@ -544,11 +627,13 @@ function foldedIterationRow(
   repo: string,
 ): string {
   const date = iterationDateOf(it);
+  const session = taskSessionCell(it.execute.session);
   return [
     `<li data-iteration-number="${it.number}">`,
     `<a href="${escapeHtml(taskPagePath(owner, repo, it.execute.id))}">${it.number}</a>`,
     `: ${escapeHtml(iterationResultLabel(it, node))}`,
     date ? ` — ${escapeHtml(date)}` : "",
+    session ? ` (${session})` : "",
     "</li>",
   ].join("");
 }
@@ -618,11 +703,12 @@ function latestIterationHtml(
     : it.execute.pr
       ? `<p class="note" data-iteration-pull-request-ref>${escapeHtml(it.execute.pr)}</p>`
       : "";
+  const verifySession = it.verify ? taskSessionCell(it.verify.session) : "";
   const verifyHtml = it.verify
     ? [
         `<p data-iteration-verify="${it.verify.status === "closed" ? "met" : it.verify.status === "blocked" ? "unmet" : escapeHtml(it.verify.status)}">`,
         `Verification ${it.verify.status === "closed" ? "found every criterion met" : it.verify.status === "blocked" ? "found one or more criteria unmet" : escapeHtml(it.verify.status)} `,
-        `(<a href="${escapeHtml(taskPagePath(owner, repo, it.verify.id))}">${escapeHtml(it.verify.id)}</a>).</p>`,
+        `(<a href="${escapeHtml(taskPagePath(owner, repo, it.verify.id))}">${escapeHtml(it.verify.id)}</a>${verifySession ? `, ${verifySession}` : ""}).</p>`,
         it.verify.summary
           ? `<p class="pre" data-iteration-verify-summary>${richText(it.verify.summary)}</p>`
           : "",
@@ -643,9 +729,10 @@ function latestIterationHtml(
           showcaseList(it.execute.id, entries, showcaseLink),
         ].join("")
       : "";
+  const executeSession = taskSessionCell(it.execute.session);
   return [
     `<div data-iteration-latest data-iteration-number="${it.number}">`,
-    `<p data-iteration-task>Iteration ${it.number}: <a href="${escapeHtml(taskPagePath(owner, repo, it.execute.id))}">${escapeHtml(it.execute.id)}</a></p>`,
+    `<p data-iteration-task>Iteration ${it.number}: <a href="${escapeHtml(taskPagePath(owner, repo, it.execute.id))}">${escapeHtml(it.execute.id)}</a>${executeSession ? ` (${executeSession})` : ""}</p>`,
     it.execute.summary
       ? `<p class="pre" data-iteration-summary>${richText(it.execute.summary)}</p>`
       : "",
@@ -669,7 +756,7 @@ function prepSection(
     "<div data-panel-preparation>",
     "<h3>Preparation</h3>",
     '<div class="table-wrap"><table class="tasks">',
-    "<thead><tr><th>Task</th><th>Step</th><th>Status</th><th>Model</th><th>Pull request</th><th>Summary</th></tr></thead>",
+    "<thead><tr><th>Task</th><th>Step</th><th>Status</th><th>Model</th><th>Pull request</th><th>Session</th><th>Summary</th></tr></thead>",
     "<tbody>",
     ...prep.map((t) => taskRow(t, owner, repo, quiet.get(t.id))),
     "</tbody></table></div>",
@@ -763,7 +850,7 @@ function pullRequestRow(
 ): string {
   const url = pullRequestUrl(info.ref);
   const link = url
-    ? `<a href="${escapeHtml(url)}">${escapeHtml(info.ref)}</a>`
+    ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener">${escapeHtml(info.ref)}</a>`
     : escapeHtml(info.ref);
   if (info.reason !== null) {
     return `<li data-pull-request="${escapeHtml(info.ref)}" data-pr-unreadable>${link}: could not be read: ${richText(info.reason)}</li>`;
@@ -960,6 +1047,13 @@ export function renderNodePanel(
     node.budget !== undefined && journalText != null
       ? parseRunJournal(journalText).runStarted.some((r) => r.node === node.id)
       : false;
+  const failedWatches =
+    journalText != null
+      ? failedWatchesForNode(
+          openFailedWatches(journalText, state.decisions),
+          node.id,
+        )
+      : [];
   return [
     `<div class="panel" data-node-panel-content data-node-panel-for="${escapeHtml(node.id)}">`,
     panelHeader(node, cls, commit),
@@ -973,8 +1067,11 @@ export function renderNodePanel(
       origins,
       showcaseLink,
       hasRunStarted,
+      failedWatches,
+      children,
       setting,
     ),
+    closedDecisionsSection(node, state, children),
     criteriaSection(node, state, children, commit, pullRequests),
     showcaseSection(node, state, showcaseLink),
     tasksSection(

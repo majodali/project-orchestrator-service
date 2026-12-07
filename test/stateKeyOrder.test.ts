@@ -164,6 +164,8 @@ describe("a cost write drops no field the schema declares", () => {
       taken: "service",
       showcase: [{ title: "Layout", path: "docs/plans/p5-n050/layout.png" }],
       findings: [{ kind: "process", text: "A finding, for the fixture." }],
+      acceptance: { command: "bash docs/oracle.sh", exitCode: 0, output: "ok" },
+      acceptanceAbsent: true,
       undeclared: "kept, after the declared fields",
     } as Task;
     const declared = Object.keys(taskSchema.shape).filter(
