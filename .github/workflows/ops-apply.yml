@@ -30,19 +30,105 @@ concurrency:
   group: ops-apply-main
   cancel-in-progress: false
 
+# Each job's own immutable subject claim (docs/specs/p2-n223-iam-in-
+# source-control.md, "The two trust subjects" — owner ID 576567,
+# repository ID 1347863895, both public GitHub identifiers, not
+# secrets). Printed only for a human to compare against the token's
+# actual `sub` when assumption fails; never sent anywhere and never
+# compared by this workflow itself. The owner was burned by exactly
+# this on run 47585969278's attempts 5 and 6, found only by hand
+# because this dump did not exist yet (node P2-N233's note,
+# 2026-12-07).
 jobs:
   plan:
     name: Plan
     runs-on: ubuntu-latest
+    env:
+      EXPECTED_OIDC_SUBJECT: "repo:majodali@576567/project-orchestrator-service@1347863895:ref:refs/heads/main"
     steps:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Configure AWS credentials (operations-read)
+        id: assume-role
+        continue-on-error: true
         uses: aws-actions/configure-aws-credentials@cbe3b392738ccf3f987d68400dafcf4b0624a56c # v6.2.4
         with:
           role-to-assume: ${{ vars.AWS_OPS_READ_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
+
+      # ---- On failure: dump the token's own claims, never the token
+      # itself. Mechanism, not just intent — see deploy.yml's own copy
+      # of this step for the inline comments.
+      - name: Diagnose a failed assumption
+        if: steps.assume-role.outcome == 'failure'
+        run: |
+          set -euo pipefail
+          echo "== OIDC role assumption failed — decoding the token's own claims =="
+          echo "AWS's own error names no failing condition; this dump does."
+
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+            echo "No OIDC request token/URL available — this job needs 'permissions: id-token: write' (it has it; this would mean GitHub itself withheld it)." >&2
+            exit 1
+          fi
+
+          RESPONSE="$(curl -sS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com")"
+
+          JWT="$(RESPONSE_JSON="$RESPONSE" node -e '
+            const r = JSON.parse(process.env.RESPONSE_JSON);
+            process.stdout.write(r.value || "");
+          ')"
+
+          if [ -z "$JWT" ]; then
+            echo "Could not obtain an OIDC token to diagnose (the token endpoint returned no \"value\")." >&2
+            exit 1
+          fi
+
+          echo "::add-mask::${JWT}"
+
+          CLAIMS_JSON="$(JWT="$JWT" node -e '
+            const parts = process.env.JWT.split(".");
+            const payload = Buffer.from(
+              parts[1].replace(/-/g, "+").replace(/_/g, "/"),
+              "base64",
+            ).toString("utf8");
+            const claims = JSON.parse(payload);
+            const wanted = ["sub", "aud", "repository", "repository_id", "repository_owner", "repository_owner_id", "ref"];
+            const out = {};
+            for (const key of wanted) out[key] = claims[key] ?? null;
+            process.stdout.write(JSON.stringify(out));
+          ')"
+
+          echo
+          echo "== Claims the token actually carried (the token itself is never printed) =="
+          CLAIMS_JSON="$CLAIMS_JSON" node -e '
+            const claims = JSON.parse(process.env.CLAIMS_JSON);
+            for (const [key, value] of Object.entries(claims)) {
+              console.log(`  ${key.padEnd(20)} ${value}`);
+            }
+          '
+
+          echo
+          echo "== Expected \"sub\" (this job's immutable subject claim) =="
+          echo "  ${EXPECTED_OIDC_SUBJECT}"
+
+          echo
+          CLAIMS_JSON="$CLAIMS_JSON" node -e '
+            const claims = JSON.parse(process.env.CLAIMS_JSON);
+            const expected = process.env.EXPECTED_OIDC_SUBJECT;
+            if (claims.sub === expected) {
+              console.log("The token'"'"'s \"sub\" matches the expected subject above — the mismatch is in the trust policy, not the token. See ops/iam/operations-read-role.trust.json.");
+            } else {
+              console.log("MISMATCH: the token'"'"'s \"sub\" does not equal the expected subject above. Compare them character-for-character — owner name, owner ID, repo name, repo ID, and ref/environment all matter.");
+            }
+          '
+
+      - name: Fail the run if assumption failed
+        if: steps.assume-role.outcome == 'failure'
+        run: |
+          echo "OIDC preflight failed — see the claims dump above, and ops/iam/operations-read-role.trust.json. Nothing was planned." >&2
+          exit 1
 
       - name: Plan
         env:
@@ -54,15 +140,92 @@ jobs:
     needs: plan
     runs-on: ubuntu-latest
     environment: operations
+    env:
+      EXPECTED_OIDC_SUBJECT: "repo:majodali@576567/project-orchestrator-service@1347863895:environment:operations"
     steps:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Configure AWS credentials (operations)
+        id: assume-role
+        continue-on-error: true
         uses: aws-actions/configure-aws-credentials@cbe3b392738ccf3f987d68400dafcf4b0624a56c # v6.2.4
         with:
           role-to-assume: ${{ vars.AWS_OPS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
+
+      # ---- On failure: dump the token's own claims, never the token
+      # itself. Mechanism, not just intent — see deploy.yml's own copy
+      # of this step for the inline comments.
+      - name: Diagnose a failed assumption
+        if: steps.assume-role.outcome == 'failure'
+        run: |
+          set -euo pipefail
+          echo "== OIDC role assumption failed — decoding the token's own claims =="
+          echo "AWS's own error names no failing condition; this dump does."
+
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+            echo "No OIDC request token/URL available — this job needs 'permissions: id-token: write' (it has it; this would mean GitHub itself withheld it)." >&2
+            exit 1
+          fi
+
+          RESPONSE="$(curl -sS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com")"
+
+          JWT="$(RESPONSE_JSON="$RESPONSE" node -e '
+            const r = JSON.parse(process.env.RESPONSE_JSON);
+            process.stdout.write(r.value || "");
+          ')"
+
+          if [ -z "$JWT" ]; then
+            echo "Could not obtain an OIDC token to diagnose (the token endpoint returned no \"value\")." >&2
+            exit 1
+          fi
+
+          echo "::add-mask::${JWT}"
+
+          CLAIMS_JSON="$(JWT="$JWT" node -e '
+            const parts = process.env.JWT.split(".");
+            const payload = Buffer.from(
+              parts[1].replace(/-/g, "+").replace(/_/g, "/"),
+              "base64",
+            ).toString("utf8");
+            const claims = JSON.parse(payload);
+            const wanted = ["sub", "aud", "repository", "repository_id", "repository_owner", "repository_owner_id", "ref"];
+            const out = {};
+            for (const key of wanted) out[key] = claims[key] ?? null;
+            process.stdout.write(JSON.stringify(out));
+          ')"
+
+          echo
+          echo "== Claims the token actually carried (the token itself is never printed) =="
+          CLAIMS_JSON="$CLAIMS_JSON" node -e '
+            const claims = JSON.parse(process.env.CLAIMS_JSON);
+            for (const [key, value] of Object.entries(claims)) {
+              console.log(`  ${key.padEnd(20)} ${value}`);
+            }
+          '
+
+          echo
+          echo "== Expected \"sub\" (this job's immutable subject claim) =="
+          echo "  ${EXPECTED_OIDC_SUBJECT}"
+
+          echo
+          CLAIMS_JSON="$CLAIMS_JSON" node -e '
+            const claims = JSON.parse(process.env.CLAIMS_JSON);
+            const expected = process.env.EXPECTED_OIDC_SUBJECT;
+            if (claims.sub === expected) {
+              console.log("The token'"'"'s \"sub\" matches the expected subject above — the mismatch is in the trust policy, not the token. See ops/iam/operations-role.trust.json.");
+            } else {
+              console.log("MISMATCH: the token'"'"'s \"sub\" does not equal the expected subject above. Compare them character-for-character — owner name, owner ID, repo name, repo ID, and ref/environment all matter.");
+            }
+          '
+
+      - name: Fail the run if assumption failed
+        if: steps.assume-role.outcome == 'failure'
+        run: |
+          echo "OIDC preflight failed — see the claims dump above, and ops/iam/operations-role.trust.json. Nothing was applied." >&2
+          exit 1
 
       - name: Apply
         env:
