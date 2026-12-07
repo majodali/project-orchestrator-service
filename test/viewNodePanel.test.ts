@@ -236,6 +236,53 @@ describe("GET /view/<owner>/<repo>/api/node/<id>", () => {
     expect(html).not.toContain("checkbox");
   });
 
+  it("carries the reason in the markup when no list is answered", async () => {
+    const { html } = await get(appOver(sampleRepo()), panelPath("P1-N003"));
+    expect(html).toContain('data-criteria-reason="no-criteria-line"');
+  });
+
+  it("shows an answered list as a table, with data-criteria-table and each row's data-criterion", async () => {
+    const state = sampleState();
+    const n = state.nodes.find((x) => x.id === "P1-N004")!;
+    n.note = "Criteria.\n1. First criterion.\n2. Second criterion.";
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), panelPath("P1-N004"));
+    expect(html).toContain('data-criteria-source="note"');
+    expect(html).not.toContain("data-criteria-reason");
+    expect(html).toContain(
+      '<div class="table-wrap"><table class="criteria" data-criteria-table>',
+    );
+    expect(html).toContain('<tr data-criterion="1">');
+    expect(html).toContain('<tr data-criterion="2">');
+    expect(html).toContain("First criterion.");
+    expect(html).toContain("Second criterion.");
+    // Section 2 no longer repeats the note as free text once a list is
+    // answered, but the folded note section still shows it whole.
+    expect(html).not.toContain(
+      "From the note, read as free text and never ticked",
+    );
+    expect(html.indexOf("<details data-panel-note>")).toBeGreaterThan(
+      html.indexOf("data-criteria-table"),
+    );
+  });
+
+  it("shows the table, then the document's link line after it, when a list is answered and the node also names a document (P4-N059, P2-N218)", async () => {
+    const state = sampleState();
+    const n = state.nodes.find((x) => x.id === "P1-N003")!;
+    n.note = "Criteria.\n1. First criterion.\n2. Second criterion.";
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), panelPath("P1-N003"));
+    expect(html).toContain('data-criteria-source="note"');
+    const tableAt = html.indexOf("data-criteria-table");
+    const docAt = html.indexOf("plan: docs/plans/third.md");
+    expect(tableAt).toBeGreaterThanOrEqual(0);
+    expect(docAt).toBeGreaterThan(tableAt);
+  });
+
   it("carries the one met-or-not judgement from the check child's last verify task", async () => {
     // Met: the node and its check child both reached `done`.
     const met = sampleState();
