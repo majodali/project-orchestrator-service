@@ -1141,6 +1141,23 @@ export function checkState(value: unknown): {
     );
   }
 
+  // 19. Criteria (docs/specs/p5-n092-criterion-status.md, The field):
+  // an id repeated within one node's list is a violation naming the
+  // node — not a schema refinement, since a schema failure answers
+  // `subject: null` (`zodFindings`), which cannot. The bound of 20
+  // entries stays in the schema.
+  for (const n of state.nodes) {
+    if (!n.criteria) continue;
+    const seen = new Set<string>();
+    for (const c of n.criteria) {
+      if (seen.has(c.id)) {
+        find("violation", 19, n.id, `criteria id ${c.id} is repeated`);
+        break;
+      }
+      seen.add(c.id);
+    }
+  }
+
   // 10. Siblings follow the siblings they depend on.
   if (!isOrdered(state)) {
     const ordered = orderSiblingsByDependency(state);

@@ -155,6 +155,26 @@ export const acceptanceCheckSchema = z.object({
 });
 export type AcceptanceCheck = z.infer<typeof acceptanceCheckSchema>;
 
+/** A node's criterion id: at most this many characters (longest
+ * today 2), as `src/model/criteriaFromNote.ts`'s rule reads it. */
+export const CRITERION_ID_MAX_CHARS = 8;
+/** A criterion's text: at most this many characters (longest today
+ * 560, P2-N218). */
+export const CRITERION_TEXT_MAX_CHARS = 2000;
+/** A node's `criteria`: at most this many entries. */
+export const CRITERIA_MAX_ENTRIES = 20;
+
+/** One entry of a node's `criteria` (docs/specs/
+ * p5-n092-criterion-status.md, The field): `id`, the number as
+ * written, unique within the node (invariant 19); `text`, the
+ * criterion. No status lives here: a verdict belongs to a
+ * verification and a test result to a run. */
+export const criterionSchema = z.object({
+  id: z.string().min(1).max(CRITERION_ID_MAX_CHARS),
+  text: z.string().min(1).max(CRITERION_TEXT_MAX_CHARS),
+});
+export type Criterion = z.infer<typeof criterionSchema>;
+
 export const nodeSchema = z.object({
   id: nodeId,
   kind: z.enum(NODE_KINDS).default("work"),
@@ -186,6 +206,16 @@ export const nodeSchema = z.object({
    * as the node's scope, like `fence`. Absent reads as null, and
    * nothing migrates the file (`.optional()` with no default). */
   acceptanceCheck: acceptanceCheckSchema.nullable().optional(),
+  /** A node's criteria (docs/specs/p5-n092-criterion-status.md, The
+   * field): absent, or 0 to `CRITERIA_MAX_ENTRIES` entries, each an
+   * `id` unique within the node (invariant 19, not a schema
+   * refinement, so the finding can name the node) and a `text`.
+   * Written by `task_close` on a `plan` or `specify` step, beside
+   * `docs`, `title`, `outcome`, `fence` and `next`, and by `node_add`
+   * and `node_update` under an open task; counts as the node's scope.
+   * `.optional()` with no default, so no existing record migrates and
+   * a file without the key validates. */
+  criteria: z.array(criterionSchema).max(CRITERIA_MAX_ENTRIES).optional(),
   /** Nodes this one waits for. Sibling order implies nothing. */
   after: z.array(nodeId),
   hold: holdSchema.nullable(),

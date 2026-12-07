@@ -64,6 +64,10 @@ export interface NodeUpdateInput {
    * edit. Refused, naming the path and the fence entry, unless every
    * path is provably disjoint from the node's fence. */
   acceptanceCheck?: AcceptanceCheck | null;
+  /** The node's criteria, by id and text, or null to clear them
+   * (docs/specs/p5-n092-criterion-status.md, The field). Counts as
+   * the node's scope, like `fence` and `acceptanceCheck`. */
+  criteria?: Node["criteria"] | null;
   note?: string | null;
   /** The full list of nodes this one waits for. */
   after?: string[];
@@ -265,6 +269,15 @@ export function updateNode(
   }
   if (input.fence !== undefined || input.acceptanceCheck !== undefined) {
     assertAcceptanceCheckDisjoint(state, n);
+  }
+  if (input.criteria !== undefined) {
+    if (input.criteria !== null) {
+      changes.push(`criteria ${input.criteria.length} item(s)`);
+      n.criteria = input.criteria;
+    } else if (n.criteria !== undefined) {
+      changes.push("criteria cleared");
+      n.criteria = undefined;
+    }
   }
   if (input.note !== undefined) {
     changes.push("note");

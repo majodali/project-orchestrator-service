@@ -732,6 +732,7 @@ export function scopeOf(node: Node): string {
     acceptanceCheck: node.acceptanceCheck ?? null,
     after: node.after,
     docs: node.docs,
+    criteria: node.criteria ?? null,
   });
 }
 
@@ -923,6 +924,10 @@ export interface CloseInput {
    * nothing committed unless every path is provably disjoint from the
    * node's fence. */
   acceptanceCheck?: AcceptanceCheck | null;
+  /** What a `plan` or `specify` step closing `closed` delivers as the
+   * node's criteria (docs/specs/p5-n092-criterion-status.md, The
+   * field), as it delivers `docs`, `fence` and `next`. */
+  criteria?: Node["criteria"];
   session?: string;
   /** The files or the report this task showcases (P5-N056): titles
    * and paths only, checked against the pull request's tree by the
@@ -1211,6 +1216,12 @@ export function closeTask(
     ) {
       assertAcceptanceCheckDisjoint(state, node);
     }
+    if (
+      (task.step === "plan" || task.step === "specify") &&
+      input.criteria !== undefined
+    ) {
+      node.criteria = input.criteria;
+    }
     // A verification's questions go on the node it verified: its own
     // check node is done now, and hidden. Opened before `closeOut`, so
     // a parked ask here is on the state a parked-decision check in
@@ -1382,6 +1393,11 @@ export interface AddInput {
    * set (P6-N006, child A1). Refused with nothing committed unless
    * every path is provably disjoint from `fence`. */
   acceptanceCheck?: AcceptanceCheck | null;
+  /** The node's criteria, by id and text, or absent (the default): a
+   * `break down` step may enter a child with its criteria already
+   * set, as it may `fence` and `acceptanceCheck` (docs/specs/
+   * p5-n092-criterion-status.md, The field). */
+  criteria?: Node["criteria"];
   /** The run's stop condition (docs/process/runs.md): refused with a
    * budgeted ancestor, naming it (P6-N010, criterion 6) — a brand new
    * node has no descendants yet to carry one of its own. */
@@ -1452,6 +1468,7 @@ export function addNode(
     ...(input.acceptanceCheck !== undefined
       ? { acceptanceCheck: input.acceptanceCheck }
       : {}),
+    ...(input.criteria !== undefined ? { criteria: input.criteria } : {}),
     ...(input.budget !== undefined ? { budget: input.budget } : {}),
     ...(input.mergeRule !== undefined ? { mergeRule: input.mergeRule } : {}),
   };

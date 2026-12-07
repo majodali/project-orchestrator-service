@@ -1106,6 +1106,33 @@ describe("the claim and the close-out", () => {
     expect(scopeOf({ ...a, acceptanceCheck: ac })).not.toBe(scopeOf(a));
     expect(scopeOf({ ...a, acceptanceCheck: null })).toBe(scopeOf(a));
   });
+
+  it("counts a node's criteria as its scope too (P5-N126, child A, criterion 2)", () => {
+    const a = node({ id: "P1-N001", title: "A node", stage: "specified" });
+    const criteria = [{ id: "1", text: "It works." }];
+    expect(scopeOf({ ...a, criteria })).not.toBe(scopeOf(a));
+    expect(scopeOf({ ...a, criteria: undefined })).toBe(scopeOf(a));
+  });
+
+  it("closes a task whose node's criteria changed as needs-judgment too (its own scope)", async () => {
+    const repo = repoWith(plan());
+    const app = appOver(repo);
+    await call(app, "task_open", { nodeId: "P1-N003", step: "execute" });
+    await call(app, "node_update", {
+      nodeId: "P1-N003",
+      reason: "the owner gave it criteria",
+      criteria: [{ id: "1", text: "It works." }],
+    });
+    const closed = await call(app, "task_close", {
+      taskId: "T001",
+      status: "closed",
+      summary: "Built the part as first described.",
+    });
+    expect(closed.structuredContent!.status).toBe("needs-judgment");
+    expect(closed.structuredContent!.stop).toContain("scope changed");
+    const s = stateAtHead(repo);
+    expect(s.tasks[0]!.summary).toContain("Scope changed during T001");
+  });
 });
 
 describe("the way a task was taken (P5-N010)", () => {
