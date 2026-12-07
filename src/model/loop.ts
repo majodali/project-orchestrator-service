@@ -49,6 +49,7 @@ import {
   type TaskStatus,
   type Taken,
   type ToolPoint,
+  type ToolRunResult,
   type Tools,
 } from "./schema.js";
 
@@ -1040,6 +1041,14 @@ export interface CloseInput {
    * outright over `ACCEPTANCE_OUTPUT_MAX_CHARS`. Refused on any step
    * but `verify`. Needs no I/O, so this runs the whole check itself. */
   acceptance?: AcceptanceRecord;
+  /** Each effective `atVerify` tool's result (P6-N007, child A3,
+   * criteria 4, 5 and 9): read by the caller through A2's own module
+   * before this runs (this needs no I/O), and recorded on the task
+   * whichever way a verdict falls (D610) — never refused, and never
+   * checked against the step here beyond where it is applied below.
+   * Refused on any step but `verify`, as `findings` and `acceptance`
+   * are. */
+  toolRuns?: ToolRunResult[];
   /** The review round's full text (P6-N052): required at a verify
    * close's `closed`, `blocked` and `needs-judgment`, refused over
    * `REPORT_MAX_CHARS`. Refused on any step but `verify`. Written, in
@@ -1114,6 +1123,11 @@ export function closeTask(
       `refused: acceptance is only for a verify close, not ${task.step}. Nothing was committed.`,
     );
   }
+  if (input.toolRuns !== undefined && task.step !== "verify") {
+    throw new NotFoundError(
+      `refused: toolRuns is only for a verify close, not ${task.step}. Nothing was committed.`,
+    );
+  }
   if (input.report !== undefined && task.step !== "verify") {
     throw new NotFoundError(
       `refused: report is only for a verify close, not ${task.step}. Nothing was committed.`,
@@ -1161,6 +1175,7 @@ export function closeTask(
   }
   if (input.showcase !== undefined) task.showcase = input.showcase;
   if (input.findings !== undefined) task.findings = input.findings;
+  if (input.toolRuns !== undefined) task.toolRuns = input.toolRuns;
   // Criterion 4 (P5-N111): on every step and every status, before the
   // ask-driven hold below, so a fault is recorded even when the close
   // itself cannot finish the node.

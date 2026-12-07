@@ -23,7 +23,7 @@
 
 import { ANSWER_BUDGETS, answerBytes } from "./answerBudgets.js";
 import { decisionsForTask, standingDecisions } from "./mutations.js";
-import type { State, Task } from "./schema.js";
+import type { State, Task, ToolRunResult } from "./schema.js";
 
 const MAX_TASKS = 5;
 const ANCESTOR_QUESTION_CUT = 120;
@@ -47,6 +47,10 @@ export interface EnvelopeTask {
   closed: string | null;
   pr: string | null;
   summary: string | null;
+  /** This task's `atVerify` tool results (P6-N007, child A3,
+   * criterion 9): absent when the task carries none. Present on a
+   * `verify` task only. */
+  toolRuns?: ToolRunResult[];
 }
 
 /** The ancestors' decisions, leaned (§2): never the four a standing
@@ -94,6 +98,7 @@ export function allTasks(state: State, nodeId: string): EnvelopeTask[] {
       closed: t.closed,
       pr: t.pr,
       summary: t.summary,
+      ...(t.toolRuns !== undefined ? { toolRuns: t.toolRuns } : {}),
     }))
     .sort((a, b) => taskNumber(b.id) - taskNumber(a.id));
 }

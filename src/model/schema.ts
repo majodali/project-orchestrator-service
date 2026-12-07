@@ -180,6 +180,21 @@ export type Criterion = z.infer<typeof criterionSchema>;
 export const TOOL_POINTS = ["beforeClose", "atVerify", "afterMerge"] as const;
 export type ToolPoint = (typeof TOOL_POINTS)[number];
 
+/** A tool run's verdict (P6-N007, child A2; docs/specs/
+ * p6-n007-tool-points-in-the-service.md, Criteria of child A2,
+ * criterion 7): `passed` or `failed` from a completed workflow run's
+ * `conclusion`; `none` or `unread`, A4's own closes (P6-N059) for a
+ * run never found or still running past its bound. Canonical here, as
+ * `ToolPoint` is: `src/toolRun/ledger.ts` imports it rather than
+ * defining its own. */
+export const TOOL_RUN_VERDICTS = [
+  "passed",
+  "failed",
+  "none",
+  "unread",
+] as const;
+export type ToolRunVerdict = (typeof TOOL_RUN_VERDICTS)[number];
+
 /** A workflow file name a tool point names, no path separator: the
  * service composes `.github/workflows/<name>` (the plan, The field).
  * A name carrying a path separator, or otherwise off the pattern, is
@@ -405,6 +420,15 @@ export const taskSchema = z.object({
    * child A2, criterion 11): the absence is noted rather than missed,
    * without refusing the close. Absent on any other task. */
   acceptanceAbsent: z.literal(true).optional(),
+  /** Each effective `atVerify` tool's result, read at a `verify`
+   * close (P6-N007, child A3, criteria 4, 5 and 9): recorded and
+   * named in the close's answer whichever way a verdict falls (D610),
+   * and read back here by `plan_read`, `task_open` and `task_next`.
+   * Written only by `task_close` on a `verify` step; absent on a task
+   * with none, or on any other step. Never refuses the close. */
+  toolRuns: z
+    .lazy(() => z.array(toolRunResultSchema).max(TOOL_RUN_RESULT_MAX_ENTRIES))
+    .optional(),
   /** The pull request that replaced this task's own (P2-N255): the
    * `owner/repo#number` of a later execute close's pull request on
    * the same node, in the same repository, once the service has
@@ -533,6 +557,28 @@ export const acceptanceRecordSchema = z.object({
   output: z.string().min(1),
 });
 export type AcceptanceRecord = z.infer<typeof acceptanceRecordSchema>;
+
+/** At most this many entries a verify close's `toolRuns` carries
+ * (P6-N007, child A3): one per effective `atVerify` tool dispatched
+ * for the verified node's pull request. */
+export const TOOL_RUN_RESULT_MAX_ENTRIES = 5;
+
+/** One `atVerify` tool's result, read at a `verify` close (P6-N007,
+ * child A3, criteria 4 and 5): `workflow`, the file name; `verdict`,
+ * `passed` or `failed` from a completed run, or `unread` when no
+ * verdict was found by the close (never `none`, which is A4's own,
+ * P6-N059); `runUrl` and `conclusion` on a completed run only; `error`
+ * when the tool could not be started or read, naming what was
+ * required and what was found (RU-013). */
+export const toolRunResultSchema = z.object({
+  workflow: z.string().min(1),
+  pullRequest: z.string().regex(PULL_REQUEST, "owner/repo#number").optional(),
+  verdict: z.enum(TOOL_RUN_VERDICTS),
+  runUrl: z.string().min(1).optional(),
+  conclusion: z.string().min(1).optional(),
+  error: z.string().min(1).optional(),
+});
+export type ToolRunResult = z.infer<typeof toolRunResultSchema>;
 
 export const decisionSchema = z.object({
   id: decisionId,

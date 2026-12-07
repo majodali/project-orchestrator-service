@@ -9,7 +9,11 @@
  * node; A4's own, P6-N059).
  */
 
-import type { ToolPoint } from "../model/schema.js";
+import {
+  TOOL_RUN_VERDICTS,
+  type ToolPoint,
+  type ToolRunVerdict,
+} from "../model/schema.js";
 
 /** A pure function of `node`, `point`, `workflow` and `subjectCommit`
  * (the specification, correction 3): no counter is kept, and a second
@@ -40,13 +44,7 @@ export interface ToolRunLine {
   readonly identifier: string;
 }
 
-export const TOOL_RUN_VERDICTS = [
-  "passed",
-  "failed",
-  "none",
-  "unread",
-] as const;
-export type ToolRunVerdict = (typeof TOOL_RUN_VERDICTS)[number];
+export { TOOL_RUN_VERDICTS, type ToolRunVerdict };
 
 /** Closes a `ToolRunLine` of the same `identifier`: `runUrl` and
  * `conclusion` are present on `passed` and `failed`, never on `none`
