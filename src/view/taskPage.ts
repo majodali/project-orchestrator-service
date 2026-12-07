@@ -7,6 +7,7 @@
 import { nodesById } from "../model/check.js";
 import type { State, Task } from "../model/schema.js";
 import type { Project } from "../projects.js";
+import { taskNoticeSection } from "./actions.js";
 import type { PageCommit } from "./html.js";
 import {
   commitUrl,
@@ -98,6 +99,7 @@ export function renderTaskPage(
     task.notes
       ? `<section data-notes><h2>Notes</h2><p class="pre">${escapeHtml(task.notes)}</p></section>`
       : "",
+    taskNoticeSection(task, commit.owner, commit.repo),
     "</main>",
   ].join("\n");
   return pageShell(`Task ${task.id}`, body, { script: true });
