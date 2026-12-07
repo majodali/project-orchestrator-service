@@ -104,6 +104,7 @@ import {
   buildEnvelope,
   type EnvelopeTask,
 } from "./model/claimEnvelope.js";
+import { migrateCriteriaFromNotes } from "./model/criteriaMigration.js";
 import { closeDecision, updateNode } from "./model/mutations.js";
 import {
   NotFoundError,
@@ -2047,6 +2048,79 @@ export function registerStateTools(
   );
 
   server.registerTool(
+    "criteria_from_notes",
+    {
+      title: "Backfill criteria from notes",
+      description:
+        "A maintenance tool beside `project_reset` (docs/specs/" +
+        "p5-n092-criterion-status.md, The note migration): in one commit, " +
+        "writes the `criteria` field on every work node whose note answers " +
+        "a list by the rule src/model/criteriaFromNote.ts states, unless " +
+        "the node already carries the field or another session's task is " +
+        "open on it — that node is skipped and named, with the reason. " +
+        "Takes no criteria data: it reads the notes itself, and edits no " +
+        "note and no other field. Answers, and journals, the count " +
+        "written, the count already carrying the field, and every skipped " +
+        "node with its reason; run a second time, it writes nothing and " +
+        "says so.",
+      inputSchema: {
+        task: z
+          .string()
+          .regex(/^T\d{3,}$/)
+          .describe(
+            "The open task this write is part of: claim a node with task_open first.",
+          ),
+        reason: z
+          .string()
+          .min(1)
+          .describe(
+            "Why, in one sentence; goes in the commit and the journal.",
+          ),
+        session: sessionField,
+        idempotencyKey: idempotencyField,
+      },
+    },
+    async (input) =>
+      run(() =>
+        withIdempotency(
+          "criteria_from_notes",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            let written: string[] = [];
+            let alreadyHadField: string[] = [];
+            let skipped: Array<{ node: string; reason: string }> = [];
+            const result = await guardedWrite(
+              { task: input.task },
+              "criteria_from_notes",
+              (state) => {
+                const applied = migrateCriteriaFromNotes(state, {
+                  task: input.task,
+                  reason: input.reason,
+                  session: input.session,
+                });
+                written = applied.written;
+                alreadyHadField = applied.alreadyHadField;
+                skipped = applied.skipped;
+                return applied.event;
+              },
+            );
+            return afterWrite(
+              result,
+              { written, alreadyHadField, skipped },
+              input.session,
+              idempotencyFor(
+                "criteria_from_notes",
+                input.idempotencyKey,
+                argsHash,
+              ),
+            );
+          },
+        ),
+      ),
+  );
+
+  server.registerTool(
     "node_update",
     {
       title: "Update a node",
@@ -2111,6 +2185,13 @@ export function registerStateTools(
             "naming the path and the fence entry, unless every path is " +
             "provably disjoint from the node's fence.",
         ),
+        criteria: nodeSchema.shape.criteria
+          .nullable()
+          .optional()
+          .describe(
+            "The node's criteria, by id and text, or null to clear them. " +
+              "Counts as the node's scope, like title and outcome.",
+          ),
         tools: nodeSchema.shape.tools.describe(
           "The node's custom tools, by the three points (beforeClose, " +
             "atVerify, afterMerge), or null to clear them. Counts as the " +
@@ -3355,6 +3436,11 @@ export function registerStateTools(
             "fence entry, unless every path is provably disjoint from the " +
             "node's fence.",
         ),
+        criteria: nodeSchema.shape.criteria.describe(
+          "What a `plan` or `specify` step closing `closed` delivers as " +
+            "the node's criteria, by id and text, as it delivers `docs`, " +
+            "`title` and `outcome`.",
+        ),
         tools: nodeSchema.shape.tools.describe(
           "What a `specify` step closing `closed` delivers as the node's " +
             "tools, by the three points (beforeClose, atVerify, " +
@@ -4567,6 +4653,10 @@ export function registerStateTools(
             "down step entering a child with one already set. Refused, " +
             "naming the path and the fence entry, unless every path is " +
             "provably disjoint from `fence`.",
+        ),
+        criteria: nodeSchema.shape.criteria.describe(
+          "The node's criteria, by id and text, for a break down step " +
+            "entering a child with its criteria already set.",
         ),
         tools: nodeSchema.shape.tools.describe(
           "The node's custom tools, by the three points (beforeClose, " +

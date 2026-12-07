@@ -815,6 +815,7 @@ export function scopeOf(node: Node): string {
     tools: node.tools ?? null,
     after: node.after,
     docs: node.docs,
+    criteria: node.criteria ?? null,
   });
 }
 
@@ -1006,6 +1007,10 @@ export interface CloseInput {
    * nothing committed unless every path is provably disjoint from the
    * node's fence. */
   acceptanceCheck?: AcceptanceCheck | null;
+  /** What a `plan` or `specify` step closing `closed` delivers as the
+   * node's criteria (docs/specs/p5-n092-criterion-status.md, The
+   * field), as it delivers `docs`, `fence` and `next`. */
+  criteria?: Node["criteria"];
   /** The node's custom tools, delivered at a `specify` step's close
    * with status `closed`, as `fence`, `docs` and `next` are (P6-N007,
    * child A1): null, or an object of the three tool points. */
@@ -1314,6 +1319,12 @@ export function closeTask(
     ) {
       assertAcceptanceCheckDisjoint(state, node);
     }
+    if (
+      (task.step === "plan" || task.step === "specify") &&
+      input.criteria !== undefined
+    ) {
+      node.criteria = input.criteria;
+    }
     if (task.step === "specify" && input.tools !== undefined) {
       node.tools = input.tools;
     }
@@ -1488,6 +1499,11 @@ export interface AddInput {
    * set (P6-N006, child A1). Refused with nothing committed unless
    * every path is provably disjoint from `fence`. */
   acceptanceCheck?: AcceptanceCheck | null;
+  /** The node's criteria, by id and text, or absent (the default): a
+   * `break down` step may enter a child with its criteria already
+   * set, as it may `fence` and `acceptanceCheck` (docs/specs/
+   * p5-n092-criterion-status.md, The field). */
+  criteria?: Node["criteria"];
   /** The node's custom tools, by the three points, or null (the
    * default): a `break down` step may enter a child with its tools
    * already set (P6-N007, child A1). */
@@ -1562,6 +1578,7 @@ export function addNode(
     ...(input.acceptanceCheck !== undefined
       ? { acceptanceCheck: input.acceptanceCheck }
       : {}),
+    ...(input.criteria !== undefined ? { criteria: input.criteria } : {}),
     ...(input.tools !== undefined ? { tools: input.tools } : {}),
     ...(input.budget !== undefined ? { budget: input.budget } : {}),
     ...(input.mergeRule !== undefined ? { mergeRule: input.mergeRule } : {}),
