@@ -10,9 +10,14 @@
  * no node for a repeat cause, naming the gap in its own answer
  * instead (the specification's refinement 6 gives the review's own
  * `reviewParent` the same shape; child 6 adds it to this section).
+ * `orchestratorProject` has no default either (P5-N101, child 10,
+ * criterion 16): absent, an entry `about: "orchestrator"` stays only
+ * in this project's own list, naming the gap the same way
+ * `causeParent` does.
  */
 
 import { NODE_ID } from "../model/schema.js";
+import { parseProjectId } from "../projects.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -20,10 +25,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 export interface ImproveSettings {
   readonly causeParent: string | null;
+  /** The project an entry `about: "orchestrator"` is copied into,
+   * `owner/repo`; null absent or malformed. */
+  readonly orchestratorProject: string | null;
 }
 
 export const DEFAULT_IMPROVE_SETTINGS: ImproveSettings = {
   causeParent: null,
+  orchestratorProject: null,
 };
 
 export function parseImproveSettings(text: string | null): ImproveSettings {
@@ -41,5 +50,10 @@ export function parseImproveSettings(text: string | null): ImproveSettings {
     typeof improve.causeParent === "string" && NODE_ID.test(improve.causeParent)
       ? improve.causeParent
       : null;
-  return { causeParent };
+  const orchestratorProject =
+    typeof improve.orchestratorProject === "string" &&
+    parseProjectId(improve.orchestratorProject)
+      ? improve.orchestratorProject
+      : null;
+  return { causeParent, orchestratorProject };
 }

@@ -46,6 +46,7 @@ import {
   acceptanceRecordSchema,
   faultsSchema,
   holdSchema,
+  improvementAboutSchema,
   improvementPlaceSchema,
   lineOrderField,
   lineSchema,
@@ -178,6 +179,7 @@ import { appendMergeRuleFinishedLine } from "./mergeRuleJournal.js";
 import { defaultFireRuntime } from "./fire/default.js";
 import { parseMeasureSettings } from "./measure/settings.js";
 import { parseImproveSettings } from "./improve/settings.js";
+import { parseProjectId, projectId } from "./projects.js";
 import {
   groupImprovementEntries,
   type ImprovementGroupResult,
@@ -282,6 +284,12 @@ export interface StateToolsOptions {
   /** Test-only: the store over a fake repository. Production builds
    * one over the GitHub App. */
   store?: StateStore;
+  /** Test-only: the store an entry `about: "orchestrator"` is copied
+   * into (P5-N101, child 10, criterion 16), keyed by the target
+   * project `improve.orchestratorProject` names. Production builds
+   * one over the GitHub App the same way `defaultStoreForProject`
+   * already does for the service's own symptoms. */
+  otherProjectStore?: (project: { owner: string; repo: string }) => StateStore;
   /** Test-only: the pull request client. Production uses the App. */
   pullRequests?: PullRequests;
   /** Test-only: the pull request detail reader (P2-N087), for a
@@ -696,6 +704,18 @@ export function registerStateTools(
         getRemainingTimeMs: options.getRemainingTimeMs,
       });
     })();
+
+  /** The store an entry `about: "orchestrator"` is copied into
+   * (P5-N101, child 10, criterion 16): a fresh, best-effort store over
+   * whatever project `improve.orchestratorProject` names, never this
+   * request's own `store()` — a different project's commit, with no
+   * post-commit check of this one's. */
+  const otherProjectStore = (project: {
+    owner: string;
+    repo: string;
+  }): StateStore =>
+    options.otherProjectStore?.(project) ??
+    defaultStoreForProject(project, now);
 
   const pullRequests = (): PullRequests =>
     options.pullRequests ??
@@ -4067,6 +4087,53 @@ export function registerStateTools(
       }),
   );
 
+  /** Copies an entry marked `about: "orchestrator"` into
+   * `improve.orchestratorProject`'s own list (P5-N101, child 10,
+   * criterion 16): a second, best-effort commit in a different
+   * project's repository, after `improvement_add`'s own write already
+   * committed this project's own entry. Never lets a failure here turn
+   * a successful `improvement_add` into a tool error — the same
+   * guarantee `recordBareFireSymptoms` and `recordRefusedTaskClose`
+   * give the write they follow. A no-op when `orchestratorProject` is
+   * absent or malformed, or names this project itself: there is
+   * nowhere else to copy to. */
+  const routeAboutOrchestrator = async (
+    entryId: string,
+    text: string,
+    source: (typeof IMPROVEMENT_SOURCES)[number],
+    session: string,
+  ): Promise<void> => {
+    try {
+      const settings = await improveSettings();
+      if (settings.orchestratorProject === null) return;
+      const target = parseProjectId(settings.orchestratorProject);
+      if (!target) return;
+      const here = requireProject();
+      if (projectId(target) === projectId(here)) return;
+      await otherProjectStore(target).write(
+        `improvement entry routed from ${projectId(here)} (${entryId})`,
+        (state) =>
+          addImprovementEntry(
+            state,
+            {
+              place: { tool: projectId(here) },
+              text,
+              source,
+              session,
+              about: "orchestrator",
+              from: { project: projectId(here), entry: entryId },
+            },
+            timestamp(now),
+          ).event,
+      );
+    } catch (err) {
+      console.error(
+        "improvement entry routing to the orchestrator failed:",
+        describeError(err),
+      );
+    }
+  };
+
   server.registerTool(
     "improvement_add",
     {
@@ -4077,7 +4144,10 @@ export function registerStateTools(
         "a session's own account at task_close (faults), or the service's " +
         "own symptom. Declared as highlights_set is: needs no open task " +
         "and no ownerInstruction, and changes nothing else — it adds and " +
-        "changes no node, task or decision.",
+        'changes no node, task or decision. Marked about: "orchestrator", ' +
+        "the entry is also copied into improve.orchestratorProject's own " +
+        "list, naming this project and the entry it came from; absent, it " +
+        "reads as this project's own and stays only here.",
       inputSchema: {
         place: improvementPlaceSchema.describe(
           "Where the friction was seen: exactly one of node, decision, " +
@@ -4091,6 +4161,13 @@ export function registerStateTools(
           .describe(
             "Who is writing: the session's own name, recorded in the " +
               "journal and stored as the entry's by.",
+          ),
+        about: improvementAboutSchema
+          .optional()
+          .describe(
+            'What the entry concerns. "orchestrator" copies it into ' +
+              "improve.orchestratorProject's own list too; absent reads " +
+              "as this project's own product.",
           ),
         idempotencyKey: idempotencyField,
       },
@@ -4111,12 +4188,21 @@ export function registerStateTools(
                   text: input.text,
                   source: input.source,
                   session: input.session,
+                  ...(input.about !== undefined ? { about: input.about } : {}),
                 },
                 timestamp(now),
               );
               entryId = added.entry.id;
               return added.event;
             });
+            if (entryId !== undefined && input.about === "orchestrator") {
+              await routeAboutOrchestrator(
+                entryId,
+                input.text,
+                input.source,
+                input.session,
+              );
+            }
             return afterWrite(
               result,
               { entry: entryId },

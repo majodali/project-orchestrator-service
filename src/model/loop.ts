@@ -36,7 +36,9 @@ import {
   type CostSource,
   type Decision,
   type FindingEntry,
+  type ImprovementAbout,
   type ImprovementEntry,
+  type ImprovementFrom,
   type ImprovementPlace,
   type ImprovementSource,
   type Node,
@@ -1763,6 +1765,12 @@ export interface ImprovementInput {
   text: string;
   source: ImprovementSource;
   session: string;
+  /** What the entry concerns (P5-N101, child 10, criterion 16): absent
+   * reads as this project's own product. */
+  about?: ImprovementAbout;
+  /** Present only on a copy routed in from another project's own list
+   * (criterion 16): names that project and the entry it came from. */
+  from?: ImprovementFrom;
 }
 
 /**
@@ -1785,6 +1793,8 @@ export function addImprovementEntry(
     by: input.session,
     place: input.place,
     text: input.text,
+    ...(input.about !== undefined ? { about: input.about } : {}),
+    ...(input.from !== undefined ? { from: input.from } : {}),
   };
   state.improvements = [...(state.improvements ?? []), entry];
   return {
