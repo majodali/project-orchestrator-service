@@ -11,6 +11,7 @@ import {
   FAKE_MCP_TOKEN,
   FakePullRequests,
   FakeRepository,
+  FakeToolRun,
   NOW,
   SHA_A,
   viewEnv,
@@ -73,7 +74,17 @@ function repoWith(state: State): FakeRepository {
 function appOver(repo: FakeRepository) {
   const store = new StateStore({ reader: repo, writer: repo, now: () => NOW });
   return createApp({
-    state: { store, now: () => NOW, pullRequests: new FakePullRequests() },
+    state: {
+      store,
+      now: () => NOW,
+      pullRequests: new FakePullRequests(),
+      // The dispatch, the run lookup and the journal line are A2's
+      // own (test/toolRunOnExecuteClose.test.ts): a passing fake here
+      // keeps this file's execute closes going through exactly as
+      // they did before that node, for a node whose `tools` this file
+      // sets.
+      toolRun: new FakeToolRun(),
+    },
   });
 }
 

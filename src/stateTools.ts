@@ -68,6 +68,8 @@ import {
   completeNode,
   describeUnavailable,
   effectiveMergeRule,
+  effectiveTools,
+  parseToolsSettings,
   expectedHeads,
   failedCheckNode,
   mergesAtClose,
@@ -95,6 +97,7 @@ import {
   type MergeRule,
   type OpenResult,
   type RemoveResult,
+  type ToolsSettings,
 } from "./model/loop.js";
 import {
   allTasks,
@@ -121,8 +124,18 @@ import {
   getDefaultPullRequestDetails,
   getDefaultPullRequests,
   getDefaultShowcaseFiles,
+  getDefaultToolRun,
   isGithubAllowanceLow,
 } from "./planRegister/defaultFetcher.js";
+import type {
+  ToolDispatch,
+  ToolRunReader,
+} from "./planRegister/toolRunClient.js";
+import {
+  ensureToolRun,
+  readToolRunStatus,
+  type ToolCheckOutcome,
+} from "./toolRun/run.js";
 import { getDefaultVersionMarker } from "./marker/default.js";
 import { getDefaultHeldStateWriter } from "./heldState/default.js";
 import { readHeldStateMode } from "./heldState/settings.js";
@@ -299,6 +312,11 @@ export interface StateToolsOptions {
    * step's claim on a node with a preview configured. Production uses
    * the App. */
   previewDispatch?: PreviewDispatch;
+  /** Test-only: the tool-run client (P6-N007, child A2) — dispatches a
+   * node's custom tool and reads its verdict. Production uses the
+   * App, the same `Actions: Read and write` permission the preview
+   * dispatcher already needs. */
+  toolRun?: ToolDispatch & ToolRunReader;
   /** Test-only: the preview reading's runtime (P2-N127) — the token
    * read and the clock `preview_read` and a verify claim's own
    * reading use. Production reads the token from Secrets Manager
@@ -770,6 +788,22 @@ export function registerStateTools(
     }
   };
 
+  /** The `tools` section of `orchestration/orchestrator.json` at the
+   * project's current head (P6-N007, child A1): the project's own
+   * default list per point, read the same way `measureSettings`
+   * reads its own section. Read before an execute close's fifth
+   * check, to resolve a node's effective `beforeClose` list. */
+  const toolsSettings = async (): Promise<ToolsSettings> => {
+    try {
+      const text = await store().readOrchestratorSettingsAt(
+        await store().headSha(),
+      );
+      return parseToolsSettings(text);
+    } catch {
+      return parseToolsSettings(null);
+    }
+  };
+
   /** The `improve` section of `orchestration/orchestrator.json` at
    * the project's current head (P5-N101, child 5): the defaults when
    * the file is absent, unreadable or malformed. Read before
@@ -894,6 +928,13 @@ export function registerStateTools(
       const { owner, repo } = requireProject();
       return getDefaultPreviewDispatch(owner, repo);
     })();
+
+  /** The tool-run client for `repo` (P6-N007, child A2): one App
+   * token per repository, like `previewDispatch` above, but keyed by
+   * the node's own repository rather than the project's — a node's
+   * tools dispatch in the repository its work is claimed from. */
+  const toolRun = (owner: string, repo: string): ToolDispatch & ToolRunReader =>
+    options.toolRun ?? getDefaultToolRun(owner, repo);
 
   const previewReadRuntime = (): PreviewReadRuntime =>
     options.previewRead ?? {
@@ -3480,6 +3521,19 @@ export function registerStateTools(
             // (P6-N006, child A2, criterion 5): named in the answer at
             // a blocked or needs-judgment close, never refusing it.
             let filesInsideAcceptanceCheck: string[] | undefined;
+            // The fifth check's own informational reading (P6-N007,
+            // child A2, criterion 11): each effective `beforeClose`
+            // tool's recorded verdict, or its absence, named in the
+            // answer at a blocked or needs-judgment close — read-only,
+            // never dispatching, and best effort like the two above.
+            let toolRunStatuses:
+              | Array<{
+                  workflow: string;
+                  verdict: string;
+                  runUrl?: string;
+                  conclusion?: string;
+                }>
+              | undefined;
             // The supersession (P2-N255): the earlier task this close's
             // own pull request replaces, its pull request, and what
             // GitHub's comment-and-close call answered, when it ran.
@@ -3532,6 +3586,50 @@ export function registerStateTools(
                   } catch {
                     // Best effort: omitted from the answer rather than
                     // blocking a close this check does not gate.
+                  }
+                }
+              }
+              if (
+                !accepted &&
+                task !== undefined &&
+                headNode !== undefined &&
+                task.step === "execute"
+              ) {
+                const settings = await toolsSettings();
+                const workflows = effectiveTools(
+                  headNode,
+                  "beforeClose",
+                  settings,
+                );
+                const prRef = pr ?? task.pr;
+                if (workflows.length > 0 && prRef !== null) {
+                  try {
+                    const prState = await pullRequests().get(prRef);
+                    const journalText = await store().readJournalAt(
+                      await store().headSha(),
+                    );
+                    toolRunStatuses = workflows.map((workflow) => {
+                      const status = readToolRunStatus(
+                        journalText,
+                        headNode.id,
+                        "beforeClose",
+                        workflow,
+                        prState.headSha,
+                      );
+                      return {
+                        workflow: status.workflow,
+                        verdict: status.verdict,
+                        ...(status.runUrl !== undefined
+                          ? { runUrl: status.runUrl }
+                          : {}),
+                        ...(status.conclusion !== undefined
+                          ? { conclusion: status.conclusion }
+                          : {}),
+                      };
+                    });
+                  } catch {
+                    // Best effort, as the fence and acceptance-check
+                    // readings above are.
                   }
                 }
               }
@@ -3609,6 +3707,96 @@ export function registerStateTools(
                         const more = outside.length - shown.length;
                         throw new NotFoundError(
                           `refused: ${prRef} touches ${outside.length} file(s) outside ${headNode.id}'s fence ${headNode.fence}: ${shown.join(", ")}${more > 0 ? `, and ${more} more` : ""}. Nothing was committed.`,
+                        );
+                      }
+                    }
+                  }
+                  // The fifth check (P6-N007, child A2, criterion 9):
+                  // last, after the fence check, and the only one of
+                  // the five that starts work. For each tool of the
+                  // effective `beforeClose` list, in order: a pass
+                  // lets the close through to the next one; a failure
+                  // or no verdict yet refuses the close, naming the
+                  // workflow and, for a failure, the run's URL and
+                  // conclusion, or, for no verdict yet, that the close
+                  // is to be called again. An empty effective list
+                  // makes no GitHub call (A1, criterion 7).
+                  const beforeCloseSettings = await toolsSettings();
+                  const beforeCloseTools = effectiveTools(
+                    headNode,
+                    "beforeClose",
+                    beforeCloseSettings,
+                  );
+                  if (beforeCloseTools.length > 0) {
+                    const { owner: projectOwner, repo: projectRepo } =
+                      requireProject();
+                    const [toolOwner, toolRepoName] = repo.split("/") as [
+                      string,
+                      string,
+                    ];
+                    const parsedPr = parsePullRequestRef(prRef);
+                    const resolvedToolFence = headNode.fence
+                      ? resolveFence(state, headNode.fence)
+                      : null;
+                    const toolRunClient = toolRun(toolOwner, toolRepoName);
+                    const toolRunDeps = {
+                      dispatch: toolRunClient,
+                      read: toolRunClient,
+                      readJournal: async () =>
+                        store().readJournalAt(await store().headSha()),
+                      appendJournalLine: (
+                        message: string,
+                        buildLine: () => string,
+                      ) => store().appendJournalLine(message, buildLine),
+                      now,
+                    };
+                    for (const workflow of beforeCloseTools) {
+                      let outcome: ToolCheckOutcome;
+                      try {
+                        outcome = await ensureToolRun(toolRunDeps, {
+                          owner: toolOwner,
+                          repo: toolRepoName,
+                          workflowFile: workflow,
+                          node: headNode.id,
+                          task: task.id,
+                          point: "beforeClose",
+                          subjectCommit: prState.headSha,
+                          dispatchedRef: defaultBranch,
+                          attributes: {
+                            project: `${projectOwner}/${projectRepo}`,
+                            node: headNode.id,
+                            title: headNode.title,
+                            stage: headNode.stage,
+                            repository: repo,
+                            task: task.id,
+                            step: task.step,
+                            pullRequest: prRef,
+                            pullRequestNumber: parsedPr?.number ?? null,
+                            fence: resolvedToolFence
+                              ? {
+                                  name: headNode.fence!,
+                                  include: resolvedToolFence.include,
+                                  exclude: resolvedToolFence.exclude,
+                                }
+                              : null,
+                            acceptanceCheck: headNode.acceptanceCheck
+                              ? { paths: headNode.acceptanceCheck.paths }
+                              : null,
+                          },
+                        });
+                      } catch (err) {
+                        throw new NotFoundError(
+                          `refused: could not start or read ${headNode.id}'s before-close tool ${workflow}: ${describeError(err)}. Nothing was committed.`,
+                        );
+                      }
+                      if (outcome.kind === "failed") {
+                        throw new NotFoundError(
+                          `refused: ${headNode.id}'s before-close tool ${workflow} failed (${outcome.conclusion}): ${outcome.runUrl ?? "no run URL"}. Nothing was committed.`,
+                        );
+                      }
+                      if (outcome.kind === "pending") {
+                        throw new NotFoundError(
+                          `refused: ${headNode.id}'s before-close tool ${workflow} is still running; call task_close again once it finishes. Nothing was committed.`,
                         );
                       }
                     }
@@ -3865,6 +4053,7 @@ export function registerStateTools(
                 ...(filesInsideAcceptanceCheck !== undefined
                   ? { filesInsideAcceptanceCheck }
                   : {}),
+                ...(toolRunStatuses !== undefined ? { toolRunStatuses } : {}),
                 ...(supersedePrRef !== undefined
                   ? { supersededPullRequest: supersedePrRef }
                   : {}),
