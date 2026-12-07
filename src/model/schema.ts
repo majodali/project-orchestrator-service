@@ -745,6 +745,30 @@ const improvementCauseField = z
  * line. */
 export const IMPROVEMENT_CAUSE_REASON_MAX_CHARS = 200;
 
+/** Whether an entry is about the orchestrator itself rather than the
+ * hosted project's own product (P5-N101, child 10, criterion 16):
+ * absent reads as the project's own, so no entry written before this
+ * field existed is re-routed. The only value today — every other case
+ * is "a hosted project's own product", which takes no value at all. */
+export const IMPROVEMENT_ABOUT = ["orchestrator"] as const;
+export const improvementAboutSchema = z.enum(IMPROVEMENT_ABOUT);
+export type ImprovementAbout = (typeof IMPROVEMENT_ABOUT)[number];
+
+/** Where a copied entry (criterion 16) came from: the project whose
+ * own list first carried it, and that entry's own `id` there — never
+ * this project's own `node`, `decision` or `task` ids, which belong to
+ * a different project's namespace and would mislink if reused as this
+ * entry's `place`. */
+export const improvementFromSchema = z
+  .object({
+    project: z.string().regex(/^[\w.-]+\/[\w.-]+$/, "owner/name"),
+    entry: z
+      .string()
+      .regex(/^IE-\d+$/, "an improvement entry identifier, IE-<n>"),
+  })
+  .strict();
+export type ImprovementFrom = z.infer<typeof improvementFromSchema>;
+
 /** One entry on the project's improvement list (P5-N111, criterion
  * 1): `id` minted by the service, upward from `IE-1`; `at`, the
  * service's clock; `source` and `by`, who saw the friction and wrote
@@ -753,8 +777,11 @@ export const IMPROVEMENT_CAUSE_REASON_MAX_CHARS = 200;
  * written only by `improvement_group`, grouping this entry with every
  * other open one the triager read the same way; `node`, written the
  * same call, the one proposed node this cause's entries all name once
- * the cause repeats or one of them stopped a task. The flow a
- * departure belongs to and `about` are later children's own fields. */
+ * the cause repeats or one of them stopped a task. `about` and `from`
+ * (P5-N101, child 10, criterion 16): `about` names what the entry
+ * concerns; `from`, present only on a copy routed here from another
+ * project, names where it came from. The flow a departure belongs to
+ * is a later child's own field. */
 export const improvementEntrySchema = z
   .object({
     id: z.string().regex(/^IE-\d+$/, "an improvement entry identifier, IE-<n>"),
@@ -770,6 +797,8 @@ export const improvementEntrySchema = z
       .max(IMPROVEMENT_CAUSE_REASON_MAX_CHARS)
       .optional(),
     node: nodeId.optional(),
+    about: improvementAboutSchema.optional(),
+    from: improvementFromSchema.optional(),
   })
   .strict();
 export type ImprovementEntry = z.infer<typeof improvementEntrySchema>;

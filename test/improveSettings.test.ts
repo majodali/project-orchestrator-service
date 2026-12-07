@@ -36,7 +36,10 @@ describe("parseImproveSettings", () => {
 
   it("reads a valid causeParent", () => {
     const text = JSON.stringify({ improve: { causeParent: "P5-N101" } });
-    expect(parseImproveSettings(text)).toEqual({ causeParent: "P5-N101" });
+    expect(parseImproveSettings(text)).toEqual({
+      causeParent: "P5-N101",
+      orchestratorProject: null,
+    });
   });
 
   it("falls back to null when causeParent is not a node identifier", () => {
@@ -47,6 +50,29 @@ describe("parseImproveSettings", () => {
     ).toEqual(DEFAULT_IMPROVE_SETTINGS);
     expect(
       parseImproveSettings(JSON.stringify({ improve: { causeParent: 5 } })),
+    ).toEqual(DEFAULT_IMPROVE_SETTINGS);
+  });
+
+  it("reads a valid orchestratorProject (P5-N101, child 10, criterion 16)", () => {
+    const text = JSON.stringify({
+      improve: { orchestratorProject: "majodali/project-orchestrator" },
+    });
+    expect(parseImproveSettings(text)).toEqual({
+      causeParent: null,
+      orchestratorProject: "majodali/project-orchestrator",
+    });
+  });
+
+  it("falls back to null when orchestratorProject is not owner/repo", () => {
+    expect(
+      parseImproveSettings(
+        JSON.stringify({ improve: { orchestratorProject: "not-a-project" } }),
+      ),
+    ).toEqual(DEFAULT_IMPROVE_SETTINGS);
+    expect(
+      parseImproveSettings(
+        JSON.stringify({ improve: { orchestratorProject: 5 } }),
+      ),
     ).toEqual(DEFAULT_IMPROVE_SETTINGS);
   });
 });
