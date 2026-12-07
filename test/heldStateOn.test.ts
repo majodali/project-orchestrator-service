@@ -16,7 +16,7 @@ import {
   FakeVersionObjectStore,
   FakeVersionTable,
 } from "./support/heldState.js";
-import { FakeRepository, NOW } from "./support/view.js";
+import { FakeRepository, FakeVersionMarker, NOW } from "./support/view.js";
 import { node, stateJson } from "./support/states.js";
 
 /**
@@ -136,6 +136,33 @@ describe("StateStore.write under HELD_STATE=on (criterion 9)", () => {
     expect(JSON.parse(payload.state).nodes[0].note).toBe("touched");
 
     expect(queue.messages).toEqual([{ owner: OWNER, repo: REPO, version: 2 }]);
+  });
+
+  it("writes the marker with the pending version it just took, sha unchanged (the spec's 'Then the marker')", async () => {
+    const repo = untouchableRepo();
+    const { held } = heldAfterOneMirroredWrite();
+    const marker = new FakeVersionMarker();
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+      held,
+      heldStateMode: "on",
+      marker,
+    });
+
+    const result = await store.write("a write", (state) => {
+      state.nodes[0]!.note = "touched";
+      return { task: null, node: "P1-N001", session: null, note: "touched" };
+    });
+
+    expect(marker.writes).toHaveLength(1);
+    const written = marker.writes[0]!;
+    expect(written.owner).toBe(OWNER);
+    expect(written.repo).toBe(REPO);
+    expect(written.data.version).toBe(2);
+    expect(written.data.sha).toBe(result.sha);
+    expect(written.data.serviceSha).toBe(result.sha);
   });
 
   it("refuses outright, nothing read or taken, when the project has never mirrored a version", async () => {

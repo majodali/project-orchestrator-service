@@ -437,14 +437,18 @@ export class StateStore {
    * never undoes or fails the write — it only leaves the marker
    * stale until the next successful write. Carries no `unexpected`,
    * so this always clears whatever the webhook route (C5) set
-   * (src/marker/s3Marker.ts). */
-  private async writeMarker(sha: string): Promise<void> {
+   * (src/marker/s3Marker.ts). `version`, when given, is
+   * `attemptHeldFirst`'s own pending version (node P2-N025, C4; this
+   * node, P2-N195): every other caller leaves it out, so the marker
+   * answers `null` there as before. */
+  private async writeMarker(sha: string, version?: number): Promise<void> {
     if (!this.marker) return;
     try {
       await this.marker.write(this.reader.owner, this.reader.repo, {
         sha,
         writtenAt: this.now().toISOString(),
         serviceSha: sha,
+        ...(version !== undefined ? { version } : {}),
       });
     } catch (err) {
       console.error(
@@ -804,7 +808,10 @@ export class StateStore {
    * newer one is on its way. The very next `write` on this project
    * finds it pending (`refuseIfPending`, criterion 13) until the
    * mirror lands — by design, not a bug: `on` serializes a project's
-   * writes to the mirror's own pace.
+   * writes to the mirror's own pace. Writes the marker with this
+   * pending version, `sha` unchanged (the spec's "C4 — the held
+   * state", "Then the marker"), so an open page's poll sees it before
+   * the mirror's own commit lands.
    */
   private async attemptHeldFirst(
     message: string,
@@ -873,6 +880,7 @@ export class StateStore {
       journalLine: line,
       message,
     });
+    await this.writeMarker(baseSha, version);
 
     const warningFindings = findings.filter((f) => f.severity === "warning");
     const scope =
@@ -912,6 +920,9 @@ export class StateStore {
    * previous month's file emptied when it exists at `baseSha` —
    * `write` can do neither (F5). One conditional commit on the branch
    * head, retried on a moved head as `write` does (`retryOnConflict`).
+   * Writes the marker and the held state after the commit, exactly as
+   * `write`'s own `attemptGitFirst` does, so a reset leaves neither
+   * stale (node P2-N025, C4; this node, P2-N195).
    */
   async resetState(
     message: string,
@@ -973,6 +984,13 @@ export class StateStore {
         files,
       });
       await this.writeMarker(result.sha);
+      await this.writeHeldState(
+        files.get(STATE_PATH)!,
+        result.sha,
+        currentMonthPath,
+        line,
+        message,
+      );
       return {
         sha: result.sha,
         parentSha: baseSha,
