@@ -155,6 +155,50 @@ export const acceptanceCheckSchema = z.object({
 });
 export type AcceptanceCheck = z.infer<typeof acceptanceCheckSchema>;
 
+/** The three points a node names custom tools at (docs/plans/
+ * p6-n007-tool-points-on-a-node.md, The three points). */
+export const TOOL_POINTS = ["beforeClose", "atVerify", "afterMerge"] as const;
+export type ToolPoint = (typeof TOOL_POINTS)[number];
+
+/** A workflow file name a tool point names, no path separator: the
+ * service composes `.github/workflows/<name>` (the plan, The field).
+ * A name carrying a path separator, or otherwise off the pattern, is
+ * refused naming the name and the pattern. */
+export const TOOL_WORKFLOW_NAME = /^[A-Za-z0-9._-]+\.ya?ml$/;
+
+export function toolNameProblem(name: string): string | null {
+  if (!TOOL_WORKFLOW_NAME.test(name)) {
+    return `a workflow file name must match ${TOOL_WORKFLOW_NAME}, carrying no path separator (${name})`;
+  }
+  return null;
+}
+
+const toolWorkflowName = z
+  .string()
+  .min(1)
+  .max(100)
+  .superRefine((value, ctx) => {
+    const problem = toolNameProblem(value);
+    if (problem !== null) ctx.addIssue({ code: "custom", message: problem });
+  });
+
+/** One tool point's own list: 0 to 5 workflow file names. Absent (not
+ * given) takes the project's default for that point; given, even
+ * empty, takes none (the plan, The field). */
+const toolPointList = z.array(toolWorkflowName).max(5).optional();
+
+/** A node's `tools` (the plan, The field): an object of the three
+ * points, each absent or a list of workflow file names. `.strict()`
+ * so a key outside the three is refused rather than silently kept. */
+export const toolsSchema = z
+  .object({
+    beforeClose: toolPointList,
+    atVerify: toolPointList,
+    afterMerge: toolPointList,
+  })
+  .strict();
+export type Tools = z.infer<typeof toolsSchema>;
+
 export const nodeSchema = z.object({
   id: nodeId,
   kind: z.enum(NODE_KINDS).default("work"),
@@ -186,6 +230,17 @@ export const nodeSchema = z.object({
    * as the node's scope, like `fence`. Absent reads as null, and
    * nothing migrates the file (`.optional()` with no default). */
   acceptanceCheck: acceptanceCheckSchema.nullable().optional(),
+  /** A node's custom tools (docs/plans/p6-n007-tool-points-on-a-node.md,
+   * The field; P6-N007, child A1): null, or an object of the three
+   * tool points, each absent or a list of workflow file names. A
+   * point absent takes the project's own default for it, read from
+   * `orchestration/orchestrator.json`'s `tools` section; a point
+   * given empty takes none. Written at the specify close, and by
+   * `node_add` and `node_update`, as for `fence` and
+   * `acceptanceCheck`; counts as the node's scope. Absent reads as
+   * null, and nothing migrates the file (`.optional()` with no
+   * default). */
+  tools: toolsSchema.nullable().optional(),
   /** Nodes this one waits for. Sibling order implies nothing. */
   after: z.array(nodeId),
   hold: holdSchema.nullable(),
