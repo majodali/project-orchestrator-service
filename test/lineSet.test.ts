@@ -678,3 +678,21 @@ describe("the view's node tree respects lineOrder", () => {
     expect(p2).toBeGreaterThan(p4);
   });
 });
+
+describe("the progress strip respects lineOrder (P5-N099, criterion 5)", () => {
+  it("lists lines in lineOrder's order, the same order the tree shows", async () => {
+    const state = planWithFourLines();
+    state.lineOrder = ["P3", "P1", "P4", "P2"];
+    const repo = repoWith(state);
+    const app = appOver(repo);
+    const html = await get(app, `/view/${OWNER}/${REPO}`);
+    const p3 = html.indexOf('data-line-progress="P3"');
+    const p1 = html.indexOf('data-line-progress="P1"');
+    const p4 = html.indexOf('data-line-progress="P4"');
+    const p2 = html.indexOf('data-line-progress="P2"');
+    expect(p3).toBeGreaterThanOrEqual(0);
+    expect(p1).toBeGreaterThan(p3);
+    expect(p4).toBeGreaterThan(p1);
+    expect(p2).toBeGreaterThan(p4);
+  });
+});
