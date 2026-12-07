@@ -287,7 +287,9 @@ export function reworkAndRefusals(
   until: string,
 ): MeasureFigure {
   const source =
-    "execute tasks after a blocked verify; `close-refused`; `merge-refused`";
+    "execute tasks after a blocked verify (`run_read`'s " +
+    "`reviewRoundsAndRework`, run over a window instead of a run); " +
+    "`close-refused`; `merge-refused`";
   const unit = "count";
   const direction = "lower is better" as const;
   const checkParent = new Map<string, string>();
@@ -359,7 +361,9 @@ export function costPerNodeDone(
   until: string,
 ): MeasureFigure {
   const source =
-    "the tasks' `tokens` and `costSource`, of nodes done in the window";
+    "the tasks' `tokens` and `costSource` (P6-N011), of nodes done in " +
+    "the window, as `run_read` defines (`usageAndModels`), run over a " +
+    "window instead of a run";
   const unit = "tokens (in + out)";
   const direction = "lower is better" as const;
   const doneNodes = state.nodes.filter(
