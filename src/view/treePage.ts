@@ -114,7 +114,12 @@ import {
 import { lineOf } from "../model/loop.js";
 import type { Decision, Node, State } from "../model/schema.js";
 import type { Project } from "../projects.js";
-import { committedLine, decisionForm } from "./actions.js";
+import {
+  committedLine,
+  decisionForm,
+  decisionNoticeForm,
+  pageNoticeSection,
+} from "./actions.js";
 import { renderHighlightsPanel } from "./highlightsPanel.js";
 import { improvementsPagePath } from "./improvementsPage.js";
 import type { PageCommit } from "./html.js";
@@ -195,7 +200,7 @@ function projectDecision(d: Decision, owner: string, repo: string): string {
   const dflt = d.default
     ? ` <span class="note">Default: ${richSpan(d.default)}</span>`
     : "";
-  return `<li id="${escapeHtml(d.id)}" data-open-decision="${escapeHtml(d.id)}"><span class="id">${escapeHtml(d.id)}</span> ${richSpan(d.question)}${dflt}${decisionForm(d, owner, repo)}</li>`;
+  return `<li id="${escapeHtml(d.id)}" data-open-decision="${escapeHtml(d.id)}"><span class="id">${escapeHtml(d.id)}</span> ${richSpan(d.question)}${dflt}${decisionForm(d, owner, repo)}${decisionNoticeForm(d, owner, repo)}</li>`;
 }
 
 /** Counts over a node's subtree, the node itself included: the four
@@ -871,6 +876,7 @@ export function renderTreePage(
     `<h1 class="visually-hidden">${escapeHtml(title)}</h1>`,
     committedLine(commit, committed, commit.sha),
     projectDecisionsSection(openDecisions, commit.owner, commit.repo),
+    pageNoticeSection(selfPath),
     '<div class="split">',
     "<section data-plan>",
     searchRow(totalAttention, shownDefault, state.nodes.length),

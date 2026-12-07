@@ -75,6 +75,22 @@ async function post(
   return { res, operation: data.operation };
 }
 
+function decisionNoticePath(owner: string, repo: string, id: string): string {
+  return `/view/${owner}/${repo}/decision/${id}/notice`;
+}
+
+function taskNoticePath(owner: string, repo: string, id: string): string {
+  return `/view/${owner}/${repo}/task/${id}/notice`;
+}
+
+function projectNoticePath(owner: string, repo: string): string {
+  return `/view/${owner}/${repo}/notice`;
+}
+
+function improvementsNoticePath(owner: string, repo: string): string {
+  return `/view/${owner}/${repo}/improvements/notice`;
+}
+
 describe("POST /view/<owner>/<repo>/node/<id>/notice", () => {
   it("writes one improvement entry naming the node, source owner, and commits", async () => {
     const repo = repoWith();
@@ -124,6 +140,159 @@ describe("POST /view/<owner>/<repo>/node/<id>/notice", () => {
       noticePath(OWNER, REPO, "P9-N999"),
       { text: "Friction on a node that isn't there." },
     );
+    expect(res.status).toBe(400);
+    expect(operation?.started).toBe(false);
+    expect(repo.commits).toHaveLength(0);
+  });
+});
+
+/**
+ * The same control, carried to the decision panel, a task and every
+ * other page (P5-N112, "every control writes through
+ * `improvement_add` with no second code path"): one more route per
+ * place, none writing `improvements` any way the node route above
+ * does not already.
+ */
+describe("POST /view/<owner>/<repo>/decision/<id>/notice", () => {
+  it("writes one improvement entry naming the decision, source owner, and commits", async () => {
+    const repo = repoWith();
+    const app = appOver(repo);
+    const { res, operation } = await post(
+      app,
+      decisionNoticePath(OWNER, REPO, "D001"),
+      { text: "This decision took a while to find." },
+    );
+    expect(res.status).toBe(200);
+    expect(operation?.started).toBe(true);
+    const s = stateAtHead(repo);
+    expect(s.improvements).toEqual([
+      {
+        id: "IE-1",
+        at: NOW.toISOString().replace(/\.\d{3}Z$/, "Z"),
+        source: "owner",
+        by: "the owner, in the view",
+        place: { decision: "D001" },
+        text: "This decision took a while to find.",
+      },
+    ]);
+  });
+
+  it("refuses a decision that does not exist, committing nothing", async () => {
+    const repo = repoWith();
+    const app = appOver(repo);
+    const { res, operation } = await post(
+      app,
+      decisionNoticePath(OWNER, REPO, "D999"),
+      { text: "Friction on a decision that isn't there." },
+    );
+    expect(res.status).toBe(400);
+    expect(operation?.started).toBe(false);
+    expect(repo.commits).toHaveLength(0);
+  });
+
+  it("refuses empty text, committing nothing", async () => {
+    const repo = repoWith();
+    const app = appOver(repo);
+    const { res, operation } = await post(
+      app,
+      decisionNoticePath(OWNER, REPO, "D001"),
+      { text: "" },
+    );
+    expect(res.status).toBe(400);
+    expect(operation?.started).toBe(false);
+    expect(repo.commits).toHaveLength(0);
+  });
+});
+
+describe("POST /view/<owner>/<repo>/task/<id>/notice", () => {
+  it("writes one improvement entry naming the task, source owner, and commits", async () => {
+    const repo = repoWith();
+    const app = appOver(repo);
+    const { res, operation } = await post(
+      app,
+      taskNoticePath(OWNER, REPO, "T001"),
+      { text: "This task's pull request was hard to find." },
+    );
+    expect(res.status).toBe(200);
+    expect(operation?.started).toBe(true);
+    const s = stateAtHead(repo);
+    expect(s.improvements).toEqual([
+      {
+        id: "IE-1",
+        at: NOW.toISOString().replace(/\.\d{3}Z$/, "Z"),
+        source: "owner",
+        by: "the owner, in the view",
+        place: { task: "T001" },
+        text: "This task's pull request was hard to find.",
+      },
+    ]);
+  });
+
+  it("refuses a task that does not exist, committing nothing", async () => {
+    const repo = repoWith();
+    const app = appOver(repo);
+    const { res, operation } = await post(
+      app,
+      taskNoticePath(OWNER, REPO, "T999"),
+      { text: "Friction on a task that isn't there." },
+    );
+    expect(res.status).toBe(400);
+    expect(operation?.started).toBe(false);
+    expect(repo.commits).toHaveLength(0);
+  });
+});
+
+describe("POST /view/<owner>/<repo>/notice and /improvements/notice", () => {
+  it("writes one improvement entry naming the plan tree page, source owner, and commits", async () => {
+    const repo = repoWith();
+    const app = appOver(repo);
+    const { res, operation } = await post(app, projectNoticePath(OWNER, REPO), {
+      text: "The tree is slow to load.",
+    });
+    expect(res.status).toBe(200);
+    expect(operation?.started).toBe(true);
+    const s = stateAtHead(repo);
+    expect(s.improvements).toEqual([
+      {
+        id: "IE-1",
+        at: NOW.toISOString().replace(/\.\d{3}Z$/, "Z"),
+        source: "owner",
+        by: "the owner, in the view",
+        place: { page: `/view/${OWNER}/${REPO}` },
+        text: "The tree is slow to load.",
+      },
+    ]);
+  });
+
+  it("writes one improvement entry naming the improvement list page", async () => {
+    const repo = repoWith();
+    const app = appOver(repo);
+    const { res, operation } = await post(
+      app,
+      improvementsNoticePath(OWNER, REPO),
+      { text: "I can't tell which entries are newest." },
+    );
+    expect(res.status).toBe(200);
+    expect(operation?.started).toBe(true);
+    const s = stateAtHead(repo);
+    expect(s.improvements).toEqual([
+      {
+        id: "IE-1",
+        at: NOW.toISOString().replace(/\.\d{3}Z$/, "Z"),
+        source: "owner",
+        by: "the owner, in the view",
+        place: { page: `/view/${OWNER}/${REPO}/improvements` },
+        text: "I can't tell which entries are newest.",
+      },
+    ]);
+  });
+
+  it("refuses empty text on the plan tree's own route, committing nothing", async () => {
+    const repo = repoWith();
+    const app = appOver(repo);
+    const { res, operation } = await post(app, projectNoticePath(OWNER, REPO), {
+      text: "",
+    });
     expect(res.status).toBe(400);
     expect(operation?.started).toBe(false);
     expect(repo.commits).toHaveLength(0);

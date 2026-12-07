@@ -240,6 +240,16 @@ describe("the tree page", () => {
     expect(controlAt).toBeLessThan(html.indexOf("data-tree", controlAt));
   });
 
+  it("carries the notice control beside a project decision's own form (P5-N112)", async () => {
+    const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
+    const rowStart = html.indexOf('data-open-decision="D002"');
+    const row = html.slice(rowStart, html.indexOf("</li>", rowStart));
+    expect(row).toContain('data-decision-notice="D002"');
+    expect(row).toContain(
+      `action="/view/${OWNER}/${REPO}/decision/D002/notice"`,
+    );
+  });
+
   it("offers the control that moves to the next node that needs the owner, counted and enabled when something does", async () => {
     const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
     // Two gated and one open decision on a node below: three nodes
@@ -707,6 +717,12 @@ describe("the tree page", () => {
     expect(html).toContain(
       `<input type="hidden" name="repository" value="${WATCH_REPO}">`,
     );
+  });
+
+  it("carries its own notice control, its place the tree page itself (P5-N112)", async () => {
+    const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
+    expect(html).toContain(`data-page-notice="/view/${OWNER}/${REPO}"`);
+    expect(html).toContain(`action="/view/${OWNER}/${REPO}/notice"`);
   });
 });
 
@@ -1404,6 +1420,30 @@ describe("the node page", () => {
     );
     expect(answered).not.toContain("data-merge-watch-failures");
   });
+
+  it("carries the notice control beside an open decision's own form, and none on a closed one (P5-N112)", async () => {
+    const { html: open } = await get(
+      appOver(sampleRepo()),
+      `/view/${OWNER}/${REPO}/node/P1-N003`,
+    );
+    const openStart = open.indexOf('data-decision="D001"');
+    const openRow = open.slice(openStart, open.indexOf("</li>", openStart));
+    expect(openRow).toContain('data-decision-notice="D001"');
+    expect(openRow).toContain(
+      `action="/view/${OWNER}/${REPO}/decision/D001/notice"`,
+    );
+
+    const { html: closed } = await get(
+      appOver(sampleRepo()),
+      `/view/${OWNER}/${REPO}/node/P1-N002`,
+    );
+    const closedStart = closed.indexOf('data-decision="RU-001"');
+    const closedRow = closed.slice(
+      closedStart,
+      closed.indexOf("</li>", closedStart),
+    );
+    expect(closedRow).not.toContain("data-decision-notice");
+  });
 });
 
 describe("the task page", () => {
@@ -1431,6 +1471,15 @@ describe("the task page", () => {
       `/view/${OWNER}/${REPO}/task/T999`,
     );
     expect(res.status).toBe(404);
+  });
+
+  it("carries its own notice control (P5-N112)", async () => {
+    const { html } = await get(
+      appOver(sampleRepo()),
+      `/view/${OWNER}/${REPO}/task/T003`,
+    );
+    expect(html).toContain('data-task-notice="T003"');
+    expect(html).toContain(`action="/view/${OWNER}/${REPO}/task/T003/notice"`);
   });
 
   it("links the session field when it names a Claude session (X7)", async () => {

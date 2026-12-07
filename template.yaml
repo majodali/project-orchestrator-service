@@ -1006,6 +1006,36 @@ Resources:
       RouteKey: "POST /view/{owner}/{repo}/node/{id}/notice"
       Target: !Sub "integrations/${McpIntegration}"
 
+  # node P5-N112 — the same notice control on the decision panel, on a
+  # task and on every other page: three more routes of the same shape.
+  ViewDecisionNoticeRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "POST /view/{owner}/{repo}/decision/{id}/notice"
+      Target: !Sub "integrations/${McpIntegration}"
+
+  ViewTaskNoticeRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "POST /view/{owner}/{repo}/task/{id}/notice"
+      Target: !Sub "integrations/${McpIntegration}"
+
+  ViewProjectNoticeRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "POST /view/{owner}/{repo}/notice"
+      Target: !Sub "integrations/${McpIntegration}"
+
+  ViewImprovementsNoticeRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "POST /view/{owner}/{repo}/improvements/notice"
+      Target: !Sub "integrations/${McpIntegration}"
+
   # node P5-N100 — the "Fire again" button: a journal-only write
   # through src/fire/run.ts's runFireAgain, never
   # orchestration/state.json, the same route shape as the four above.

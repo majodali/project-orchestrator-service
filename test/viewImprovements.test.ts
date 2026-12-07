@@ -100,6 +100,19 @@ describe("the improvement list page", () => {
     expect(attributeText(html, "data-improvement-source")).toBe("service");
   });
 
+  it("carries its own notice control, its place the improvement list page itself (P5-N112)", async () => {
+    const { html } = await get(
+      appOver(repoWith(sampleState())),
+      `/view/${OWNER}/${REPO}/improvements`,
+    );
+    expect(html).toContain(
+      `data-page-notice="/view/${OWNER}/${REPO}/improvements"`,
+    );
+    expect(html).toContain(
+      `action="/view/${OWNER}/${REPO}/improvements/notice"`,
+    );
+  });
+
   it("escapes an entry's text", async () => {
     const state = sampleState();
     state.improvements = [

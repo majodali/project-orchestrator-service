@@ -21,7 +21,7 @@ import {
   type Offer,
 } from "../model/loop.js";
 import { IMPROVEMENT_TEXT_MAX_CHARS } from "../model/schema.js";
-import type { Decision, Node, State } from "../model/schema.js";
+import type { Decision, Node, State, Task } from "../model/schema.js";
 import { runIdsOf, type FailedWatch } from "./mergeWatchFailures.js";
 import {
   commitUrl,
@@ -271,6 +271,37 @@ export function nodeActionsSection(
   ].join("\n");
 }
 
+/**
+ * "Note friction here" (P5-N111, criterion 3; P5-N112, "every control
+ * writes through `improvement_add` with no second code path"): the
+ * one form markup every notice control shares, whatever it is
+ * attached to — one line of text, one action, the answer shown as an
+ * operation's is (P5-N087): JSON for the script, a plain page
+ * otherwise. `attr` is the one data attribute naming what the place
+ * will be, filled by the route from the URL alone, never a field in
+ * this form.
+ */
+function noticeForm(action: string, attr: string): string {
+  return [
+    `<form class="operate" method="post" action="${action}" ${attr}>`,
+    `<input type="text" name="text" size="50" maxlength="${IMPROVEMENT_TEXT_MAX_CHARS}" placeholder="Note friction here, for the improvement list" aria-label="Notice text" required>`,
+    `<button type="submit">Note friction</button>`,
+    "</form>",
+  ].join("");
+}
+
+/** The notice form's own "Improvement" section, under its own
+ * heading, repeated verbatim wherever one of these controls sits. */
+function noticeSection(form: string, naming: string): string {
+  return [
+    "<section data-notice>",
+    "<h2>Improvement</h2>",
+    `<p class="note">Writes one entry to the project's improvement list, naming ${escapeHtml(naming)}.</p>`,
+    form,
+    "</section>",
+  ].join("\n");
+}
+
 export function nodeNoticePath(
   owner: string,
   repo: string,
@@ -279,24 +310,17 @@ export function nodeNoticePath(
   return `${projectPath(owner, repo)}/node/${encodeURIComponent(id)}/notice`;
 }
 
-/**
- * "Note friction here" (P5-N111, criterion 3): one line of text, one
- * action, writing an improvement entry with the node as its place —
- * never one of the lifecycle radios above, so it settles nothing and
- * needs no note of its own. The answer is shown as an operation's is
- * (P5-N087): JSON for the script, a plain page otherwise.
- */
+/** The node page's own notice control — never one of the lifecycle
+ * radios above, so it settles nothing and needs no note of its own. */
 export function nodeNoticeForm(
   node: Node,
   owner: string,
   repo: string,
 ): string {
-  return [
-    `<form class="operate" method="post" action="${nodeNoticePath(owner, repo, node.id)}" data-node-notice="${escapeHtml(node.id)}">`,
-    `<input type="text" name="text" size="50" maxlength="${IMPROVEMENT_TEXT_MAX_CHARS}" placeholder="Note friction here, for the improvement list" aria-label="Notice text" required>`,
-    `<button type="submit">Note friction</button>`,
-    "</form>",
-  ].join("");
+  return noticeForm(
+    nodeNoticePath(owner, repo, node.id),
+    `data-node-notice="${escapeHtml(node.id)}"`,
+  );
 }
 
 /** The node page's "Improvement" section: the notice form, under its
@@ -306,13 +330,84 @@ export function nodeNoticeSection(
   owner: string,
   repo: string,
 ): string {
-  return [
-    "<section data-notice>",
-    "<h2>Improvement</h2>",
-    '<p class="note">Writes one entry to the project\'s improvement list, naming this node.</p>',
-    nodeNoticeForm(node, owner, repo),
-    "</section>",
-  ].join("\n");
+  return noticeSection(nodeNoticeForm(node, owner, repo), "this node");
+}
+
+export function decisionNoticePath(
+  owner: string,
+  repo: string,
+  id: string,
+): string {
+  return `${projectPath(owner, repo)}/decision/${encodeURIComponent(id)}/notice`;
+}
+
+/** The decision panel's own notice control (P5-N112, criterion: the
+ * rest of plan criterion 3): wherever an open decision's own context
+ * is shown, beside `decisionForm`. A decision already answered is not
+ * the owner's to act on (nodePanel.ts's `closedDecisionRow`), so this
+ * is a record, not a need: nothing once `d.chosen` is set, the same
+ * guard `decisionForm` itself applies. */
+export function decisionNoticeForm(
+  d: Decision,
+  owner: string,
+  repo: string,
+): string {
+  if (d.chosen !== null) return "";
+  return noticeForm(
+    decisionNoticePath(owner, repo, d.id),
+    `data-decision-notice="${escapeHtml(d.id)}"`,
+  );
+}
+
+export function taskNoticePath(
+  owner: string,
+  repo: string,
+  id: string,
+): string {
+  return `${projectPath(owner, repo)}/task/${encodeURIComponent(id)}/notice`;
+}
+
+/** The task page's own notice control. */
+export function taskNoticeForm(
+  task: Task,
+  owner: string,
+  repo: string,
+): string {
+  return noticeForm(
+    taskNoticePath(owner, repo, task.id),
+    `data-task-notice="${escapeHtml(task.id)}"`,
+  );
+}
+
+/** The task page's "Improvement" section. */
+export function taskNoticeSection(
+  task: Task,
+  owner: string,
+  repo: string,
+): string {
+  return noticeSection(taskNoticeForm(task, owner, repo), "this task");
+}
+
+/** Every page of the view that names no single node, decision or
+ * task of its own (the tree and the improvement list) still carries
+ * one notice control, its place the page itself: `${pagePath}/notice`,
+ * so the route attaches `place.page` from the URL exactly as the node
+ * route attaches `place.node` from its own. */
+export function pageNoticePath(pagePath: string): string {
+  return `${pagePath}/notice`;
+}
+
+export function pageNoticeForm(pagePath: string): string {
+  return noticeForm(
+    pageNoticePath(pagePath),
+    `data-page-notice="${escapeHtml(pagePath)}"`,
+  );
+}
+
+/** The page's own "Improvement" section, for a page with no single
+ * node, decision or task to attach the notice to instead. */
+export function pageNoticeSection(pagePath: string): string {
+  return noticeSection(pageNoticeForm(pagePath), "this page");
 }
 
 /** The line a page shows after a write it was redirected from: the

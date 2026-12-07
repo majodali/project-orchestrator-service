@@ -27,6 +27,7 @@ import type { Project } from "../projects.js";
 import {
   committedLine,
   decisionForm,
+  decisionNoticeForm,
   decisionRerunForms,
   nodeActionsSection,
   nodeNoticeSection,
@@ -150,7 +151,7 @@ function decisionRow(
   const replaces = d.replaces
     ? `<br><span class="note" data-replaces>replaces <a href="#${escapeHtml(d.replaces)}">${escapeHtml(d.replaces)}</a></span>`
     : "";
-  return `<li id="${escapeHtml(d.id)}" data-decision="${escapeHtml(d.id)}"><span class="id">${escapeHtml(d.id)}</span> ${richSpan(d.question)}<br>${status}${d.rationale ? `<br>${richSpan(d.rationale, "note")}` : ""}${answeredBy}${ownerWords}${replaces}${replacedBy}${source}${decisionRerunForms(d, failedWatches, owner, repo)}${decisionForm(d, owner, repo)}</li>`;
+  return `<li id="${escapeHtml(d.id)}" data-decision="${escapeHtml(d.id)}"><span class="id">${escapeHtml(d.id)}</span> ${richSpan(d.question)}<br>${status}${d.rationale ? `<br>${richSpan(d.rationale, "note")}` : ""}${answeredBy}${ownerWords}${replaces}${replacedBy}${source}${decisionRerunForms(d, failedWatches, owner, repo)}${decisionForm(d, owner, repo)}${decisionNoticeForm(d, owner, repo)}</li>`;
 }
 
 function decisionsSection(

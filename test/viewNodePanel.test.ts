@@ -851,6 +851,20 @@ describe("an open decision's own summary and its context (P5-N051)", () => {
     expect(row).toContain("Which store holds the answers?");
   });
 
+  it('carries the notice control beside the form that closes it, inside "View context" (P5-N112)', async () => {
+    const { html } = await get(appOver(sampleRepo()), panelPath("P1-N003"));
+    const detailsAt = html.indexOf(
+      "<details",
+      html.indexOf('data-decision="D001"'),
+    );
+    const detailsEnd = html.indexOf("</details>", detailsAt);
+    const context = html.slice(detailsAt, detailsEnd);
+    expect(context).toContain('data-decision-notice="D001"');
+    expect(context).toContain(
+      `action="/view/${OWNER}/${REPO}/decision/D001/notice"`,
+    );
+  });
+
   it("carries the full question, the options, the default, the rationale, the asking task's close summary and the node's pull requests only inside \"View context\"", async () => {
     const state = sampleState();
     const d = state.decisions.find((d) => d.id === "D001")!;
