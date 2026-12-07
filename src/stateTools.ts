@@ -3933,7 +3933,7 @@ export function registerStateTools(
           .describe("The plan line, such as P5."),
         name: lineSchema.shape.name.describe(
           "The line's name in the owner's own words: at least two words, at " +
-            "most 60 characters.",
+            "most 80 characters.",
         ),
         purpose: lineSchema.shape.purpose.describe(
           "One sentence saying what the thread is for, 1 to 240 characters.",

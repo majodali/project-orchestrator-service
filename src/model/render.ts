@@ -206,30 +206,39 @@ export function renderPlan(full: State): string {
   // order (P5-N099, criterion 8). A line with an entry in `lines`
   // (P5-N099, "The field") gets a `###` header above its roots, each
   // then a `####` heading instead of today's `###` (criteria 5, 6).
-  const rootsByLine = new Map<string, Node[]>();
-  for (const root of state.nodes.filter((n) => n.parent === null)) {
-    const group = rootsByLine.get(lineOf(root.id));
-    if (group) group.push(root);
-    else rootsByLine.set(lineOf(root.id), [root]);
-  }
-  // With no `lines` section at all, the groups stay in the order they
-  // were first seen — the state file's own order, unchanged, so a
-  // state file with none renders byte for byte as it does today
-  // (criterion 6). Once the section exists, the lines sort ascending
-  // (criterion 8).
-  const lineIds =
+  // With no `lines` section at all, roots are not grouped at all: each
+  // stays exactly where it is in the file, so a state file with none
+  // renders byte for byte as it does today (criterion 6) — grouping by
+  // line, even stably, would move a line's second root next to its
+  // first when the two are not already adjacent.
+  const roots = state.nodes.filter((n) => n.parent === null);
+  const segments: { lineId: string | null; roots: Node[] }[] =
     state.lines === undefined
-      ? [...rootsByLine.keys()]
-      : [...rootsByLine.keys()].sort(
-          (a, b) => Number(a.slice(1)) - Number(b.slice(1)),
-        );
-  for (const lineId of lineIds) {
-    const entry = state.lines?.[lineId];
+      ? roots.map((root) => ({ lineId: null, roots: [root] }))
+      : (() => {
+          const rootsByLine = new Map<string, Node[]>();
+          for (const root of roots) {
+            const lineId = lineOf(root.id);
+            const group = rootsByLine.get(lineId);
+            if (group) group.push(root);
+            else rootsByLine.set(lineId, [root]);
+          }
+          return [...rootsByLine.keys()]
+            .sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)))
+            .map((lineId) => ({ lineId, roots: rootsByLine.get(lineId)! }));
+        })();
+  for (const segment of segments) {
+    const entry = segment.lineId ? state.lines?.[segment.lineId] : undefined;
     if (entry) {
-      lines.push(`### ${entry.name} (${lineId})`, "", md(entry.purpose), "");
+      lines.push(
+        `### ${entry.name} (${segment.lineId})`,
+        "",
+        md(entry.purpose),
+        "",
+      );
     }
     const rootHeading = entry ? "####" : "###";
-    for (const root of rootsByLine.get(lineId)!) {
+    for (const root of segment.roots) {
       lines.push(`${rootHeading} ${nodeLabel(root, state.project)}`, "");
       lines.push(
         `Stage: ${root.stage}, ${NODE_CLASS_LABELS[classes.get(root.id)!]}.`,

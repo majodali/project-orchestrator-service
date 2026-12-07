@@ -540,28 +540,29 @@ function renderTree(
  * ascending numeric order of the line's number; within a line the
  * roots keep the state file's own order, unchanged (criteria 8, 9,
  * 10). A line with no entry in `state.lines` renders its roots as
- * before, with no header. */
+ * before, with no header. With no `lines` section at all, roots are
+ * not grouped at all: each stays exactly where it is in the file —
+ * grouping by line, even stably, would move a line's second root next
+ * to its first when the two are not already adjacent. */
 function lineGroupedRows(
   state: State,
   visit: (n: Node, depth: number) => string,
 ): string[] {
+  const roots = state.nodes.filter((n) => n.parent === null);
+  if (state.lines === undefined) {
+    return roots.map((root) => visit(root, 0));
+  }
   const rootsByLine = new Map<string, Node[]>();
-  for (const root of state.nodes.filter((n) => n.parent === null)) {
+  for (const root of roots) {
     const line = lineOf(root.id);
     const group = rootsByLine.get(line);
     if (group) group.push(root);
     else rootsByLine.set(line, [root]);
   }
-  // With no `lines` section, the groups stay in the order first seen
-  // — the state file's own order, unchanged — so the tree renders as
-  // it does today; once the section exists, the lines sort ascending
-  // (criterion 8).
-  const lineIds =
-    state.lines === undefined
-      ? [...rootsByLine.keys()]
-      : [...rootsByLine.keys()].sort(
-          (a, b) => Number(a.slice(1)) - Number(b.slice(1)),
-        );
+  // Once the section exists, the lines sort ascending (criterion 8).
+  const lineIds = [...rootsByLine.keys()].sort(
+    (a, b) => Number(a.slice(1)) - Number(b.slice(1)),
+  );
   const rows: string[] = [];
   for (const lineId of lineIds) {
     const entry = state.lines?.[lineId];

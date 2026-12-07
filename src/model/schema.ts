@@ -579,7 +579,7 @@ const lineIdField = z.string().regex(LINE_ID, "a plan line, P<n>");
 const lineNameField = z
   .string()
   .min(1)
-  .max(60)
+  .max(80)
   .superRefine((value, ctx) => {
     if (wordCount(value) < 2) {
       ctx.addIssue({ code: "custom", message: "a name is at least two words" });

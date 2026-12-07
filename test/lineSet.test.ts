@@ -124,11 +124,18 @@ describe("the field's bounds (criterion 1)", () => {
     );
   });
 
-  it("refuses a name over 60 characters", () => {
+  it("refuses a name over 80 characters", () => {
     expect(
-      lineSchema.safeParse({ name: "a".repeat(61) + " word", purpose: "x" })
+      lineSchema.safeParse({ name: "a".repeat(81) + " word", purpose: "x" })
         .success,
     ).toBe(false);
+  });
+
+  it("accepts a name of exactly 80 characters", () => {
+    expect(
+      lineSchema.safeParse({ name: "a".repeat(75) + " word", purpose: "x" })
+        .success,
+    ).toBe(true);
   });
 
   it("refuses a purpose over 240 characters", () => {
@@ -319,6 +326,22 @@ describe("docs/plan.md's rendering (criteria 5, 6, 8)", () => {
     expect(out).not.toContain("#### The second line of work (P2-N001)");
   });
 
+  it("does not reorder two roots of the same line when no lines section exists", () => {
+    const state = plan();
+    state.nodes = [
+      node({ id: "P1-N001", title: "First P1 root", stage: "done" }),
+      node({ id: "P2-N001", title: "Only P2 root", stage: "done" }),
+      node({ id: "P1-N002", title: "Second P1 root", stage: "done" }),
+    ];
+    const out = renderPlan(state);
+    const first = out.indexOf("### First P1 root (P1-N001)");
+    const middle = out.indexOf("### Only P2 root (P2-N001)");
+    const second = out.indexOf("### Second P1 root (P1-N002)");
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(middle).toBeGreaterThan(first);
+    expect(second).toBeGreaterThan(middle);
+  });
+
   it("shows the lines in ascending numeric order once the section exists, regardless of file order", () => {
     const state = plan();
     state.nodes = [state.nodes[1]!, state.nodes[0]!]; // P2 first in the file
@@ -372,6 +395,24 @@ describe("the view's node tree (criteria 9, 10)", () => {
       html.indexOf("</li>", headerAt) + "</li>".length,
     );
     expect(headerLi).not.toContain("data-node=");
+  });
+
+  it("does not reorder two roots of the same line when no lines section exists", async () => {
+    const state = plan();
+    state.nodes = [
+      node({ id: "P1-N001", title: "First P1 root", stage: "done" }),
+      node({ id: "P2-N001", title: "Only P2 root", stage: "done" }),
+      node({ id: "P1-N002", title: "Second P1 root", stage: "done" }),
+    ];
+    const repo = repoWith(state);
+    const app = appOver(repo);
+    const html = await get(app, `/view/${OWNER}/${REPO}`);
+    const first = html.indexOf('data-node="P1-N001"');
+    const middle = html.indexOf('data-node="P2-N001"');
+    const second = html.indexOf('data-node="P1-N002"');
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(middle).toBeGreaterThan(first);
+    expect(second).toBeGreaterThan(middle);
   });
 
   it("answers the same node list from the tree API regardless of lines", async () => {
