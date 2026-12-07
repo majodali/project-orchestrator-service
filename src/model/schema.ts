@@ -625,6 +625,22 @@ export const lineSchema = z
   .strict();
 export type Line = z.infer<typeof lineSchema>;
 
+/** The order the lines are shown in `docs/plan.md`'s rendering and
+ * the view's node tree (P5-N099, the owner's further criterion): a
+ * list of plan-line identifiers, no duplicate. Written only by
+ * `line_order_set`, which names what made the order change before;
+ * absent until the first call, so the lines keep today's
+ * ascending-numeric default (criterion 8) until the owner asks
+ * otherwise. A line this list omits sorts after every line it names,
+ * in ascending numeric order among the omitted — a node being added,
+ * finished or re-read never reorders this list itself. */
+export const lineOrderField = z.array(lineIdField).superRefine((order, ctx) => {
+  if (new Set(order).size !== order.length) {
+    ctx.addIssue({ code: "custom", message: "lineOrder has a duplicate" });
+  }
+});
+export type LineOrder = z.infer<typeof lineOrderField>;
+
 /** At most this many characters in one improvement entry's `text`
  * (P5-N111, criterion 1). */
 export const IMPROVEMENT_TEXT_MAX_CHARS = 240;
@@ -737,6 +753,10 @@ export const stateSchema = z.object({
    * (invariant 17). Absent until the first `line_set`, as `highlights`
    * is. */
   lines: z.record(lineIdField, lineSchema).optional(),
+  /** The order the lines are shown in (P5-N099, the owner's further
+   * criterion), written only by `line_order_set`. Absent until the
+   * first call; see `lineOrderField`. */
+  lineOrder: lineOrderField.optional(),
   /** The project's open improvement entries (P5-N111): friction not
    * yet reviewed, written by the owner, a session or the service
    * itself. Absent until the first `improvement_add`, as `highlights`
