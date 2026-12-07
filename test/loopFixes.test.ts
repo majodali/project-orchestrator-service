@@ -1355,7 +1355,7 @@ describe("GithubAppPullRequests", () => {
 });
 
 describe("what a session is told", () => {
-  it("sends the loop's protocol as the server's instructions, and lists twenty-seven tools", async () => {
+  it("sends the loop's protocol as the server's instructions, and lists twenty-eight tools", async () => {
     const app = appOver(repoWith(plan()));
     const init = await rpc(app, "initialize", {
       protocolVersion: "2025-03-26",
@@ -1374,7 +1374,7 @@ describe("what a session is told", () => {
       expect(SERVER_INSTRUCTIONS).toContain(word);
     }
     const tools = await rpc(app, "tools/list", {});
-    expect((tools.result.tools as unknown[]).length).toBe(27);
+    expect((tools.result.tools as unknown[]).length).toBe(28);
   });
 });
 
@@ -1594,6 +1594,242 @@ describe("task_close faults (P5-N111, criterion 4)", () => {
     });
     expect(result.isError).toBeUndefined();
     expect(stateAtHead(repo).improvements).toBeUndefined();
+  });
+});
+
+describe("improvement_group (P5-N101, child 5, criteria 8 and 9)", () => {
+  function repoWithSettings(
+    state: State,
+    settings?: Record<string, unknown>,
+  ): FakeRepository {
+    const repo = repoWith(state);
+    if (settings !== undefined) {
+      repo.setFile(
+        SHA_A,
+        "orchestration/orchestrator.json",
+        JSON.stringify(settings),
+      );
+    }
+    return repo;
+  }
+
+  async function addEntry(
+    app: ReturnType<typeof createApp>,
+    text: string,
+    place: Record<string, unknown> = { node: "P1-N002" },
+  ): Promise<string> {
+    const added = await call(app, "improvement_add", {
+      place,
+      text,
+      source: "owner",
+      session: "the owner, in the view",
+    });
+    if (added.isError) {
+      throw new Error(`improvement_add failed: ${added.content[0]?.text}`);
+    }
+    return (added.structuredContent as { entry: string }).entry;
+  }
+
+  it("leaves one entry ungrouped of a node below the threshold", async () => {
+    const repo = repoWithSettings(plan(), {
+      improve: { causeParent: "P1-N001" },
+    });
+    const app = appOver(repo);
+    const id = await addEntry(app, "The fire check retried once.");
+    const result = await call(app, "improvement_group", {
+      entryIds: [id],
+      cause: "fire-retry",
+      reason: "The fire check keeps retrying on this node.",
+      session: "session_triager",
+    });
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toMatchObject({
+      cause: "fire-retry",
+      entries: [id],
+      node: null,
+      nodeCreated: false,
+      causeParentMissing: false,
+      reviewDueNow: false,
+    });
+    const s = stateAtHead(repo);
+    expect(s.improvements).toEqual([
+      expect.objectContaining({
+        id,
+        cause: "fire-retry",
+        causeReason: "The fire check keeps retrying on this node.",
+      }),
+    ]);
+    expect(s.improvements![0].node).toBeUndefined();
+    expect(checkState(s).findings).toEqual([]);
+    expect(isCanonical(repo)).toBe(true);
+  });
+
+  it("proposes exactly one node, identified and start: approve, once a cause repeats, naming it on both entries", async () => {
+    const repo = repoWithSettings(plan(), {
+      improve: { causeParent: "P1-N001" },
+    });
+    const app = appOver(repo);
+    const first = await addEntry(app, "The fire check retried once.");
+    const second = await addEntry(app, "The fire check retried again.");
+    const result = await call(app, "improvement_group", {
+      entryIds: [first, second],
+      cause: "fire-retry",
+      reason: "The fire check keeps retrying on this node.",
+      session: "session_triager",
+    });
+    expect(result.isError).toBeUndefined();
+    const content = result.structuredContent as {
+      node: string;
+      nodeCreated: boolean;
+    };
+    expect(content.nodeCreated).toBe(true);
+    expect(content.node).toMatch(/^P1-N\d+$/);
+    const s = stateAtHead(repo);
+    const proposed = s.nodes.find((n) => n.id === content.node)!;
+    expect(proposed).toMatchObject({
+      parent: "P1-N001",
+      stage: "identified",
+      start: "approve",
+      title: "Repeat cause: fire-retry",
+    });
+    for (const entry of s.improvements!) {
+      expect(entry.node).toBe(content.node);
+      expect(entry.cause).toBe("fire-retry");
+    }
+    expect(checkState(s).findings).toEqual([]);
+    expect(isCanonical(repo)).toBe(true);
+  });
+
+  it("reuses the node an earlier call already proposed for the same cause", async () => {
+    const repo = repoWithSettings(plan(), {
+      improve: { causeParent: "P1-N001" },
+    });
+    const app = appOver(repo);
+    const first = await addEntry(app, "The fire check retried once.");
+    const second = await addEntry(app, "The fire check retried again.");
+    const firstCall = await call(app, "improvement_group", {
+      entryIds: [first, second],
+      cause: "fire-retry",
+      reason: "The fire check keeps retrying on this node.",
+      session: "session_triager",
+    });
+    const nodeId = (firstCall.structuredContent as { node: string }).node;
+
+    const third = await addEntry(app, "A third fire retry on this node.");
+    const secondCall = await call(app, "improvement_group", {
+      entryIds: [third],
+      cause: "fire-retry",
+      reason: "The fire check keeps retrying on this node.",
+      session: "session_triager",
+    });
+    expect(secondCall.isError).toBeUndefined();
+    expect(secondCall.structuredContent).toMatchObject({
+      node: nodeId,
+      nodeCreated: false,
+    });
+    const s = stateAtHead(repo);
+    expect(
+      s.nodes.filter((n) => n.title === "Repeat cause: fire-retry"),
+    ).toHaveLength(1);
+    expect(s.improvements!.every((e) => e.node === nodeId)).toBe(true);
+  });
+
+  it("answers causeParentMissing and proposes no node when improve.causeParent is not set", async () => {
+    const repo = repoWithSettings(plan());
+    const app = appOver(repo);
+    const first = await addEntry(app, "The fire check retried once.");
+    const second = await addEntry(app, "The fire check retried again.");
+    const result = await call(app, "improvement_group", {
+      entryIds: [first, second],
+      cause: "fire-retry",
+      reason: "The fire check keeps retrying on this node.",
+      session: "session_triager",
+    });
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toMatchObject({
+      node: null,
+      nodeCreated: false,
+      causeParentMissing: true,
+    });
+    const s = stateAtHead(repo);
+    expect(s.nodes.some((n) => n.title.startsWith("Repeat cause:"))).toBe(
+      false,
+    );
+  });
+
+  it("proposes a node for a single entry whose place stopped a task, and marks a review due now", async () => {
+    const withBlockedTask: State = {
+      ...plan(),
+      tasks: [
+        task({
+          id: "T001",
+          node: "P1-N002",
+          status: "blocked",
+        }),
+      ],
+    };
+    const repo = repoWithSettings(withBlockedTask, {
+      improve: { causeParent: "P1-N001" },
+    });
+    repo.setFile(SHA_A, journalPathFor(NOW), "");
+    const app = appOver(repo);
+    const entry = await addEntry(app, "This stopped the task.", {
+      task: "T001",
+    });
+    const result = await call(app, "improvement_group", {
+      entryIds: [entry],
+      cause: "task-stopper",
+      reason: "This kind of entry keeps blocking its task.",
+      session: "session_triager",
+    });
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toMatchObject({
+      nodeCreated: true,
+      reviewDueNow: true,
+    });
+    const journalText = repo.files
+      .get(repo.heads.get("main")!)!
+      .get(journalPathFor(NOW))!;
+    expect(journalText).toContain('"event":"review-due"');
+    expect(journalText).toContain('"cause":"task-stopper"');
+  });
+
+  it("refuses naming the entry when one is not open", async () => {
+    const repo = repoWithSettings(plan(), {
+      improve: { causeParent: "P1-N001" },
+    });
+    const app = appOver(repo);
+    const result = await call(app, "improvement_group", {
+      entryIds: ["IE-9"],
+      cause: "fire-retry",
+      reason: "No such entry.",
+      session: "session_triager",
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("IE-9");
+    expect(repo.commits).toHaveLength(0);
+  });
+
+  it("refuses moving an entry already grouped under a different cause", async () => {
+    const repo = repoWithSettings(plan(), {
+      improve: { causeParent: "P1-N001" },
+    });
+    const app = appOver(repo);
+    const id = await addEntry(app, "The fire check retried once.");
+    await call(app, "improvement_group", {
+      entryIds: [id],
+      cause: "fire-retry",
+      reason: "The fire check keeps retrying on this node.",
+      session: "session_triager",
+    });
+    const result = await call(app, "improvement_group", {
+      entryIds: [id],
+      cause: "something-else",
+      reason: "A different reading.",
+      session: "session_triager",
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("fire-retry");
   });
 });
 
