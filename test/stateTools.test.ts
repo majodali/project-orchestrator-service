@@ -1127,6 +1127,7 @@ describe("task_close: findings (P6-N011, child A, criterion 7)", () => {
       taskId,
       status: "closed",
       summary: "Verified.",
+      report: "Checked every criterion by hand.",
       findings: [
         { kind: "defect", text: "A bug." },
         { kind: "process", text: "A process gap." },
@@ -1152,6 +1153,7 @@ describe("task_close: findings (P6-N011, child A, criterion 7)", () => {
       taskId,
       status: "blocked",
       summary: "One criterion unmet.",
+      report: "One criterion is unmet.",
       findings: [{ kind: "not-a-real-kind", text: "Something." }],
     });
     expect(closed.isError).toBe(true);

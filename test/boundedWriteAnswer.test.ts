@@ -118,6 +118,10 @@ function fixtureState(): State {
     nodes: [root, written, descendant, sibling],
     tasks: [taskUnderWritten],
     decisions: [],
+    // Named, so this fixture's own warnings are the only ones in
+    // scope: an unnamed line would add its own (invariant 17,
+    // P5-N099), with no node to resolve it against.
+    lines: { P9: { name: "The fixture's own line", purpose: "Testing." } },
   };
 }
 

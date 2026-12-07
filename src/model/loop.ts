@@ -16,6 +16,11 @@ import {
 } from "./fences.js";
 import { boundAcceptanceOutput } from "./acceptanceOutput.js";
 import {
+  renderReviewFile,
+  reviewFilePath,
+  reviewRoundsOf,
+} from "./reviewFile.js";
+import {
   lastCloseTimestamp,
   type FiredLine,
   type FiredSessionLine,
@@ -24,11 +29,16 @@ import { NotFoundError, type WriteEvent } from "./store.js";
 import { parsePullRequestRef } from "../planRegister/pullRequests.js";
 import {
   ACCEPTANCE_OUTPUT_MAX_CHARS,
+  REPORT_MAX_CHARS,
   SUMMARY_MAX_WORDS,
   type AcceptanceCheck,
   type AcceptanceRecord,
   type CostSource,
   type Decision,
+  type FindingEntry,
+  type ImprovementEntry,
+  type ImprovementPlace,
+  type ImprovementSource,
   type Node,
   type State,
   type Step,
@@ -434,6 +444,18 @@ export function nextDecisionId(state: State): string {
     state.decisions.map((x) => x.id),
   );
   return `D${String(n + 1).padStart(3, "0")}`;
+}
+
+/** The next improvement entry identifier, `IE-1` upward (P5-N111,
+ * criterion 1): never padded, as the plan's own example writes it. */
+export function nextImprovementId(state: State): string {
+  const n = highest(
+    state,
+    "IE",
+    /^IE-(\d+)$/,
+    (state.improvements ?? []).map((x) => x.id),
+  );
+  return `IE-${n + 1}`;
 }
 
 /** Records removed identifiers' numbers, so none is minted again. */
@@ -912,6 +934,13 @@ export interface CloseInput {
    * cannot do — this records whatever it is given and refuses only
    * the step. */
   findings?: Task["findings"];
+  /** Friction the closing session saw, at most `FAULT_MAX_ENTRIES`
+   * entries shaped as `findings` is (P5-N111, criterion 4): never
+   * stored on the task — each becomes one improvement entry on the
+   * task's node, `source: "session"`, in this same commit. On every
+   * step and every status; absent or empty is accepted and counted as
+   * none. */
+  faults?: FindingEntry[];
   /** What a verify close's command ran (P6-N006, child A2): refused,
    * on a `closed` close of a node with an `acceptanceCheck`, when
    * absent or when `command` is not character-identical to it; its
@@ -919,6 +948,12 @@ export interface CloseInput {
    * outright over `ACCEPTANCE_OUTPUT_MAX_CHARS`. Refused on any step
    * but `verify`. Needs no I/O, so this runs the whole check itself. */
   acceptance?: AcceptanceRecord;
+  /** The review round's full text (P6-N052): required at a verify
+   * close's `closed`, `blocked` and `needs-judgment`, refused over
+   * `REPORT_MAX_CHARS`. Refused on any step but `verify`. Written, in
+   * this same commit, to the state repository rather than kept on the
+   * task (./reviewFile.ts). */
+  report?: string;
 }
 
 export interface CloseResult {
@@ -977,11 +1012,22 @@ export function closeTask(
       `refused: acceptance is only for a verify close, not ${task.step}. Nothing was committed.`,
     );
   }
+  if (input.report !== undefined && task.step !== "verify") {
+    throw new NotFoundError(
+      `refused: report is only for a verify close, not ${task.step}. Nothing was committed.`,
+    );
+  }
+  if (input.report !== undefined && input.report.length > REPORT_MAX_CHARS) {
+    throw new NotFoundError(
+      `refused: report is ${input.report.length} characters, over the ${REPORT_MAX_CHARS} cap. Nothing was committed.`,
+    );
+  }
 
   let status = input.status;
   let summary = input.summary;
   let stop: string | null = null;
   const moved: string[] = [];
+  let reportFile: { path: string; content: string } | undefined;
   const scopeChanged = scopeAtBase !== null && scopeAtBase !== scopeOf(node);
   if (scopeChanged) {
     status = "needs-judgment";
@@ -1007,6 +1053,21 @@ export function closeTask(
   if (input.ref !== undefined) task.ref = input.ref;
   if (input.showcase !== undefined) task.showcase = input.showcase;
   if (input.findings !== undefined) task.findings = input.findings;
+  // Criterion 4 (P5-N111): on every step and every status, before the
+  // ask-driven hold below, so a fault is recorded even when the close
+  // itself cannot finish the node.
+  for (const fault of input.faults ?? []) {
+    addImprovementEntry(
+      state,
+      {
+        place: { node: node.id },
+        text: fault.text,
+        source: "session",
+        session: input.session ?? task.session ?? "unknown",
+      },
+      timestamp,
+    );
+  }
   if (input.tokensIn !== undefined) task.tokens.in = input.tokensIn;
   if (input.tokensOut !== undefined) task.tokens.out = input.tokensOut;
   if (
@@ -1089,6 +1150,41 @@ export function closeTask(
       // than silently missing, so a later task and the reviewer see
       // the command was not run this round.
       task.acceptanceAbsent = true;
+    }
+  }
+  // The review round as a file (P6-N052): required at closed, blocked
+  // and needs-judgment, never at a stale close, which no session
+  // makes (criterion 2). Written, in this same commit, to the state
+  // repository rather than kept on the task (./reviewFile.ts).
+  if (verifies !== undefined) {
+    if (
+      (status === "closed" ||
+        status === "blocked" ||
+        status === "needs-judgment") &&
+      input.report === undefined
+    ) {
+      throw new NotFoundError(
+        `refused: a ${status} verify close on ${verifies.id} needs report, the round's full text. Nothing was committed.`,
+      );
+    }
+    if (input.report !== undefined) {
+      const rounds = reviewRoundsOf(state, verifies, childrenOf(state));
+      const mine = rounds.find((r) => r.task.id === task.id);
+      const round = mine ? mine.round : rounds.length + 1;
+      reportFile = {
+        path: reviewFilePath(verifies.id, round, task.id),
+        content: renderReviewFile({
+          verifiedNodeId: verifies.id,
+          checkNodeId: node.id,
+          taskId: task.id,
+          status,
+          session: task.session,
+          model: task.model,
+          date: today,
+          pullRequests: pullRequestsOf(state, verifies.id),
+          report: input.report,
+        }),
+      };
     }
   }
   if (status === "closed") {
@@ -1174,6 +1270,7 @@ export function closeTask(
       node: node.id,
       session: input.session ?? null,
       note: `task_close ${task.id} ${status}${moved.length > 0 ? ` (${moved.join("; ")})` : ""}: ${summary}`,
+      ...(reportFile ? { reportFile } : {}),
     },
   };
 }
@@ -1588,6 +1685,46 @@ export function setHighlights(
       node: null,
       session: input.session,
       note: `highlights_set: ${input.text.length} character(s)`,
+    },
+  };
+}
+
+export interface ImprovementInput {
+  place: ImprovementPlace;
+  text: string;
+  source: ImprovementSource;
+  session: string;
+}
+
+/**
+ * Appends one entry to the project's improvement list and commits
+ * (P5-N111, criteria 1 and 2): declared as `setHighlights` is — needs
+ * no open task and no `ownerInstruction`, and adds and changes no
+ * node, task or decision. `session` fills the entry's `by` as well as
+ * the event's own `session`: the writer's own identifier, whichever
+ * of the three ways in wrote it.
+ */
+export function addImprovementEntry(
+  state: State,
+  input: ImprovementInput,
+  at: string,
+): { entry: ImprovementEntry; event: WriteEvent } {
+  const entry: ImprovementEntry = {
+    id: nextImprovementId(state),
+    at,
+    source: input.source,
+    by: input.session,
+    place: input.place,
+    text: input.text,
+  };
+  state.improvements = [...(state.improvements ?? []), entry];
+  return {
+    entry,
+    event: {
+      task: null,
+      node: input.place.node ?? null,
+      session: input.session,
+      note: `improvement_add ${entry.id}: ${entry.text}`,
     },
   };
 }

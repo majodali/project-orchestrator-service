@@ -6,12 +6,15 @@ import {
   checkRepository,
   checkState,
   classifyAll,
+  nodesById,
   nodesDoneByLine,
   nodesDonePerDay,
   nodesFinishedWithinDays,
+  openTaskByNode,
   recentlyFinished,
   recentlyFinishedKind,
   tasksClosedWithinDays,
+  verificationStatusOf,
   type Finding,
 } from "../src/model/check.js";
 import { decision, task } from "./support/states.js";
@@ -72,6 +75,7 @@ function state(partial: Partial<State> = {}): State {
     ],
     tasks: [],
     decisions: [],
+    lines: { P1: { name: "The founding line", purpose: "Everything here." } },
     ...partial,
   };
 }
@@ -487,6 +491,32 @@ describe("checkState", () => {
       }),
     );
     expect(checkState(s).findings).toEqual([]);
+  });
+});
+
+describe("invariant 18, the improvement list (P5-N111, criterion 7)", () => {
+  function entries(n: number): State["improvements"] {
+    return Array.from({ length: n }, (_, i) => ({
+      id: `IE-${i + 1}`,
+      at: "2026-12-07T00:00:00Z",
+      source: "service" as const,
+      by: "the service",
+      place: { tool: "fire" },
+      text: `Entry ${i + 1}`,
+    }));
+  }
+
+  it("raises no warning under 200 open entries", () => {
+    const s = state({ improvements: entries(199) });
+    expect(checkState(s).findings.some((f) => f.invariant === 18)).toBe(false);
+  });
+
+  it("warns, naming the count, at 200 or more open entries, never an error", () => {
+    const s = state({ improvements: entries(200) });
+    const found = checkState(s).findings.filter((f) => f.invariant === 18);
+    expect(found).toHaveLength(1);
+    expect(found[0]!.severity).toBe("warning");
+    expect(found[0]!.message).toContain("200");
   });
 });
 
@@ -974,6 +1004,97 @@ describe("checkRepository", () => {
     expect(
       checkRepository(s, "/nonexistent", (p) => files.get(p) ?? null),
     ).toEqual([]);
+  });
+});
+
+/** Node P5-N100, criterion 1: the four plain words a node's row and
+ * panel show for where its verification stands. */
+describe("verificationStatusOf", () => {
+  function withCheck(checkPartial: Partial<Node> = {}): State {
+    const s = state();
+    s.nodes[2]!.stage = "verifying"; // P1-N003, parent P1-N001
+    s.nodes.push(
+      node({
+        id: "P1-N009",
+        title: "Verification of the second part",
+        stage: "specified",
+        parent: "P1-N003",
+        kind: "check",
+        ...checkPartial,
+      }),
+    );
+    return s;
+  }
+
+  function statusOf(
+    s: State,
+    nodeId = "P1-N003",
+  ): ReturnType<typeof verificationStatusOf> {
+    const byId = nodesById(s);
+    return verificationStatusOf(byId.get(nodeId)!, s, byId, openTaskByNode(s));
+  }
+
+  it("answers null for a node that has never reached verifying", () => {
+    const s = state();
+    expect(statusOf(s, "P1-N001")).toBeNull();
+  });
+
+  it("answers waiting when the check child offers verify with no task open yet", () => {
+    expect(statusOf(withCheck())).toBe("waiting");
+  });
+
+  it("answers reviewing when a verify task is open on the check child", () => {
+    const s = withCheck({ stage: "executing" });
+    s.tasks.push(
+      task({ id: "T001", node: "P1-N009", step: "verify", status: "open" }),
+    );
+    expect(statusOf(s)).toBe("reviewing");
+  });
+
+  it("answers failed when the check child's latest verify task closed blocked", () => {
+    const s = withCheck({
+      stage: "executing",
+      hold: { kind: "blocked", reason: "verification failed" },
+    });
+    s.tasks.push(
+      task({
+        id: "T001",
+        node: "P1-N009",
+        step: "verify",
+        status: "blocked",
+      }),
+    );
+    expect(statusOf(s)).toBe("failed");
+  });
+
+  it("answers passed when the check child's latest verify task closed closed", () => {
+    const s = withCheck({ stage: "done", done: "2026-11-02" });
+    s.tasks.push(
+      task({ id: "T001", node: "P1-N009", step: "verify", status: "closed" }),
+    );
+    expect(statusOf(s)).toBe("passed");
+  });
+
+  it("answers reviewing over a stale closed task once a later verify task is open (a rework's second round)", () => {
+    const s = withCheck({ stage: "executing" });
+    s.tasks.push(
+      task({
+        id: "T001",
+        node: "P1-N009",
+        step: "verify",
+        status: "blocked",
+        opened: "2026-11-01T00:00:00Z",
+        closed: "2026-11-01T01:00:00Z",
+      }),
+      task({
+        id: "T002",
+        node: "P1-N009",
+        step: "verify",
+        status: "open",
+        opened: "2026-11-02T00:00:00Z",
+      }),
+    );
+    expect(statusOf(s)).toBe("reviewing");
   });
 });
 

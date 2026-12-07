@@ -67,7 +67,10 @@ describe("plan-state import --write, over a repository with no orchestration/", 
     expect(result.stdout).toContain(
       "wrote orchestration/state.json and orchestration/import-record.md",
     );
-    expect(result.stdout).toContain("0 violation(s), 0 warning(s).");
+    // One warning is expected here: the import's own line (P1) has no
+    // `lines` entry yet (invariant 17, P5-N099) — a warning, not an
+    // error, so the owner can name lines later without failing CI.
+    expect(result.stdout).toContain("0 violation(s), 1 warning(s).");
     expect(existsSync(path.join(dir, "orchestration", "state.json"))).toBe(
       true,
     );

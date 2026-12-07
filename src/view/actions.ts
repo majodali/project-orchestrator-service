@@ -20,6 +20,7 @@ import {
   type MergeRule,
   type Offer,
 } from "../model/loop.js";
+import { IMPROVEMENT_TEXT_MAX_CHARS } from "../model/schema.js";
 import type { Decision, Node, State } from "../model/schema.js";
 import { runIdsOf, type FailedWatch } from "./mergeWatchFailures.js";
 import {
@@ -266,6 +267,50 @@ export function nodeActionsSection(
     "<h2>Actions</h2>",
     '<p class="note">Each commits one change to the state file on the default branch, as the service.</p>',
     forms,
+    "</section>",
+  ].join("\n");
+}
+
+export function nodeNoticePath(
+  owner: string,
+  repo: string,
+  id: string,
+): string {
+  return `${projectPath(owner, repo)}/node/${encodeURIComponent(id)}/notice`;
+}
+
+/**
+ * "Note friction here" (P5-N111, criterion 3): one line of text, one
+ * action, writing an improvement entry with the node as its place —
+ * never one of the lifecycle radios above, so it settles nothing and
+ * needs no note of its own. The answer is shown as an operation's is
+ * (P5-N087): JSON for the script, a plain page otherwise.
+ */
+export function nodeNoticeForm(
+  node: Node,
+  owner: string,
+  repo: string,
+): string {
+  return [
+    `<form class="operate" method="post" action="${nodeNoticePath(owner, repo, node.id)}" data-node-notice="${escapeHtml(node.id)}">`,
+    `<input type="text" name="text" size="50" maxlength="${IMPROVEMENT_TEXT_MAX_CHARS}" placeholder="Note friction here, for the improvement list" aria-label="Notice text" required>`,
+    `<button type="submit">Note friction</button>`,
+    "</form>",
+  ].join("");
+}
+
+/** The node page's "Improvement" section: the notice form, under its
+ * own heading, beside the lifecycle actions above it. */
+export function nodeNoticeSection(
+  node: Node,
+  owner: string,
+  repo: string,
+): string {
+  return [
+    "<section data-notice>",
+    "<h2>Improvement</h2>",
+    '<p class="note">Writes one entry to the project\'s improvement list, naming this node.</p>',
+    nodeNoticeForm(node, owner, repo),
     "</section>",
   ].join("\n");
 }

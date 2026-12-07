@@ -848,6 +848,15 @@ Resources:
       RouteKey: "GET /view/{owner}/{repo}/task/{id}"
       Target: !Sub "integrations/${McpIntegration}"
 
+  # node P5-N111 — the improvement list: the project's open entries,
+  # newest first. Same integration, same reasoning as the two above.
+  ViewProjectImprovementsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "GET /view/{owner}/{repo}/improvements"
+      Target: !Sub "integrations/${McpIntegration}"
+
   # node P5-N017 — the node panel beside the tree (X1), fetched by the
   # tree page's script in place of a navigation to ViewProjectNodeRoute.
   # Born under the full `/<surface>/<owner>/<repo>/<resource>/<id>`
@@ -992,6 +1001,26 @@ Resources:
     Properties:
       ApiId: !Ref HttpApi
       RouteKey: "POST /view/{owner}/{repo}/node/{id}/operation"
+      Target: !Sub "integrations/${McpIntegration}"
+
+  # node P5-N111 — "Note friction here": one improvement entry on the
+  # node, its answer shown as an operation's is. Same route shape as
+  # the operation route above.
+  ViewNodeNoticeRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "POST /view/{owner}/{repo}/node/{id}/notice"
+      Target: !Sub "integrations/${McpIntegration}"
+
+  # node P5-N100 — the "Fire again" button: a journal-only write
+  # through src/fire/run.ts's runFireAgain, never
+  # orchestration/state.json, the same route shape as the four above.
+  ViewNodeFireAgainRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "POST /view/{owner}/{repo}/node/{id}/fire-again"
       Target: !Sub "integrations/${McpIntegration}"
 
   # node P5-N056 — a showcase entry's own bytes, authenticated by its

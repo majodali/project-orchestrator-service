@@ -600,6 +600,10 @@ describe("the tree page", () => {
     const repo = sampleRepo();
     const state = sampleState();
     state.nodes[1]!.outcome = null; // a done node with no outcome: invariant 4
+    state.lines = {
+      P1: { name: "The first line", purpose: "x" },
+      P2: { name: "The second line", purpose: "y" },
+    };
     repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
     const { html } = await get(appOver(repo), `/view/${OWNER}/${REPO}`);
     expect(all(html, "data-problem")).toEqual([
@@ -1400,6 +1404,84 @@ describe("the node page", () => {
     );
     expect(answered).not.toContain("data-merge-watch-failures");
   });
+
+  it("links every review round, newest first, on the verified node's page and on its check node's own (P6-N052, criterion 8)", async () => {
+    const state = sampleState();
+    state.nodes.push(
+      node({
+        id: "P1-N900",
+        title: "A reworked part",
+        stage: "verifying",
+        parent: "P1-N001",
+      }),
+      node({
+        id: "P1-N901",
+        title: "Verification of A reworked part",
+        kind: "check",
+        stage: "specified",
+        parent: "P1-N900",
+        outcome: "P1-N900 is verified against its outcome.",
+      }),
+    );
+    state.tasks.push(
+      task({
+        id: "T900",
+        node: "P1-N901",
+        step: "verify",
+        status: "blocked",
+        closed: "2026-10-29T10:00:00Z",
+      }),
+      task({
+        id: "T901",
+        node: "P1-N901",
+        step: "verify",
+        status: "closed",
+        closed: "2026-10-30T10:00:00Z",
+      }),
+    );
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+
+    const { html: parentHtml } = await get(
+      appOver(repo),
+      `/view/${OWNER}/${REPO}/node/P1-N900`,
+    );
+    const rounds = all(parentHtml, "data-review-round");
+    expect(rounds).toEqual([
+      expect.stringContaining("round 2"),
+      expect.stringContaining("round 1"),
+    ]);
+    expect(rounds[0]).toContain("T901");
+    expect(rounds[0]).toContain("closed");
+    expect(rounds[0]).toContain("2026-10-30");
+    expect(rounds[1]).toContain("T900");
+    expect(rounds[1]).toContain("blocked");
+    expect(parentHtml).toContain(
+      `/blob/${SHA_A}/orchestration/reviews/P1-N900/2-T901.md`,
+    );
+    expect(parentHtml).toContain(
+      `/blob/${SHA_A}/orchestration/reviews/P1-N900/1-T900.md`,
+    );
+
+    const { html: checkHtml } = await get(
+      appOver(repo),
+      `/view/${OWNER}/${REPO}/node/P1-N901`,
+    );
+    expect(all(checkHtml, "data-review-round")).toHaveLength(2);
+    expect(checkHtml).toContain(
+      `/blob/${SHA_A}/orchestration/reviews/P1-N900/2-T901.md`,
+    );
+  });
+
+  it("shows no review round for a check node that has not been verified yet", async () => {
+    const { html } = await get(
+      appOver(sampleRepo()),
+      `/view/${OWNER}/${REPO}/node/P1-N003`,
+    );
+    expect(html).toContain("No review round yet.");
+    expect(all(html, "data-review-round")).toEqual([]);
+  });
 });
 
 describe("the task page", () => {
@@ -1530,7 +1612,7 @@ describe("the project select, with one project (node P5-N048, criteria 1-2)", ()
 });
 
 describe("over the coordinating repository's state file at d4cbb7e", () => {
-  it("renders the tree with 57 nodes, one gated node, no open decision, and no problem", async () => {
+  it("renders the tree with 57 nodes, one gated node, no open decision, and no violation", async () => {
     const { res, html } = await get(
       appOver(repositoryd4cbb7e()),
       `/view/${OWNER}/${REPO}`,
@@ -1542,7 +1624,14 @@ describe("over the coordinating repository's state file at d4cbb7e", () => {
     ).toHaveLength(57);
     expect(html).toContain('data-count-owner="1"');
     expect(html).not.toContain("data-open-decision");
-    expect(html).not.toContain("data-problems");
+    // This fixture predates plan lines (P5-N099): its three lines (P1,
+    // P2, P3) have no entry yet, each a warning under invariant 17,
+    // never a violation.
+    expect(all(html, "data-problem")).toEqual([
+      expect.stringContaining("warning, invariant 17, P1:"),
+      expect.stringContaining("warning, invariant 17, P2:"),
+      expect.stringContaining("warning, invariant 17, P3:"),
+    ]);
   });
 
   it("renders the node page of P2-N021 and the task page of T094", async () => {

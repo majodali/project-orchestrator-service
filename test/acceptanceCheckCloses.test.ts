@@ -508,6 +508,7 @@ describe("verify close: the acceptance record (criteria 6-13)", () => {
       taskId,
       status: "closed",
       summary: "Verified.",
+      report: "Checked every criterion by hand; all good.",
       acceptance: {
         command: "bash docs/oracle.sh",
         exitCode: 0,
@@ -565,6 +566,8 @@ describe("verify close: the acceptance record (criteria 6-13)", () => {
       taskId,
       status: "closed",
       summary: "Verified; the metric moved the wrong way.",
+      report:
+        "The acceptance check failed, but that is a measurement, not a defect.",
       acceptance: {
         command: "bash docs/oracle.sh",
         exitCode: 1,
@@ -588,6 +591,7 @@ describe("verify close: the acceptance record (criteria 6-13)", () => {
       taskId,
       status: "closed",
       summary: "Verified.",
+      report: "Checked every criterion by hand.",
       acceptance: { command: "bash docs/oracle.sh", exitCode: 0, output },
     });
     expect(closed.isError).toBeUndefined();
@@ -607,6 +611,7 @@ describe("verify close: the acceptance record (criteria 6-13)", () => {
       taskId,
       status: "closed",
       summary: "Verified.",
+      report: "Checked every criterion by hand.",
       acceptance: { command: "bash docs/oracle.sh", exitCode: 0, output },
     });
     expect(closed.isError).toBeUndefined();
@@ -643,6 +648,7 @@ describe("verify close: the acceptance record (criteria 6-13)", () => {
       taskId,
       status: "blocked",
       summary: "The command would not even run.",
+      report: "The acceptance check's own command failed to run at all.",
       acceptance: {
         command: "bash docs/oracle.sh",
         exitCode: 127,
@@ -663,6 +669,7 @@ describe("verify close: the acceptance record (criteria 6-13)", () => {
       taskId,
       status: "blocked",
       summary: "Could not finish checking.",
+      report: "Could not run the acceptance check this round.",
     });
     expect(blocked.isError).toBeUndefined();
     const t = stateAtHead(repo).tasks.find((x) => x.id === taskId)!;
@@ -678,6 +685,7 @@ describe("verify close: the acceptance record (criteria 6-13)", () => {
       taskId,
       status: "needs-judgment",
       summary: "Two readings fit; the owner picks.",
+      report: "Two readings of the criteria fit; the owner picks which.",
       asks: [{ question: "Which reading?", default: "The stricter one" }],
     });
     expect(gated.isError).toBeUndefined();
@@ -694,6 +702,7 @@ describe("verify close: the acceptance record (criteria 6-13)", () => {
       taskId,
       status: "closed",
       summary: "Verified.",
+      report: "Checked every criterion by hand.",
     });
     expect(closed.isError).toBeUndefined();
     const t = stateAtHead(repo).tasks.find((x) => x.id === taskId)!;

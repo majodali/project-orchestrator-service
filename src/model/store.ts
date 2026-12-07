@@ -14,6 +14,7 @@ import { checkState, childrenOf, type Finding } from "./check.js";
 import { orderSiblingsByDependency } from "./order.js";
 import { renderBacklog, renderPlan, renderRegister } from "./render.js";
 import { formatState, type State } from "./schema.js";
+import { REVIEW_FILE_PATTERN } from "./reviewFile.js";
 import type { CommitReader } from "../planRegister/registerFetcher.js";
 import {
   FileTooLargeError,
@@ -76,7 +77,8 @@ export function isWritablePath(path: string): boolean {
     path === REGISTER_PATH ||
     path === PLAN_PATH ||
     path === BACKLOG_PATH ||
-    JOURNAL_FILE_PATTERN.test(path)
+    JOURNAL_FILE_PATTERN.test(path) ||
+    REVIEW_FILE_PATTERN.test(path)
   );
 }
 
@@ -96,6 +98,10 @@ export interface WriteEvent {
   session: string | null;
   note: string;
   kind?: WriteEventKind;
+  /** A verify close's review-round file (P6-N052, ./reviewFile.ts),
+   * added to this commit beside the state file and its renderings.
+   * Absent on every other write. */
+  reportFile?: { path: string; content: string };
 }
 
 export interface ReadResult {
@@ -726,31 +732,35 @@ export class StateStore {
     const violations = findings.filter((f) => f.severity === "violation");
     if (violations.length > 0) throw new WriteRefusedError(violations);
 
-    const line = JSON.stringify({
-      ts: this.now()
-        .toISOString()
-        .replace(/\.\d{3}Z$/, "Z"),
-      event: "state-written",
-      task: event.task,
-      node: event.node,
-      stage: null,
-      role: null,
-      model: null,
-      session: event.session,
-      ref: baseSha,
-      note: event.note,
-      kind: event.kind,
-    });
-    const files = new Map<string, string>([
-      [STATE_PATH, formatState(next)],
-      [REGISTER_PATH, renderRegister(next)],
-      [PLAN_PATH, renderPlan(next)],
-      [BACKLOG_PATH, renderBacklog(next)],
-      [journalPath, appendLine(journal, line)],
-    ]);
-    for (const path of files.keys()) {
-      if (!isWritablePath(path)) {
-        throw new Error(`refusing to write ${path}: not on the allowlist`);
+      const line = JSON.stringify({
+        ts: this.now()
+          .toISOString()
+          .replace(/\.\d{3}Z$/, "Z"),
+        event: "state-written",
+        task: event.task,
+        node: event.node,
+        stage: null,
+        role: null,
+        model: null,
+        session: event.session,
+        ref: baseSha,
+        note: event.note,
+        kind: event.kind,
+      });
+      const files = new Map<string, string>([
+        [STATE_PATH, formatState(next)],
+        [REGISTER_PATH, renderRegister(next)],
+        [PLAN_PATH, renderPlan(next)],
+        [BACKLOG_PATH, renderBacklog(next)],
+        [journalPath, appendLine(journal, line)],
+      ]);
+      if (event.reportFile) {
+        files.set(event.reportFile.path, event.reportFile.content);
+      }
+      for (const path of files.keys()) {
+        if (!isWritablePath(path)) {
+          throw new Error(`refusing to write ${path}: not on the allowlist`);
+        }
       }
     }
     const result = await this.writer.commitFiles({

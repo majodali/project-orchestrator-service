@@ -11,9 +11,11 @@ import path from "node:path";
 import picomatch from "picomatch";
 import type { ZodError } from "zod";
 
+import { lineOf } from "./loop.js";
 import { isOrdered, orderSiblingsByDependency } from "./order.js";
 import { renderBacklog, renderPlan, renderRegister } from "./render.js";
 import {
+  IMPROVEMENT_WARN_AT,
   INTERIOR_STAGES,
   OUTCOME_MAX_WORDS,
   SUMMARY_MAX_WORDS,
@@ -181,6 +183,57 @@ export function isHiddenCheck(
 export function shownNodes(state: State): Node[] {
   const open = openTaskByNode(state);
   return state.nodes.filter((n) => !isHiddenCheck(n, open));
+}
+
+/** Where a node's verification stands, in the plain words node
+ * P5-N100 (criterion 1) wants on its row and its panel alike: null
+ * when the node has never reached `verifying` at all — it carries no
+ * check child yet, which is a different thing from waiting on one. */
+export type VerificationStatus = "waiting" | "reviewing" | "failed" | "passed";
+
+export const VERIFICATION_STATUS_LABEL: Readonly<
+  Record<VerificationStatus, string>
+> = {
+  waiting: "waiting for a reviewer",
+  reviewing: "being reviewed",
+  failed: "failed",
+  passed: "passed",
+};
+
+/** The hidden check child verification runs on, or undefined before
+ * the node has ever reached `verifying`. */
+export function checkChildOf(
+  node: Node,
+  byId: Map<string, Node>,
+): Node | undefined {
+  return [...byId.values()].find(
+    (c) => c.parent === node.id && c.kind === "check",
+  );
+}
+
+/** The check child's own latest verify task, by opening order, or null
+ * once it carries none yet. */
+export function latestVerifyTask(check: Node, state: State): Task | null {
+  const tasks = state.tasks
+    .filter((t) => t.node === check.id && t.step === "verify")
+    .sort((a, b) => (a.opened ?? "").localeCompare(b.opened ?? ""));
+  return tasks[tasks.length - 1] ?? null;
+}
+
+export function verificationStatusOf(
+  node: Node,
+  state: State,
+  byId: Map<string, Node>,
+  openTasks: Map<string, string[]>,
+): VerificationStatus | null {
+  const check = checkChildOf(node, byId);
+  if (!check) return null;
+  if ((openTasks.get(check.id) ?? []).length > 0) return "reviewing";
+  const latest = latestVerifyTask(check, state);
+  if (!latest) return "waiting";
+  if (latest.status === "blocked") return "failed";
+  if (latest.status === "closed") return "passed";
+  return "waiting";
 }
 
 export function classifyAll(state: State): Map<string, NodeClass> {
@@ -1051,6 +1104,41 @@ export function checkState(value: unknown): {
         );
       }
     }
+  }
+
+  // 17. Plan lines (P5-N099): a line with at least one node and no
+  // entry, and an entry whose line has no node, are each a warning,
+  // never an error — a left-over or a not-yet-named line never wedges
+  // the file.
+  {
+    const linesWithNodes = new Set(state.nodes.map((n) => lineOf(n.id)));
+    for (const l of linesWithNodes) {
+      if (state.lines?.[l] === undefined) {
+        find("warning", 17, l, `line ${l} has a node and no entry in lines`);
+      }
+    }
+    for (const key of Object.keys(state.lines ?? {})) {
+      if (!linesWithNodes.has(key)) {
+        find(
+          "warning",
+          17,
+          key,
+          `lines entry ${key} names a line with no node`,
+        );
+      }
+    }
+  }
+
+  // 18. The improvement list (P5-N111): at `IMPROVEMENT_WARN_AT` or
+  // more open entries the check warns, naming the count — never an
+  // error, and no entry is refused for want of room.
+  if ((state.improvements?.length ?? 0) >= IMPROVEMENT_WARN_AT) {
+    find(
+      "warning",
+      18,
+      null,
+      `the improvement list carries ${state.improvements!.length} open entries`,
+    );
   }
 
   // 10. Siblings follow the siblings they depend on.

@@ -52,6 +52,18 @@ export function nodeOperationPath(
   return `${projectPath(owner, repo)}/node/${encodeURIComponent(id)}/operation`;
 }
 
+/** The "Fire again" button's own route (node P5-N100, criterion 4):
+ * always under the panel node's own id — `id` — never the hidden
+ * check child's, which carries no page of its own; the form names the
+ * actual node and step to fire again as fields, below. */
+export function nodeFireAgainPath(
+  owner: string,
+  repo: string,
+  id: string,
+): string {
+  return `${projectPath(owner, repo)}/node/${encodeURIComponent(id)}/fire-again`;
+}
+
 /** One button that starts the `rerun-failed-run` operation (P2-N223,
  * C2) for one run: posts the operation's fixed name, the run's own
  * id and the run's own repository, no other field, to the node's own

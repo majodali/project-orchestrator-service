@@ -24,18 +24,28 @@ import {
   matchesFencePattern,
   resolveFence,
 } from "./model/fences.js";
+import { setLine } from "./model/lines.js";
 import {
   COST_SOURCES,
   DECISION_SUMMARY_MAX_CHARS,
+  FAULT_MAX_ENTRIES,
   FENCE_NAME,
   FENCE_ROLES,
+  FINDING_TEXT_MAX_CHARS,
   HIGHLIGHTS_MAX_CHARS,
+  IMPROVEMENT_SOURCES,
+  IMPROVEMENT_TEXT_MAX_CHARS,
+  LINE_ID,
+  REPORT_MAX_CHARS,
   STAGES,
   STEPS,
   TASK_STATUSES,
   TAKEN_VALUES,
   acceptanceRecordSchema,
+  faultsSchema,
   holdSchema,
+  improvementPlaceSchema,
+  lineSchema,
   nodeSchema,
   showcaseSchema,
   findingsSchema,
@@ -45,6 +55,7 @@ import {
   type State,
 } from "./model/schema.js";
 import {
+  addImprovementEntry,
   addNode,
   ancestorsOf,
   candidates,
@@ -2993,6 +3004,17 @@ export function registerStateTools(
               "and when a kind is outside the set, naming the kind and " +
               "the set. A close with none is accepted and counted as none.",
           ),
+        faults: faultsSchema
+          .optional()
+          .describe(
+            `Friction the closing session saw: at most ${FAULT_MAX_ENTRIES} ` +
+              "entries, each a kind and one line of text of at most " +
+              `${FINDING_TEXT_MAX_CHARS} characters, shaped as findings is. ` +
+              "Never stored on the task: each becomes one entry on the " +
+              'project\'s improvement list, with source "session" and the ' +
+              "task's node as its place. On any step and any status; a " +
+              "close with none is accepted and counted as none.",
+          ),
         acceptance: acceptanceRecordSchema
           .optional()
           .describe(
@@ -3004,6 +3026,23 @@ export function registerStateTools(
               "refused over 200,000. A closed close on such a node " +
               "without this is refused, naming the node's command. " +
               "Refused on any step but verify.",
+          ),
+        report: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            "The review round's full text: at least one character, at " +
+              `most ${REPORT_MAX_CHARS}, refused over that naming the cap. ` +
+              "Required at a verify close's closed, blocked and " +
+              "needs-judgment, naming the node when missing; a stale " +
+              "close, which no session makes, carries none and is not " +
+              "refused. Written, in this close's own commit, to the " +
+              "state repository at orchestration/reviews/<verified " +
+              "node>/<round>-<task>.md, opening with the verified node, " +
+              "the check node, the task, the status, the session, the " +
+              "model, the date and the node's pull requests, then the " +
+              "report verbatim. Refused on any step but verify.",
           ),
         session: sessionField,
         idempotencyKey: idempotencyField,
@@ -3633,6 +3672,67 @@ export function registerStateTools(
   );
 
   server.registerTool(
+    "improvement_add",
+    {
+      title: "Add an improvement entry",
+      description:
+        "Writes one entry to the project's improvement list and commits: " +
+        "friction the owner saw on a node (the view's own notice control), " +
+        "a session's own account at task_close (faults), or the service's " +
+        "own symptom. Declared as highlights_set is: needs no open task " +
+        "and no ownerInstruction, and changes nothing else — it adds and " +
+        "changes no node, task or decision.",
+      inputSchema: {
+        place: improvementPlaceSchema.describe(
+          "Where the friction was seen: exactly one of node, decision, " +
+            "task, page or tool.",
+        ),
+        text: z.string().min(1).max(IMPROVEMENT_TEXT_MAX_CHARS),
+        source: z.enum(IMPROVEMENT_SOURCES),
+        session: z
+          .string()
+          .min(1)
+          .describe(
+            "Who is writing: the session's own name, recorded in the " +
+              "journal and stored as the entry's by.",
+          ),
+        idempotencyKey: idempotencyField,
+      },
+    },
+    async (input) =>
+      run(() =>
+        withIdempotency(
+          "improvement_add",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            let entryId: string | undefined;
+            const result = await store().write("improvement add", (state) => {
+              const added = addImprovementEntry(
+                state,
+                {
+                  place: input.place,
+                  text: input.text,
+                  source: input.source,
+                  session: input.session,
+                },
+                timestamp(now),
+              );
+              entryId = added.entry.id;
+              return added.event;
+            });
+            return afterWrite(
+              result,
+              { entry: entryId },
+              input.session,
+              idempotencyFor("improvement_add", input.idempotencyKey, argsHash),
+            );
+          },
+        ),
+      ),
+  );
+
+  server.registerTool(
     "node_add",
     {
       title: "Add a node",
@@ -3906,6 +4006,70 @@ export function registerStateTools(
               { name, fence },
               input.session,
               idempotencyFor("fence_add", input.idempotencyKey, argsHash),
+            );
+          },
+        ),
+      ),
+  );
+
+  server.registerTool(
+    "line_set",
+    {
+      title: "Set a plan line's name and purpose",
+      description:
+        "Sets one plan line's name and purpose, or replaces them, and commits: " +
+        "unlike a fence's name, a line's words are not fixed for the file's " +
+        "life, since the owner may amend one. Shown above that line's roots by " +
+        "docs/plan.md's rendering and the view's node tree. Refused, naming the " +
+        "line, when no node's identifier is in it: a key is never made for a " +
+        "line that does not exist. Refused without the open task it names, " +
+        "unless it carries ownerInstruction. " +
+        WARNINGS_NOTE,
+      inputSchema: {
+        line: z
+          .string()
+          .regex(LINE_ID, "a plan line, P<n>")
+          .describe("The plan line, such as P5."),
+        name: lineSchema.shape.name.describe(
+          "The line's name in the owner's own words: at least two words, at " +
+            "most 80 characters.",
+        ),
+        purpose: lineSchema.shape.purpose.describe(
+          "One sentence saying what the thread is for, 1 to 240 characters.",
+        ),
+        reason: z
+          .string()
+          .min(1)
+          .describe(
+            "Why, in one sentence; goes in the commit and the journal.",
+          ),
+        ...authorityFields,
+        session: sessionField,
+        idempotencyKey: idempotencyField,
+      },
+    },
+    async (input) =>
+      run(() =>
+        withIdempotency(
+          "line_set",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            let line: unknown;
+            const result = await guardedWrite(
+              input,
+              `line ${input.line} set`,
+              (state) => {
+                const set = setLine(state, input);
+                line = set.line;
+                return set.event;
+              },
+            );
+            return afterWrite(
+              result,
+              { line: input.line, entry: line },
+              input.session,
+              idempotencyFor("line_set", input.idempotencyKey, argsHash),
             );
           },
         ),
