@@ -31,6 +31,7 @@ import {
   ACCEPTANCE_OUTPUT_MAX_CHARS,
   REPORT_MAX_CHARS,
   SUMMARY_MAX_WORDS,
+  TOOL_POINTS,
   type AcceptanceCheck,
   type AcceptanceRecord,
   type CostSource,
@@ -45,6 +46,8 @@ import {
   type Task,
   type TaskStatus,
   type Taken,
+  type ToolPoint,
+  type Tools,
 } from "./schema.js";
 
 /** A task open longer than this is closed as stale by `task_next`. */
@@ -201,6 +204,70 @@ export function deferredCauses(
  * refusal can both read it (P6-N008, criterion 9). */
 export function deferredReason(causes: readonly string[]): string {
   return `held for: ${causes.join("; ")}`;
+}
+
+/** The project's own default tools, one list per point (docs/plans/
+ * p6-n007-tool-points-on-a-node.md, The field). */
+export type ToolsSettings = Readonly<Record<ToolPoint, readonly string[]>>;
+
+export const EMPTY_TOOLS_SETTINGS: ToolsSettings = {
+  beforeClose: [],
+  atVerify: [],
+  afterMerge: [],
+};
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function workflowNamesOrEmpty(value: unknown): readonly string[] {
+  if (!Array.isArray(value) || value.length === 0) return [];
+  if (!value.every((v) => typeof v === "string" && v.length > 0)) return [];
+  return value;
+}
+
+/** `orchestration/orchestrator.json`'s own `tools` section (P6-N007,
+ * child A1, criterion 5), read the same way `src/fire/settings.ts`,
+ * `src/watch/settings.ts`, `src/triager/settings.ts` and
+ * `src/measure/settings.ts` read their own sections of the same
+ * file: absent, malformed, or wrongly typed all parse to the empty
+ * defaults. Never throws: a malformed settings file leaves every
+ * point without a project default rather than failing the write that
+ * read it. */
+export function parseToolsSettings(text: string | null): ToolsSettings {
+  if (text === null) return EMPTY_TOOLS_SETTINGS;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return EMPTY_TOOLS_SETTINGS;
+  }
+  if (!isPlainObject(raw) || !isPlainObject(raw.tools)) {
+    return EMPTY_TOOLS_SETTINGS;
+  }
+  const tools = raw.tools;
+  const out: Record<string, readonly string[]> = {};
+  for (const point of TOOL_POINTS)
+    out[point] = workflowNamesOrEmpty(tools[point]);
+  return out as ToolsSettings;
+}
+
+/** A tool point's effective list for a node (docs/plans/
+ * p6-n007-tool-points-on-a-node.md, The field): the node's own list
+ * when it gives that point, else the project's section for it, else
+ * empty, point by point — as `effectiveMergeRule` reads the merge
+ * rule's own setting. A point the node gives empty takes no project
+ * default. Pure, so every seam that starts a tool (A2, A3, A4) calls
+ * it with no I/O of its own; a caller that has not read the settings
+ * leaves `settings` out and gets only the node's own list. */
+export function effectiveTools(
+  node: Node,
+  point: ToolPoint,
+  settings?: ToolsSettings,
+): readonly string[] {
+  const nodeList = node.tools?.[point];
+  if (nodeList !== undefined) return nodeList;
+  return settings?.[point] ?? [];
 }
 
 /**
@@ -743,6 +810,7 @@ export function scopeOf(node: Node): string {
     repository: node.repository,
     fence: node.fence ?? null,
     acceptanceCheck: node.acceptanceCheck ?? null,
+    tools: node.tools ?? null,
     after: node.after,
     docs: node.docs,
     criteria: node.criteria ?? null,
@@ -941,6 +1009,10 @@ export interface CloseInput {
    * node's criteria (docs/specs/p5-n092-criterion-status.md, The
    * field), as it delivers `docs`, `fence` and `next`. */
   criteria?: Node["criteria"];
+  /** The node's custom tools, delivered at a `specify` step's close
+   * with status `closed`, as `fence`, `docs` and `next` are (P6-N007,
+   * child A1): null, or an object of the three tool points. */
+  tools?: Tools | null;
   session?: string;
   /** The files or the report this task showcases (P5-N056): titles
    * and paths only, checked against the pull request's tree by the
@@ -1251,6 +1323,9 @@ export function closeTask(
     ) {
       node.criteria = input.criteria;
     }
+    if (task.step === "specify" && input.tools !== undefined) {
+      node.tools = input.tools;
+    }
     // A verification's questions go on the node it verified: its own
     // check node is done now, and hidden. Opened before `closeOut`, so
     // a parked ask here is on the state a parked-decision check in
@@ -1427,6 +1502,10 @@ export interface AddInput {
    * set, as it may `fence` and `acceptanceCheck` (docs/specs/
    * p5-n092-criterion-status.md, The field). */
   criteria?: Node["criteria"];
+  /** The node's custom tools, by the three points, or null (the
+   * default): a `break down` step may enter a child with its tools
+   * already set (P6-N007, child A1). */
+  tools?: Tools | null;
   /** The run's stop condition (docs/process/runs.md): refused with a
    * budgeted ancestor, naming it (P6-N010, criterion 6) — a brand new
    * node has no descendants yet to carry one of its own. */
@@ -1498,6 +1577,7 @@ export function addNode(
       ? { acceptanceCheck: input.acceptanceCheck }
       : {}),
     ...(input.criteria !== undefined ? { criteria: input.criteria } : {}),
+    ...(input.tools !== undefined ? { tools: input.tools } : {}),
     ...(input.budget !== undefined ? { budget: input.budget } : {}),
     ...(input.mergeRule !== undefined ? { mergeRule: input.mergeRule } : {}),
   };

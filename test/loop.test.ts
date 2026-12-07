@@ -1205,6 +1205,13 @@ describe("the claim and the close-out", () => {
     const s = stateAtHead(repo);
     expect(s.tasks[0]!.summary).toContain("Scope changed during T001");
   });
+
+  it("counts a node's tools as its scope too (P6-N007, child A1, criterion 3)", () => {
+    const a = node({ id: "P1-N001", title: "A node", stage: "specified" });
+    const tools = { beforeClose: ["ci.yml"] };
+    expect(scopeOf({ ...a, tools })).not.toBe(scopeOf(a));
+    expect(scopeOf({ ...a, tools: null })).toBe(scopeOf(a));
+  });
 });
 
 describe("the way a task was taken (P5-N010)", () => {

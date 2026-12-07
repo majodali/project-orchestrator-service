@@ -2131,6 +2131,13 @@ export function registerStateTools(
             "The node's criteria, by id and text, or null to clear them. " +
               "Counts as the node's scope, like title and outcome.",
           ),
+        tools: nodeSchema.shape.tools.describe(
+          "The node's custom tools, by the three points (beforeClose, " +
+            "atVerify, afterMerge), or null to clear them. Counts as the " +
+            "node's scope. Refused, naming the task, while an open execute " +
+            "or verify task stands on this node: the tool a node is judged " +
+            "by is neither the worker's nor the reviewer's to change.",
+        ),
         note: z.string().nullable().optional(),
         after: z
           .array(nodeId)
@@ -3373,6 +3380,11 @@ export function registerStateTools(
             "the node's criteria, by id and text, as it delivers `docs`, " +
             "`title` and `outcome`.",
         ),
+        tools: nodeSchema.shape.tools.describe(
+          "What a `specify` step closing `closed` delivers as the node's " +
+            "tools, by the three points (beforeClose, atVerify, " +
+            "afterMerge), as it delivers `fence`, `docs` and `next`.",
+        ),
         branch: z
           .string()
           .min(1)
@@ -4370,6 +4382,11 @@ export function registerStateTools(
         criteria: nodeSchema.shape.criteria.describe(
           "The node's criteria, by id and text, for a break down step " +
             "entering a child with its criteria already set.",
+        ),
+        tools: nodeSchema.shape.tools.describe(
+          "The node's custom tools, by the three points (beforeClose, " +
+            "atVerify, afterMerge), for a break down step entering a child " +
+            "with its tools already set.",
         ),
         budget: nodeSchema.shape.budget.describe(
           "The run's stop condition. Refused with a budgeted ancestor, naming it.",
