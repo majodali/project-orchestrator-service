@@ -571,6 +571,32 @@ export const highlightsSchema = z.object({
 });
 export type Highlights = z.infer<typeof highlightsSchema>;
 
+/** A plan line's identifier, the `P<n>` namespace a node's own
+ * identifier begins with (`node_add`'s `line` argument, `lineOf`). */
+export const LINE_ID = /^P\d+$/;
+const lineIdField = z.string().regex(LINE_ID, "a plan line, P<n>");
+
+const lineNameField = z
+  .string()
+  .min(1)
+  .max(80)
+  .superRefine((value, ctx) => {
+    if (wordCount(value) < 2) {
+      ctx.addIssue({ code: "custom", message: "a name is at least two words" });
+    }
+  });
+
+/** A plan line's name and purpose (P5-N099, "The field"), the owner's
+ * own words above that line's roots in `docs/plan.md` and the view.
+ * Written only by `line_set`; nothing removes a key. */
+export const lineSchema = z
+  .object({
+    name: lineNameField,
+    purpose: z.string().min(1).max(240),
+  })
+  .strict();
+export type Line = z.infer<typeof lineSchema>;
+
 export const stateSchema = z.object({
   schema: z.literal(SCHEMA_VERSION),
   /** The managed repository, `owner/name`. */
@@ -592,6 +618,14 @@ export const stateSchema = z.object({
   /** The project's highlights panel (P5-N052). Absent until the first
    * `highlights_set`. */
   highlights: highlightsSchema.optional(),
+  /** A name and a one-sentence purpose for each plan line (P5-N099),
+   * shown above that line's roots by `docs/plan.md`'s rendering and
+   * the view's node tree. A key is a plan line, `LINE_ID`. Written
+   * only by `line_set`; nothing removes a key, so a line that loses
+   * its last node to `node_remove` leaves a warning, not an error
+   * (invariant 17). Absent until the first `line_set`, as `highlights`
+   * is. */
+  lines: z.record(lineIdField, lineSchema).optional(),
 });
 export type State = z.infer<typeof stateSchema>;
 

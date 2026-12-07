@@ -184,7 +184,7 @@ describe("the round trips the owner's click causes, by part", () => {
     });
   });
 
-  it("a node action that lifts a hold and fires exactly one task: 17 round trips", async () => {
+  it("a node action that lifts a hold and fires exactly one task: 19 round trips", async () => {
     const repo = repoAt(heldPlannedState(), FIRE_SETTINGS);
     const store = new StateStore({
       reader: repo,
@@ -222,19 +222,23 @@ describe("the round trips the owner's click causes, by part", () => {
     expect(fireCalls).toBe(1);
     // The node-action route's own guard read (1 resolve + 1 read, run
     // for every action to check whether a verification failed) + the
-    // write (4) + the fire check's state/settings/journal reads (1
-    // resolve + 4 read: state, settings, and the journal's two
-    // periods, P2-N133) + the fired and fire-session journal lines,
-    // each its own commit (1 resolve + 1 read + 1 commit, twice) + the
-    // merge watch check right after it (P2-N080, F7), reusing the fire
-    // check's own read of the state and the journal (node P2-N179,
-    // criterion 2) rather than reading either again: no GitHub call of
-    // its own.
+    // write (4) + the write's own answer reading the journal back, at
+    // the write's own already-known sha, for the lifted node's newly
+    // offered step's own firing (2 read, the journal's two periods,
+    // P2-N133 — no resolve, since the sha is already known; node
+    // P5-N100, criterion 3, the step this very write goes on to fire)
+    // + the fire check's state/settings/journal reads (1 resolve + 4
+    // read: state, settings, and the journal's two periods) + the
+    // fired and fire-session journal lines, each its own commit (1
+    // resolve + 1 read + 1 commit, twice) + the merge watch check
+    // right after it (P2-N080, F7), reusing the fire check's own read
+    // of the state and the journal (node P2-N179, criterion 2) rather
+    // than reading either again: no GitHub call of its own.
     expect(counts(repo)).toEqual({
       resolve: 5,
-      read: 9,
+      read: 11,
       commit: 3,
-      total: 17,
+      total: 19,
     });
     // The Secrets Manager read and the fire endpoint's own call are
     // not GitHub round trips, so they are not in the count above; they

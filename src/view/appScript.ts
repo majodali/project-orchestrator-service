@@ -540,7 +540,9 @@ export const VIEW_APP_SCRIPT = `(function () {
   var activeSearchTerm = "";
 
   /** Reverts every row's hidden, dimmed and marked state to plain
-   * (the search box cleared). */
+   * (the search box cleared). A plan line's header (P5-N099) carries
+   * no title or identifier to unhighlight, only the same hidden flag
+   * a row carries. */
   function clearSearchMarks() {
     var rows = document.querySelectorAll("li[data-node]");
     for (var i = 0; i < rows.length; i++) {
@@ -550,6 +552,33 @@ export const VIEW_APP_SCRIPT = `(function () {
       if (title) setHighlighted(title, "");
       var idEl = rows[i].querySelector("[data-node-id]");
       if (idEl) setHighlighted(idEl, "");
+    }
+    var headers = document.querySelectorAll("li[data-line]");
+    for (var h = 0; h < headers.length; h++) {
+      headers[h].removeAttribute("data-search-hidden");
+    }
+  }
+
+  /** Hides a plan line's header (P5-N099) exactly when none of the
+   * roots between it and the next header (or the end of the tree) is
+   * left visible — the same rule the search applies to a row, so no
+   * header stands over a line with no visible root (criterion 3 of
+   * the refinements). */
+  function applySearchToLineHeaders() {
+    var headers = document.querySelectorAll("ul.tree>li[data-line]");
+    for (var i = 0; i < headers.length; i++) {
+      var header = headers[i];
+      var visible = false;
+      var sibling = header.nextElementSibling;
+      while (sibling && !sibling.hasAttribute("data-line")) {
+        if (!sibling.hasAttribute("data-search-hidden")) {
+          visible = true;
+          break;
+        }
+        sibling = sibling.nextElementSibling;
+      }
+      if (visible) header.removeAttribute("data-search-hidden");
+      else header.setAttribute("data-search-hidden", "");
     }
   }
 
@@ -617,6 +646,7 @@ export const VIEW_APP_SCRIPT = `(function () {
       var idEl = row.querySelector("[data-node-id]");
       if (idEl) setHighlighted(idEl, isSelf ? term : "");
     }
+    applySearchToLineHeaders();
     // Every row left visible has its own \`<details>\` opened, so the
     // path to any match needs no fold of the owner's own (criteria 1
     // and 2); a hidden row's fold does not matter, left as it is.
@@ -1212,6 +1242,32 @@ export const VIEW_APP_SCRIPT = `(function () {
     }
   }
 
+  // Node P5-N100, criterion 1: the plain word a fresh render would
+  // carry in the row's own title attribute, mirroring
+  // ../model/check.js's VERIFICATION_STATUS_LABEL.
+  var VERIFY_STATUS_LABEL = {
+    waiting: "waiting for a reviewer",
+    reviewing: "being reviewed",
+    failed: "failed",
+    passed: "passed",
+  };
+
+  /** This row's own "data-verify-status" and its plain-word title
+   * (node P5-N100, criterion 1), kept in step with a fresh render's
+   * own attribute; removed once the skeleton answers none. */
+  function patchVerifyStatus(row, n) {
+    if (n.verifyStatus) {
+      row.setAttribute("data-verify-status", n.verifyStatus);
+      row.setAttribute(
+        "title",
+        VERIFY_STATUS_LABEL[n.verifyStatus] || n.verifyStatus,
+      );
+    } else {
+      row.removeAttribute("data-verify-status");
+      row.removeAttribute("title");
+    }
+  }
+
   /** Patches one row's always-present fields (mark, title) from its
    * skeleton entry, together with the marks the owner's attention and
    * D222's quasi-status depend on, and its own decision count
@@ -1227,6 +1283,7 @@ export const VIEW_APP_SCRIPT = `(function () {
     patchOwnQuasi(row, n);
     patchDecisionCount(row, n);
     patchAttention(row, n);
+    patchVerifyStatus(row, n);
   }
 
   /** Fetches the skeleton and patches the rendered rows against it in

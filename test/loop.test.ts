@@ -163,6 +163,7 @@ function plan(): State {
         decided: "2026-10-01",
       }),
     ],
+    lines: { P1: { name: "The founding line", purpose: "Everything here." } },
   };
 }
 

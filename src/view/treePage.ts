@@ -101,13 +101,17 @@ import {
   childrenOf,
   classifyAll,
   nodesById,
+  openTaskByNode,
   pausedBy,
   recentlyFinished,
   recentlyFinishedKind,
   shownNodes,
+  verificationStatusOf,
+  VERIFICATION_STATUS_LABEL,
   type Finding,
   type NodeClass,
 } from "../model/check.js";
+import { lineOf } from "../model/loop.js";
 import type { Decision, Node, State } from "../model/schema.js";
 import type { Project } from "../projects.js";
 import { committedLine, decisionForm } from "./actions.js";
@@ -451,6 +455,9 @@ function renderTree(
   questioned: Set<string>,
   mode: OpenMode,
   commit: PageCommit,
+  fullState: State,
+  fullById: Map<string, Node>,
+  openTasks: Map<string, string[]>,
 ): string {
   const children = childrenOf(state);
   const byId = nodesById(state);
@@ -463,6 +470,19 @@ function renderTree(
     const cls = classes.get(n.id)!;
     const own = ownBelow(n, classes, openDecisions, quasi);
     const attention = needsAttention(own) ? " attention" : "";
+    // A check child hidden from this filtered `state` still carries
+    // the node's own verification status (node P5-N100, criterion 1):
+    // read against the full, unfiltered state, since "waiting for a
+    // reviewer" is exactly the case `isHiddenCheck` hides.
+    const verifyStatus = verificationStatusOf(
+      n,
+      fullState,
+      fullById,
+      openTasks,
+    );
+    const verifyAttr = verifyStatus
+      ? ` data-verify-status="${escapeHtml(verifyStatus)}" title="${escapeHtml(VERIFICATION_STATUS_LABEL[verifyStatus])}"`
+      : "";
     // Found in tree order by the "next" control (../view/appScript.ts),
     // which needs no other field: the row's own status already says
     // why.
@@ -506,11 +526,11 @@ function renderTree(
       ? ` data-outcome="${escapeHtml(n.outcome)}"`
       : "";
     if (kids.length === 0) {
-      return `<li data-node="${escapeHtml(n.id)}"${attentionAttr}${quasiAttr}${pausedAttr}${afterAttr}${outcomeAttr}><div class="leaf${attention}">${row}</div></li>`;
+      return `<li data-node="${escapeHtml(n.id)}"${attentionAttr}${quasiAttr}${pausedAttr}${afterAttr}${outcomeAttr}${verifyAttr}><div class="leaf${attention}">${row}</div></li>`;
     }
     const open = isOpen(n, depth) ? " open" : "";
     return [
-      `<li data-node="${escapeHtml(n.id)}"${attentionAttr}${quasiAttr}${pausedAttr}${afterAttr}${outcomeAttr}><details${open}><summary class="${attention.trim()}">${row}</summary>`,
+      `<li data-node="${escapeHtml(n.id)}"${attentionAttr}${quasiAttr}${pausedAttr}${afterAttr}${outcomeAttr}${verifyAttr}><details${open}><summary class="${attention.trim()}">${row}</summary>`,
       "<ul>",
       ...kids.map((k) => visit(k, depth + 1)),
       "</ul>",
@@ -525,9 +545,63 @@ function renderTree(
     // fold restoration and scope its `localStorage` keys without a
     // project argument of its own.
     `<ul class="tree" data-tree data-tree-base="${escapeHtml(treeSkeletonPath(commit.owner, commit.repo))}" data-project-path="${escapeHtml(projectPath(commit.owner, commit.repo))}">`,
-    ...state.nodes.filter((n) => n.parent === null).map((n) => visit(n, 0)),
+    ...lineGroupedRows(state, visit),
     "</ul>",
   ].join("\n");
+}
+
+/** A plan line's name and purpose, above that line's roots (P5-N099):
+ * an `<li data-line>` carrying no `data-node`, so it is invisible to
+ * every client behaviour keyed on that attribute (the fold restore,
+ * the shown-of-total count and the selection) — only the search box
+ * (./appScript.ts) reads `data-line` on its own, to hide and restore
+ * a header by the same rule it applies to a row. Lines are shown in
+ * ascending numeric order of the line's number; within a line the
+ * roots keep the state file's own order, unchanged (criteria 8, 9,
+ * 10). A line with no entry in `state.lines` renders its roots as
+ * before, with no header. With no `lines` section at all, roots are
+ * not grouped at all: each stays exactly where it is in the file —
+ * grouping by line, even stably, would move a line's second root next
+ * to its first when the two are not already adjacent. */
+function lineGroupedRows(
+  state: State,
+  visit: (n: Node, depth: number) => string,
+): string[] {
+  const roots = state.nodes.filter((n) => n.parent === null);
+  if (state.lines === undefined) {
+    return roots.map((root) => visit(root, 0));
+  }
+  const rootsByLine = new Map<string, Node[]>();
+  for (const root of roots) {
+    const line = lineOf(root.id);
+    const group = rootsByLine.get(line);
+    if (group) group.push(root);
+    else rootsByLine.set(line, [root]);
+  }
+  // Once the section exists, the lines sort ascending (criterion 8).
+  const lineIds = [...rootsByLine.keys()].sort(
+    (a, b) => Number(a.slice(1)) - Number(b.slice(1)),
+  );
+  const rows: string[] = [];
+  for (const lineId of lineIds) {
+    const entry = state.lines?.[lineId];
+    if (entry) rows.push(lineHeaderRow(lineId, entry));
+    for (const root of rootsByLine.get(lineId)!) rows.push(visit(root, 0));
+  }
+  return rows;
+}
+
+function lineHeaderRow(
+  lineId: string,
+  entry: { name: string; purpose: string },
+): string {
+  return (
+    `<li data-line="${escapeHtml(lineId)}"><div class="line-header">` +
+    `<span class="line-name">${escapeHtml(entry.name)}</span> ` +
+    `<span class="id">(${escapeHtml(lineId)})</span>` +
+    `<span class="line-purpose">${escapeHtml(entry.purpose)}</span>` +
+    `</div></li>`
+  );
 }
 
 /** A status's own nodes, the same filter the chip's count uses (work
@@ -791,7 +865,18 @@ export function renderTreePage(
     '<div class="split">',
     "<section data-plan>",
     searchRow(totalAttention, shownDefault, state.nodes.length),
-    renderTree(state, classes, openDecisions, quasi, questioned, mode, commit),
+    renderTree(
+      state,
+      classes,
+      openDecisions,
+      quasi,
+      questioned,
+      mode,
+      commit,
+      read.state,
+      fullById,
+      openTaskByNode(read.state),
+    ),
     searchIndexAttr(read.state, fullById),
     problemsSection(read.findings),
     "</section>",

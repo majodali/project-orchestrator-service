@@ -9,6 +9,7 @@ import {
   answeredFires,
   lastLineDecisionClose,
   lastStateWriteTimestampsByTask,
+  latestFireFor,
   matchFiredFor,
   parseDecisionCloses,
   parseJournal,
@@ -563,6 +564,157 @@ describe("matchFiredFor", () => {
     expect(
       matchFiredFor([earlier, later], "session_015Vm2MtBkbHdt6MRTLXRD9J", NOW),
     ).toEqual(later);
+  });
+});
+
+/** Node P5-N100, criterion 3: the view's panel reads this back to
+ * show, beside a currently offered step, when the service fired it
+ * and either the session it started or that none did. */
+describe("latestFireFor", () => {
+  function journalWith(partial: Partial<ReturnType<typeof parseJournal>>) {
+    return {
+      fired: [],
+      fire429: [],
+      firedSession: [],
+      fireNoSession: [],
+      mergeWatchOpens: [],
+      mergeWatchCloses: [],
+      previewReserved: [],
+      previewReleased: [],
+      ...partial,
+    };
+  }
+
+  it("answers null when no fired line names this node and step", () => {
+    expect(latestFireFor(journalWith({}), "P1-N001", "execute")).toBeNull();
+  });
+
+  it("pairs the latest fired line with its own fired-session line", () => {
+    const journal = journalWith({
+      fired: [
+        {
+          ts: "2026-12-01T18:00:00Z",
+          node: "P1-N001",
+          step: "execute",
+          task: "trig_impl",
+          session: null,
+        },
+      ],
+      firedSession: [
+        {
+          ts: "2026-12-01T18:00:00Z",
+          node: "P1-N001",
+          step: "execute",
+          task: "trig_impl",
+          sessionId: "session_abc",
+          sessionUrl: "https://claude.ai/code/session_abc",
+        },
+      ],
+    });
+    expect(latestFireFor(journal, "P1-N001", "execute")).toEqual({
+      ts: "2026-12-01T18:00:00Z",
+      task: "trig_impl",
+      session: {
+        id: "session_abc",
+        url: "https://claude.ai/code/session_abc",
+      },
+      noSession: null,
+    });
+  });
+
+  it("pairs the latest fired line with its own fire-no-session line", () => {
+    const journal = journalWith({
+      fired: [
+        {
+          ts: "2026-12-01T18:00:00Z",
+          node: "P1-N001",
+          step: "execute",
+          task: "trig_impl",
+          session: null,
+        },
+      ],
+      fireNoSession: [
+        {
+          ts: "2026-12-01T18:00:00Z",
+          node: "P1-N001",
+          step: "execute",
+          task: "trig_impl",
+          reason: "no-session-id",
+          status: null,
+          detail: "the endpoint answered with no session identifier",
+        },
+      ],
+    });
+    expect(latestFireFor(journal, "P1-N001", "execute")).toEqual({
+      ts: "2026-12-01T18:00:00Z",
+      task: "trig_impl",
+      session: null,
+      noSession: {
+        reason: "no-session-id",
+        status: null,
+        detail: "the endpoint answered with no session identifier",
+      },
+    });
+  });
+
+  it("reads only the latest fire for this node and step, not an earlier one", () => {
+    const journal = journalWith({
+      fired: [
+        {
+          ts: "2026-12-01T18:00:00Z",
+          node: "P1-N001",
+          step: "execute",
+          task: "trig_impl",
+          session: null,
+        },
+        {
+          ts: "2026-12-01T19:00:00Z",
+          node: "P1-N001",
+          step: "execute",
+          task: "trig_impl",
+          session: null,
+        },
+      ],
+      fireNoSession: [
+        {
+          ts: "2026-12-01T18:00:00Z",
+          node: "P1-N001",
+          step: "execute",
+          task: "trig_impl",
+          reason: "call-failed",
+          status: 500,
+          detail: "boom",
+        },
+      ],
+      firedSession: [
+        {
+          ts: "2026-12-01T19:00:00Z",
+          node: "P1-N001",
+          step: "execute",
+          task: "trig_impl",
+          sessionId: "session_def",
+          sessionUrl: "https://claude.ai/code/session_def",
+        },
+      ],
+    });
+    const outcome = latestFireFor(journal, "P1-N001", "execute");
+    expect(outcome?.ts).toBe("2026-12-01T19:00:00Z");
+    expect(outcome?.session?.id).toBe("session_def");
+  });
+
+  it("answers null when the latest fire's own call answer has not landed yet", () => {
+    const journal = journalWith({
+      fired: [
+        {
+          ts: "2026-12-01T18:00:00Z",
+          node: "P1-N001",
+          step: "execute",
+          task: "trig_impl",
+          session: null,
+        },
+      ],
+    });
+    expect(latestFireFor(journal, "P1-N001", "execute")).toBeNull();
   });
 });
 

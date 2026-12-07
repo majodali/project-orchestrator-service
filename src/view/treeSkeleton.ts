@@ -17,11 +17,14 @@
 import {
   classifyAll,
   nodesById,
+  openTaskByNode,
   recentlyFinished,
   recentlyFinishedKind,
   shownNodes,
+  verificationStatusOf,
   type NodeClass,
   type QuasiKind,
+  type VerificationStatus,
 } from "../model/check.js";
 import type { Hold, Node, State } from "../model/schema.js";
 import {
@@ -41,6 +44,11 @@ export interface SkeletonNode {
   holdKind: Hold["kind"] | null;
   status: NodeClass;
   quasiKind: QuasiKind | null;
+  /** Where this node's verification stands (node P5-N100, criterion
+   * 1), read against the full state, since a check child offering
+   * `verify` with no task open yet ("waiting for a reviewer") is
+   * exactly the case this tree's own `shown` filter hides. */
+  verifyStatus: VerificationStatus | null;
   /** This node's own counts, itself only (treePage.ts's `ownBelow`). */
   own: Below;
   /** Counts over this node's subtree, itself included
@@ -72,6 +80,7 @@ export function buildSkeleton(
       .map((n) => n.id),
   );
   const below = countBelow(shownState, classes, openDecisions, quasi);
+  const openTasks = openTaskByNode(state);
   const nodes: SkeletonNode[] = shown.map((n) => ({
     id: n.id,
     title: n.title,
@@ -82,6 +91,7 @@ export function buildSkeleton(
     holdKind: n.hold?.kind ?? null,
     status: classes.get(n.id)!,
     quasiKind: recentlyFinishedKind(n, shownState, nowMs),
+    verifyStatus: verificationStatusOf(n, state, fullById, openTasks),
     own: ownBelow(n, classes, openDecisions, quasi),
     below: below.get(n.id)!,
   }));
