@@ -134,6 +134,7 @@ import {
   appendMergeRefusalLine,
   ensureMerged,
   mergeRefusalRawText,
+  parseMergeRefusedLines,
   type ChangedFile,
   type PullRequests,
   type PullRequestState,
@@ -182,6 +183,12 @@ import {
 } from "./fire/ledger.js";
 import { buildRunMeasures } from "./model/runMeasures.js";
 import { reduceRunMeasures } from "./model/runFiguresBudget.js";
+import {
+  appendCloseRefusedLine,
+  parseCloseRefusedLines,
+  parseStepOfferedLines,
+} from "./model/measuresLedger.js";
+import { buildProjectMeasuresOverWindows } from "./model/projectMeasures.js";
 import { VIEW_SESSION } from "./view/parts.js";
 import {
   appendMergeWatchLines,
@@ -3083,11 +3090,21 @@ export function registerStateTools(
                   ? input.fence
                   : (headNodeAtBase?.fence ?? null)) === null;
               if (endsWithoutFence && (await isFenceRequired())) {
-                return toolError(
+                const reason =
                   "refused: orchestration/orchestrator.json's fenceRequired " +
-                    "is true; a specify step cannot close closed and leave " +
-                    "the node without a fence. Nothing was committed.",
+                  "is true; a specify step cannot close closed and leave " +
+                  "the node without a fence. Nothing was committed.";
+                await appendCloseRefusedLine(
+                  store(),
+                  {
+                    task: input.taskId,
+                    node: openTask?.node ?? null,
+                    session: input.session ?? null,
+                    reason,
+                  },
+                  now(),
                 );
+                return toolError(reason);
               }
             }
             // A mailbox is never a node's pull request (P5-N043,
@@ -3100,9 +3117,18 @@ export function registerStateTools(
                 parseWatchJournal(registeredJournal).mailboxRegistered,
               );
               if (mailboxes.has(input.pr)) {
-                return toolError(
-                  `refused: ${input.pr} is a registered mailbox, never a node's pull request. Nothing was committed.`,
+                const reason = `refused: ${input.pr} is a registered mailbox, never a node's pull request. Nothing was committed.`;
+                await appendCloseRefusedLine(
+                  store(),
+                  {
+                    task: input.taskId,
+                    node: openTask?.node ?? null,
+                    session: input.session ?? null,
+                    reason,
+                  },
+                  now(),
                 );
+                return toolError(reason);
               }
             }
             // The pull request: opened here for a branch that has none,
@@ -3418,6 +3444,22 @@ export function registerStateTools(
                     node: mergedNodeId ?? openTask?.node ?? null,
                     task: input.taskId,
                     session: input.session ?? null,
+                  },
+                  now(),
+                );
+              } else {
+                // Every other refusal of this close (P5-N101, child 4,
+                // "Rework and refusals"): a merge refusal already has
+                // its own event, just above, so this one never fires
+                // for it — the two are mutually exclusive outcomes of
+                // the same throw.
+                await appendCloseRefusedLine(
+                  store(),
+                  {
+                    task: input.taskId,
+                    node: openTask?.node ?? null,
+                    session: input.session ?? null,
+                    reason: describeError(err),
                   },
                   now(),
                 );
@@ -3821,7 +3863,7 @@ export function registerStateTools(
               input,
               `${input.parentId ?? input.line ?? "plan"}: node added`,
               (state) => {
-                const added = addNode(state, input);
+                const added = addNode(state, input, timestamp(now));
                 id = added.node.id;
                 return added.event;
               },
@@ -4205,6 +4247,7 @@ export function registerStateTools(
                   node: resolvedNode,
                   question,
                   ...(input.summary ? { summary: input.summary } : {}),
+                  opened: timestamp(now),
                   options: input.options ?? [],
                   default: input.default,
                   chosen: null,
@@ -4594,6 +4637,71 @@ export function registerStateTools(
             endedAt: e.ts,
           })),
         });
+      }),
+  );
+
+  server.registerTool(
+    "measures_read",
+    {
+      title: "Read the project's measures",
+      description:
+        "Answers the project's seven value measures (P5-N101, child 4; D605's " +
+        "answer) over its fixed five windows — the last 7 days and each of the " +
+        "4 weeks before — each naming the value it returns, its unit, its " +
+        "direction and its source; a window with no line to read answers null " +
+        "with its reason. Rests on no text match of a note: two journal " +
+        "events carry it, `step-offered` and `close-refused`, decision wait " +
+        "and lead time taking fields instead (`opened` on the decision, " +
+        "`added` on the node). A measure that overlaps a `run_read` figure " +
+        "cites it there; `run_read` is unchanged.",
+      inputSchema: {
+        until: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            "The instant the five windows count back from, read by `Date`; " +
+              "default: now.",
+          ),
+      },
+    },
+    async (input) =>
+      run(async () => {
+        let until = now();
+        if (input.until !== undefined) {
+          const parsed = new Date(input.until);
+          if (Number.isNaN(parsed.getTime())) {
+            return toolError(
+              `refused: until ${JSON.stringify(input.until)} is not a date.`,
+            );
+          }
+          until = parsed;
+        }
+        const read = await store().read();
+        if (read.state === null) {
+          return toolError(
+            `orchestration/state.json at ${read.sha} does not validate`,
+          );
+        }
+        const journalText = await store().readJournalMonths(
+          read.sha,
+          RUN_JOURNAL_MONTHS,
+        );
+        const { firedSession } = parseJournal(journalText);
+        const windows = buildProjectMeasuresOverWindows(
+          {
+            state: read.state,
+            journalText,
+            stepOffered: parseStepOfferedLines(journalText),
+            closeRefused: parseCloseRefusedLines(journalText),
+            mergeRefused: parseMergeRefusedLines(journalText),
+            firedSession,
+            taskOpens: parseTaskOpens(journalText),
+            viewSessionLabel: VIEW_SESSION,
+          },
+          until,
+        );
+        return ok({ windows });
       }),
   );
 }

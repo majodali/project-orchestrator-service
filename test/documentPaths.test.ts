@@ -303,7 +303,9 @@ describe("moving a linked document", () => {
       "Nothing was merged or committed",
     );
     expect(pullRequests.merges).toEqual([]);
-    expect(repo.commits).toHaveLength(commits);
+    // One journal commit for the refusal itself, `close-refused`
+    // (P5-N101, child 4).
+    expect(repo.commits).toHaveLength(commits + 1);
 
     // The owner's acceptance runs the same check.
     const accepted = await call(app, "node_update", {

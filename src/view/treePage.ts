@@ -117,6 +117,7 @@ import type { Project } from "../projects.js";
 import { committedLine, decisionForm } from "./actions.js";
 import { renderHighlightsPanel } from "./highlightsPanel.js";
 import { improvementsPagePath } from "./improvementsPage.js";
+import { measuresPagePath } from "./measuresPage.js";
 import type { PageCommit } from "./html.js";
 import { renderOwnerQueue } from "./nodePanel.js";
 import { renderProgressStrip } from "./progressStrip.js";
@@ -724,12 +725,17 @@ function bandTwo(
     improvementsPagePath(commit.owner, commit.repo),
     commit.requestedRef,
   );
+  const measuresHref = viewLink(
+    measuresPagePath(commit.owner, commit.repo),
+    commit.requestedRef,
+  );
   return [
     '<div class="band2" data-band="progress">',
     renderProgressStrip(state, classes, nowMs),
     '<div class="progress-right">',
     renderHighlightsPanel(state, classes, nowMs),
     `<p class="note" data-improvements-link><a href="${escapeHtml(improvementsHref)}">Improvements${open > 0 ? ` (${open})` : ""}</a></p>`,
+    `<p class="note" data-measures-link><a href="${escapeHtml(measuresHref)}">Measures</a></p>`,
     "</div>",
     "</div>",
   ].join("");

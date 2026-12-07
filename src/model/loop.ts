@@ -371,6 +371,47 @@ export function candidates(
   return out;
 }
 
+/** One step a node newly offers. */
+export interface NewlyOffered {
+  readonly node: string;
+  readonly step: Step;
+}
+
+/**
+ * Every (node, step) pair `after` offers that `before` did not, for
+ * the same node identifier (P5-N101, child 4, "Offered-step wait";
+ * refinement 1): a brand new node counts as offering nothing
+ * `before`, since it has no entry there. Called once, centrally, by
+ * `store.ts` around every commit — what offers a step can change from
+ * any of many writes (a hold lifted, a decision closed, a dependency
+ * done, a node added), so this is read off the state itself rather
+ * than taught to each one. Pure; the caller writes one `step-offered`
+ * journal line per entry answered here.
+ */
+export function stepsNewlyOffered(before: State, after: State): NewlyOffered[] {
+  const beforeById = nodesById(before);
+  const beforeChildren = childrenOf(before);
+  const beforeOpenTasks = openTaskByNode(before);
+  const afterById = nodesById(after);
+  const afterChildren = childrenOf(after);
+  const afterOpenTasks = openTaskByNode(after);
+  const out: NewlyOffered[] = [];
+  for (const node of after.nodes) {
+    const beforeNode = beforeById.get(node.id);
+    const was = beforeNode
+      ? offerOn(beforeNode, before, beforeById, beforeChildren, beforeOpenTasks)
+      : undefined;
+    const wasSteps: ReadonlySet<Step> =
+      was !== undefined && was.offered ? new Set(was.steps) : new Set();
+    const now = offerOn(node, after, afterById, afterChildren, afterOpenTasks);
+    if (!now.offered) continue;
+    for (const step of now.steps) {
+      if (!wasSteps.has(step)) out.push({ node: node.id, step });
+    }
+  }
+  return out;
+}
+
 /** The open tasks past the time limit at `now`. */
 export function staleTasks(state: State, now: Date): Task[] {
   const limit = now.getTime() - TASK_TIME_LIMIT_HOURS * 3600 * 1000;
@@ -1398,10 +1439,15 @@ export interface AddInput {
   session?: string;
 }
 
-/** Adds a node with the next identifier in its line. */
+/** Adds a node with the next identifier in its line. `addedAt` is the
+ * commit's own timestamp, written onto the node's `added` field (the
+ * shape `opened` gives a decision at `decision_open`, P5-N101, child
+ * 4, "Lead time"): never passed through `AddInput`, so nothing but
+ * this call can set it. */
 export function addNode(
   state: State,
   input: AddInput,
+  addedAt: string,
 ): { node: Node; event: WriteEvent } {
   assertFenceAssignable(state, input.fence);
   let line: string;
@@ -1446,6 +1492,7 @@ export function addNode(
     start: input.start ?? "auto",
     nextStep: "execute",
     docs: input.docs ?? { plan: null, spec: null },
+    added: addedAt,
     done: null,
     note: input.note ?? null,
     ...(input.fence !== undefined ? { fence: input.fence } : {}),
