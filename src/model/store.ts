@@ -732,35 +732,34 @@ export class StateStore {
     const violations = findings.filter((f) => f.severity === "violation");
     if (violations.length > 0) throw new WriteRefusedError(violations);
 
-      const line = JSON.stringify({
-        ts: this.now()
-          .toISOString()
-          .replace(/\.\d{3}Z$/, "Z"),
-        event: "state-written",
-        task: event.task,
-        node: event.node,
-        stage: null,
-        role: null,
-        model: null,
-        session: event.session,
-        ref: baseSha,
-        note: event.note,
-        kind: event.kind,
-      });
-      const files = new Map<string, string>([
-        [STATE_PATH, formatState(next)],
-        [REGISTER_PATH, renderRegister(next)],
-        [PLAN_PATH, renderPlan(next)],
-        [BACKLOG_PATH, renderBacklog(next)],
-        [journalPath, appendLine(journal, line)],
-      ]);
-      if (event.reportFile) {
-        files.set(event.reportFile.path, event.reportFile.content);
-      }
-      for (const path of files.keys()) {
-        if (!isWritablePath(path)) {
-          throw new Error(`refusing to write ${path}: not on the allowlist`);
-        }
+    const line = JSON.stringify({
+      ts: this.now()
+        .toISOString()
+        .replace(/\.\d{3}Z$/, "Z"),
+      event: "state-written",
+      task: event.task,
+      node: event.node,
+      stage: null,
+      role: null,
+      model: null,
+      session: event.session,
+      ref: baseSha,
+      note: event.note,
+      kind: event.kind,
+    });
+    const files = new Map<string, string>([
+      [STATE_PATH, formatState(next)],
+      [REGISTER_PATH, renderRegister(next)],
+      [PLAN_PATH, renderPlan(next)],
+      [BACKLOG_PATH, renderBacklog(next)],
+      [journalPath, appendLine(journal, line)],
+    ]);
+    if (event.reportFile) {
+      files.set(event.reportFile.path, event.reportFile.content);
+    }
+    for (const path of files.keys()) {
+      if (!isWritablePath(path)) {
+        throw new Error(`refusing to write ${path}: not on the allowlist`);
       }
     }
     const result = await this.writer.commitFiles({
