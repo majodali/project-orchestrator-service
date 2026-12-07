@@ -745,8 +745,7 @@ function bandTwo(
     renderProgressStrip(state, classes, nowMs),
     '<div class="progress-right">',
     renderHighlightsPanel(state, classes, nowMs),
-    `<p class="note" data-improvements-link><a href="${escapeHtml(improvementsHref)}">Improvements${open > 0 ? ` (${open})` : ""}</a></p>`,
-    `<p class="note" data-measures-link><a href="${escapeHtml(measuresHref)}">Measures</a></p>`,
+    `<p class="note"><a href="${escapeHtml(improvementsHref)}" data-improvements-link>Improvements${open > 0 ? ` (${open})` : ""}</a> · <a href="${escapeHtml(measuresHref)}" data-measures-link>Measures</a></p>`,
     "</div>",
     "</div>",
   ].join("");
