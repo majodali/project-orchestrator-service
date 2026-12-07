@@ -201,6 +201,7 @@ import {
   type ShowcaseFileReader,
 } from "../planRegister/showcaseFiles.js";
 import {
+  IMPROVEMENT_TEXT_MAX_CHARS,
   showcasePathProblem,
   STEPS,
   type ShowcaseEntry,
@@ -211,6 +212,7 @@ import type {
   PullRequestDetailsAnswer,
 } from "../planRegister/pullRequestDetails.js";
 import {
+  addImprovementEntry,
   effectiveMergeRule,
   expectedHeads,
   offerOn,
@@ -273,6 +275,10 @@ import {
   viewLink,
   viewSecurityHeaders,
 } from "./html.js";
+import {
+  improvementsPagePath,
+  renderImprovementsPage,
+} from "./improvementsPage.js";
 import { renderNodeMain, renderNodePage } from "./nodePage.js";
 import {
   renderNodePanel,
@@ -407,6 +413,7 @@ const DECISION_CLOSE = /^\/view\/[^/]+\/[^/]+\/decision\/[^/]+\/close$/;
 const DECISION_DISCUSS = /^\/view\/[^/]+\/[^/]+\/decision\/[^/]+\/discuss$/;
 const NODE_ACTION = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/action$/;
 const NODE_OPERATION = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/operation$/;
+const NODE_NOTICE = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/notice$/;
 /** The live page's background focus post (P6-N011, "The time the
  * view was in focus"): `navigator.sendBeacon`, never the action
  * forms' script. */
@@ -431,6 +438,7 @@ function acceptsPost(path: string): boolean {
     DECISION_DISCUSS.test(path) ||
     NODE_ACTION.test(path) ||
     NODE_OPERATION.test(path) ||
+    NODE_NOTICE.test(path) ||
     FOCUS_POST.test(path) ||
     NODE_ATTENTION.test(path) ||
     NODE_REVERTED.test(path) ||
@@ -2363,6 +2371,74 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     }
   });
 
+  // "Note friction here" (P5-N111, criterion 3): one control on a
+  // node, one action, writing one improvement entry with the node as
+  // its place and `source: "owner"` — never a write of a node, task or
+  // decision, so it needs none of the lifecycle guards above. The
+  // answer is shown as an operation's is (P5-N087): JSON for the
+  // script, a plain page naming the result otherwise.
+  app.post("/view/:owner/:repo/node/:id/notice", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) {
+      return c.json({ error: resolved.message }, resolved.status);
+    }
+    const id = c.req.param("id");
+    const back = nodePagePath(owner, repo, id);
+    const form = await postedForm(c);
+    const text = formField(form, "text");
+    if (text.length === 0 || text.length > IMPROVEMENT_TEXT_MAX_CHARS) {
+      return operationAnswer(
+        c,
+        false,
+        text.length === 0
+          ? "A notice needs text. Nothing was committed."
+          : `A notice is at most ${IMPROVEMENT_TEXT_MAX_CHARS} characters. Nothing was committed.`,
+        400,
+        back,
+      );
+    }
+    const store = projectStoreFn(owner, repo, c);
+    try {
+      const head = await store.read();
+      if (!head.state?.nodes.some((n) => n.id === id)) {
+        return operationAnswer(
+          c,
+          false,
+          `No node ${id}. Nothing was committed.`,
+          400,
+          back,
+        );
+      }
+      await store.write(
+        `${id}: notice`,
+        (state) =>
+          addImprovementEntry(
+            state,
+            {
+              place: { node: id },
+              text,
+              source: "owner",
+              session: VIEW_SESSION,
+            },
+            now()
+              .toISOString()
+              .replace(/\.\d{3}Z$/, "Z"),
+          ).event,
+      );
+      return operationAnswer(c, true, `Noted on ${id}.`, 200, back);
+    } catch (err) {
+      return operationAnswer(
+        c,
+        false,
+        err instanceof Error ? err.message : String(err),
+        400,
+        back,
+      );
+    }
+  });
+
   // The operations allowlist (node P2-N234; the specification of
   // p2-n223-aws-operations.md, criterion 10): one fixed name,
   // `rerun-failed-run`, naming the node it runs on and no free
@@ -2809,6 +2885,48 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     return htmlResponse(
       c,
       renderTaskPage(state, task, read.commit, resolved.projects),
+      200,
+    );
+  });
+
+  // The improvement list (P5-N111, criterion 5): the project's open
+  // entries, newest first.
+  app.get("/view/:owner/:repo/improvements", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) {
+      return simplePage(
+        c,
+        resolved.status === 500 ? "The view is not configured" : "Not found",
+        resolved.message,
+        resolved.status,
+      );
+    }
+    const requestedRef = c.req.query("ref") || undefined;
+    const selfPath = improvementsPagePath(owner, repo);
+    const read = await statePage(
+      c,
+      owner,
+      repo,
+      requestedRef,
+      selfPath,
+      resolved.projects,
+    );
+    if (!read.ok) return read.response;
+    const { state } = stateAtPage(read.page.files.get(STATE_PATH)!);
+    if (state === null) {
+      return notFoundPage(
+        c,
+        read.commit,
+        selfPath,
+        `${STATE_PATH} at ${read.page.sha} does not validate; the plan tree lists the problems.`,
+        resolved.projects,
+      );
+    }
+    return htmlResponse(
+      c,
+      renderImprovementsPage(state, read.commit, resolved.projects),
       200,
     );
   });

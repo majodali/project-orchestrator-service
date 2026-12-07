@@ -15,6 +15,7 @@ import { lineOf } from "./loop.js";
 import { isOrdered, orderSiblingsByDependency } from "./order.js";
 import { renderBacklog, renderPlan, renderRegister } from "./render.js";
 import {
+  IMPROVEMENT_WARN_AT,
   INTERIOR_STAGES,
   OUTCOME_MAX_WORDS,
   SUMMARY_MAX_WORDS,
@@ -1126,6 +1127,18 @@ export function checkState(value: unknown): {
         );
       }
     }
+  }
+
+  // 18. The improvement list (P5-N111): at `IMPROVEMENT_WARN_AT` or
+  // more open entries the check warns, naming the count — never an
+  // error, and no entry is refused for want of room.
+  if ((state.improvements?.length ?? 0) >= IMPROVEMENT_WARN_AT) {
+    find(
+      "warning",
+      18,
+      null,
+      `the improvement list carries ${state.improvements!.length} open entries`,
+    );
   }
 
   // 10. Siblings follow the siblings they depend on.

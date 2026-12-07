@@ -29,6 +29,7 @@ import {
   decisionForm,
   decisionRerunForms,
   nodeActionsSection,
+  nodeNoticeSection,
 } from "./actions.js";
 import type { PageCommit } from "./html.js";
 import {
@@ -342,6 +343,7 @@ export function renderNodeMain(
     "</section>",
     "</div>",
     nodeActionsSection(node, state, commit.owner, commit.repo, setting),
+    nodeNoticeSection(node, commit.owner, commit.repo),
     decisionsSection(node, state, commit.owner, commit.repo, failedWatches),
     tasksSection(node, state, commit, journalText),
     liveWatchesSection(liveWatches),

@@ -99,6 +99,7 @@ const nodeId = z.string().regex(NODE_ID, "a node identifier, P<plan>-N<seq>");
 const decisionId = z
   .string()
   .regex(DECISION_ID, "a decision identifier, Dnnn or RU-nnn");
+const taskIdField = z.string().regex(TASK_ID, "a task identifier, Tnnn");
 
 export const holdSchema = z.object({
   kind: z.enum(["gated", "blocked"]),
@@ -393,6 +394,19 @@ export const findingsSchema = z
   .array(findingEntrySchema)
   .max(FINDING_MAX_ENTRIES);
 
+/** At most this many entries a task's `faults` carries at close
+ * (P5-N111, criterion 4): the same shape `findings` already uses, one
+ * kind and one line of text, but fewer — a session's own account of
+ * friction, not a reviewer's checklist. */
+export const FAULT_MAX_ENTRIES = 5;
+
+/** A task's `faults` at close (P5-N111, criterion 4): at most
+ * `FAULT_MAX_ENTRIES` entries, shaped as `findings` is. Never stored
+ * on the task itself — each becomes one improvement entry in the same
+ * commit, with `source: "session"` and the task's node as its place;
+ * a close with none is accepted and counted as none. */
+export const faultsSchema = z.array(findingEntrySchema).max(FAULT_MAX_ENTRIES);
+
 /** At most this many characters a verify close's `acceptance.output`
  * is stored whole (docs/plans/p6-n006-acceptance-check-on-a-node.md,
  * The refusals at two closes); over that, the first and last
@@ -597,6 +611,66 @@ export const lineSchema = z
   .strict();
 export type Line = z.infer<typeof lineSchema>;
 
+/** At most this many characters in one improvement entry's `text`
+ * (P5-N111, criterion 1). */
+export const IMPROVEMENT_TEXT_MAX_CHARS = 240;
+
+/** Where friction landed, exactly one of a node, a decision, a task,
+ * a view page or a tool name (P5-N111, criterion 1), attached by
+ * whatever writes the entry and never typed as a free field: the MCP
+ * tool and the view route each fill exactly one. */
+export const improvementPlaceSchema = z
+  .object({
+    node: nodeId.optional(),
+    decision: decisionId.optional(),
+    task: taskIdField.optional(),
+    page: z.string().min(1).optional(),
+    tool: z.string().min(1).optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    const set = (["node", "decision", "task", "page", "tool"] as const).filter(
+      (k) => value[k] !== undefined,
+    );
+    if (set.length !== 1) {
+      ctx.addIssue({
+        code: "custom",
+        message: "place is exactly one of node, decision, task, page or tool",
+      });
+    }
+  });
+export type ImprovementPlace = z.infer<typeof improvementPlaceSchema>;
+
+/** Who wrote an improvement entry (P5-N111, criterion 1): the owner
+ * through a view control, a session at its own `task_close`, or the
+ * service's own code seeing one of its symptoms. */
+export const IMPROVEMENT_SOURCES = ["owner", "session", "service"] as const;
+export const improvementSourceSchema = z.enum(IMPROVEMENT_SOURCES);
+export type ImprovementSource = (typeof IMPROVEMENT_SOURCES)[number];
+
+/** One entry on the project's improvement list (P5-N111, criterion
+ * 1): `id` minted by the service, upward from `IE-1`; `at`, the
+ * service's clock; `source` and `by`, who saw the friction and wrote
+ * it down; `place`, where it was seen; `text`, one line. Nothing else
+ * in this slice — `cause`, the node a repeat gets, the flow a
+ * departure belongs to and `about` are later children's own fields. */
+export const improvementEntrySchema = z
+  .object({
+    id: z.string().regex(/^IE-\d+$/, "an improvement entry identifier, IE-<n>"),
+    at: timestamp,
+    source: improvementSourceSchema,
+    by: z.string().min(1),
+    place: improvementPlaceSchema,
+    text: z.string().min(1).max(IMPROVEMENT_TEXT_MAX_CHARS),
+  })
+  .strict();
+export type ImprovementEntry = z.infer<typeof improvementEntrySchema>;
+
+/** At this many open entries the check warns, naming the count
+ * (P5-N111, criterion 7; invariant 18): never an error, and no entry
+ * is refused for want of room — a refused notice is a lost notice. */
+export const IMPROVEMENT_WARN_AT = 200;
+
 export const stateSchema = z.object({
   schema: z.literal(SCHEMA_VERSION),
   /** The managed repository, `owner/name`. */
@@ -626,6 +700,11 @@ export const stateSchema = z.object({
    * (invariant 17). Absent until the first `line_set`, as `highlights`
    * is. */
   lines: z.record(lineIdField, lineSchema).optional(),
+  /** The project's open improvement entries (P5-N111): friction not
+   * yet reviewed, written by the owner, a session or the service
+   * itself. Absent until the first `improvement_add`, as `highlights`
+   * is. Holds open entries only; closing one is a later child's work. */
+  improvements: z.array(improvementEntrySchema).optional(),
 });
 export type State = z.infer<typeof stateSchema>;
 
