@@ -177,6 +177,10 @@ import type { VersionMarker, VersionMarkerData } from "../marker/default.js";
 import { GitConflictError, GitWriteError } from "../planRegister/gitWriter.js";
 import type { GitWriter } from "../planRegister/gitWriter.js";
 import type { HeldStateWriter } from "../heldState/heldStateStore.js";
+import {
+  readHeldStateMode,
+  type HeldStateMode,
+} from "../heldState/settings.js";
 import type { CommitReader } from "../planRegister/registerFetcher.js";
 import {
   FileTooLargeError,
@@ -399,6 +403,12 @@ export interface ViewOptions {
    * entry does not name, the same way `store` and `marker` do; a test
    * may pass its own fake directly. */
   held?: HeldStateWriter;
+  /** `HELD_STATE`'s own reading (node P2-N025, C4; this node,
+   * P2-N195): a test override — production reads
+   * `readHeldStateMode()` (src/heldState/settings.ts) itself, since,
+   * unlike `held` above, it touches no AWS client and the view's
+   * module graph may read it directly (V6/V17). */
+  heldStateMode?: HeldStateMode;
   /** Test-only: the showcase file reader (P5-N056). Production uses
    * the App. Not per-project: it takes `owner`/`repo` on each call. */
   showcaseFiles?: ShowcaseFileReader;
@@ -837,6 +847,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       now,
       marker: projectMarkerFn(owner, repo),
       held: projectHeldFn(owner, repo),
+      heldStateMode: options.heldStateMode ?? readHeldStateMode(),
       getRemainingTimeMs:
         options.getRemainingTimeMs ?? (c ? remainingTimeMs(c) : undefined),
     });
