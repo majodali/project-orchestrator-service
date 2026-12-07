@@ -404,10 +404,20 @@ export function pageNoticeForm(pagePath: string): string {
   );
 }
 
-/** The page's own "Improvement" section, for a page with no single
- * node, decision or task to attach the notice to instead. */
+/** The page's own notice control, for a page with no single node,
+ * decision or task to attach it to instead: folded shut, like
+ * `treePage.ts`'s `provenanceControl` and the node panel's "View
+ * context", so it adds one summary line rather than a whole section
+ * — the tree page's own height is fixed (node P5-N063, "The page
+ * that fits one screen"), and this must not cost it rows. */
 export function pageNoticeSection(pagePath: string): string {
-  return noticeSection(pageNoticeForm(pagePath), "this page");
+  return [
+    "<details data-notice>",
+    "<summary>Note friction on this page</summary>",
+    `<p class="note">Writes one entry to the project's improvement list, naming this page.</p>`,
+    pageNoticeForm(pagePath),
+    "</details>",
+  ].join("\n");
 }
 
 /** The line a page shows after a write it was redirected from: the
