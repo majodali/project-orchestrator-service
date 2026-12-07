@@ -18,6 +18,7 @@ import {
   type NodeClass,
 } from "../model/check.js";
 import type { MergeRule } from "../model/loop.js";
+import { reviewFilePath, reviewRoundsOf } from "../model/reviewFile.js";
 import type { Decision, Node, State, Task } from "../model/schema.js";
 import {
   quietTaskBadges,
@@ -204,6 +205,52 @@ function taskRow(t: Task, commit: PageCommit, quiet?: QuietTaskBadge): string {
   ].join("");
 }
 
+/** Every review round of `node`, newest first, each linking its file
+ * in the state repository (P6-N052, criterion 8): the verified node's
+ * own id names the file's folder, whether `node` is that node or, on
+ * a check node's own page, its parent. */
+function reviewRoundsSection(
+  node: Node,
+  state: State,
+  commit: PageCommit,
+  children: Map<string, Node[]>,
+): string {
+  const verifiedNodeId =
+    node.kind === "check" ? (node.parent ?? node.id) : node.id;
+  const rounds = [...reviewRoundsOf(state, node, children)].sort(
+    (a, b) => b.round - a.round,
+  );
+  const body =
+    rounds.length === 0
+      ? '<p class="note" data-empty>No review round yet.</p>'
+      : [
+          '<ul class="reviews" data-reviews>',
+          ...rounds.map((r) => {
+            const href = blobUrl(
+              commit,
+              commit.sha,
+              reviewFilePath(verifiedNodeId, r.round, r.task.id),
+            );
+            return [
+              `<li data-review-round="${r.round}">`,
+              `<a href="${escapeHtml(href)}" target="_blank" rel="noopener">round ${r.round}</a>`,
+              ` — ${escapeHtml(r.task.id)}, ${escapeHtml(r.task.status)}`,
+              r.task.closed
+                ? `, ${escapeHtml(r.task.closed.slice(0, 10))}`
+                : "",
+              "</li>",
+            ].join("");
+          }),
+          "</ul>",
+        ].join("\n");
+  return [
+    "<section data-reviews-section>",
+    "<h2>Reviews</h2>",
+    body,
+    "</section>",
+  ].join("\n");
+}
+
 function tasksSection(
   node: Node,
   state: State,
@@ -346,6 +393,7 @@ export function renderNodeMain(
     nodeNoticeSection(node, commit.owner, commit.repo),
     decisionsSection(node, state, commit.owner, commit.repo, failedWatches),
     tasksSection(node, state, commit, journalText),
+    reviewRoundsSection(node, state, commit, children),
     liveWatchesSection(liveWatches),
   ].join("\n");
 }

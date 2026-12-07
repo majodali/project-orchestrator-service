@@ -383,6 +383,7 @@ async function toVerifiedOwnerApproves(
     taskId: verifyTaskId,
     status: "closed",
     summary: "Meets its outcome.",
+    report: "Checked every criterion by hand: it meets its outcome.",
   });
   expect(closedVerify.isError).toBeUndefined();
   return {
@@ -728,6 +729,7 @@ describe("merge_rule_check, the notice of a hand merge (criterion 7)", () => {
       taskId: openedVerify10.structuredContent!.taskId as string,
       status: "closed",
       summary: "Meets its outcome.",
+      report: "Checked every criterion by hand: it meets its outcome.",
     });
 
     // P1-N002's pull request merges by hand on GitHub; P1-N010's does
@@ -801,6 +803,7 @@ describe("merge_rule_check, the notice of a hand merge (criterion 7)", () => {
       taskId: openedVerify20.structuredContent!.taskId as string,
       status: "closed",
       summary: "Meets its outcome.",
+      report: "Checked every criterion by hand: it meets its outcome.",
     });
     // Closed on GitHub, never merged: `merge_rule_check` reads this
     // ref's own `merged` field directly (F7), never `ensureMerged`,
@@ -830,6 +833,7 @@ describe("merge_rule_check, the notice of a hand merge (criterion 7)", () => {
       taskId: openedVerify21.structuredContent!.taskId as string,
       status: "closed",
       summary: "Meets its outcome.",
+      report: "Checked every criterion by hand: it meets its outcome.",
     });
 
     const checked = await call(app, "merge_rule_check");
@@ -982,6 +986,7 @@ describe("composing with a parked decision (criterion 9, F4)", () => {
       taskId: openedVerify.structuredContent!.taskId as string,
       status: "closed",
       summary: "Meets its outcome.",
+      report: "Checked every criterion by hand: it meets its outcome.",
     });
 
     const s1 = stateAtHead(repo);
@@ -1085,6 +1090,7 @@ describe("a verify close whose pull request is already merged (criterion 8)", ()
       taskId: openedVerify.structuredContent!.taskId as string,
       status: "closed",
       summary: "Meets its outcome.",
+      report: "Checked every criterion by hand: it meets its outcome.",
     });
     expect(closedVerify.isError).toBeUndefined();
     expect(pullRequests.merges).toEqual([]);
@@ -1135,6 +1141,7 @@ describe("a verify close on an owner-approves node whose pull requests are alrea
       taskId: opened.structuredContent!.taskId as string,
       status: "closed",
       summary: "Meets its outcome.",
+      report: "Checked every criterion by hand: it meets its outcome.",
     });
     expect(closed.isError).toBeUndefined();
     expect(pullRequests.merges).toEqual([]);
@@ -1161,6 +1168,7 @@ describe("a verify close on an owner-approves node whose pull requests are alrea
       taskId: opened.structuredContent!.taskId as string,
       status: "closed",
       summary: "Meets its outcome.",
+      report: "Checked every criterion by hand: it meets its outcome.",
     });
     expect(closed.isError).toBeUndefined();
     expect(pullRequests.merges).toEqual([]);
@@ -1185,6 +1193,7 @@ describe("a verify close on an owner-approves node whose pull requests are alrea
       taskId: opened.structuredContent!.taskId as string,
       status: "closed",
       summary: "Meets its outcome.",
+      report: "Checked every criterion by hand: it meets its outcome.",
     });
     expect(closed.isError).toBeUndefined();
     const s = stateAtHead(repo);
@@ -1217,6 +1226,7 @@ describe("a verify close on an owner-approves node whose pull requests are alrea
       taskId: opened.structuredContent!.taskId as string,
       status: "closed",
       summary: "Meets its outcome.",
+      report: "Checked every criterion by hand: it meets its outcome.",
     });
     expect(closed.isError).toBeUndefined();
     expect(pullRequests.merges).toEqual([]);

@@ -51,7 +51,7 @@ describe("journalPathFor and isWritablePath", () => {
     );
   });
 
-  it("allows the state file, the three renderings and a calendar-month journal file, and nothing else", () => {
+  it("allows the state file, the three renderings, a calendar-month journal file and a review-round file, and nothing else", () => {
     expect(isWritablePath(STATE_PATH)).toBe(true);
     expect(isWritablePath("orchestration/journal/2026-10.jsonl")).toBe(true);
     expect(isWritablePath("orchestration/journal/2099-12.jsonl")).toBe(true);
@@ -59,6 +59,25 @@ describe("journalPathFor and isWritablePath", () => {
     expect(isWritablePath("orchestration/journal/2026-10.json")).toBe(false);
     expect(isWritablePath("orchestration/journal/notamonth.jsonl")).toBe(false);
     expect(isWritablePath("orchestration/journal/2026-10/extra.jsonl")).toBe(
+      false,
+    );
+  });
+
+  it("allows a review-round file under orchestration/reviews/, by its own pattern alone (P6-N052)", () => {
+    expect(isWritablePath("orchestration/reviews/P6-N052/1-T990.md")).toBe(
+      true,
+    );
+    expect(isWritablePath("orchestration/reviews/P2-N001/12-T1003.md")).toBe(
+      true,
+    );
+    expect(isWritablePath("orchestration/reviews/P6-N052/1-T990.txt")).toBe(
+      false,
+    );
+    expect(isWritablePath("orchestration/reviews/P6-N052/round1-T990.md")).toBe(
+      false,
+    );
+    expect(isWritablePath("orchestration/reviews/P6-N052/1-T9.md")).toBe(false);
+    expect(isWritablePath("orchestration/reviews/not-a-node/1-T990.md")).toBe(
       false,
     );
   });
