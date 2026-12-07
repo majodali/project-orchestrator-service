@@ -404,7 +404,7 @@ describe("the step's repository and the break down offer (P2-N111)", () => {
     expect(claimed.isError).toBeUndefined();
   });
 
-  it("refuses a specify step closing closed without next, naming the field and its two values, and nothing is committed", async () => {
+  it("refuses a specify step closing closed without next, naming the field and its two values, commits nothing of the close itself", async () => {
     const state = plan();
     state.nodes.find((n) => n.id === "P1-N003")!.stage = "planned";
     const repo = repoWith(state);
@@ -420,7 +420,23 @@ describe("the step's repository and the break down offer (P2-N111)", () => {
     expect(refused.content[0]!.text).toContain("next");
     expect(refused.content[0]!.text).toContain("execute");
     expect(refused.content[0]!.text).toContain("break down");
-    expect(stateAtHead(repo)).toEqual(before);
+    // Nothing of the refused close itself landed: same nodes, tasks
+    // and decisions as before it. The one difference is the service's
+    // own symptom (P5-N113, criterion 6), its own separate commit,
+    // naming the node, the step and the time it saw.
+    const after = stateAtHead(repo);
+    expect(after.nodes).toEqual(before.nodes);
+    expect(after.tasks).toEqual(before.tasks);
+    expect(after.decisions).toEqual(before.decisions);
+    expect(after.improvements).toMatchObject([
+      {
+        source: "service",
+        place: { node: "P1-N003" },
+        text: expect.stringContaining(
+          "task_close for T001 on P1-N003 (specify) refused",
+        ),
+      },
+    ]);
 
     const closed = await call(app, "task_close", {
       taskId: "T001",
@@ -540,6 +556,16 @@ describe("task_next", () => {
     expect(
       (next.structuredContent!.next as { node: { id: string } }).node.id,
     ).toBe("P1-N003");
+    // One of the service's own symptoms (P5-N113, criterion 6): an
+    // entry naming the node, the step and the time it saw, in the
+    // same commit as the stale close itself.
+    expect(stateAtHead(repo).improvements).toMatchObject([
+      {
+        source: "service",
+        place: { node: "P1-N003" },
+        text: expect.stringContaining("T001 on P1-N003 (execute) closed stale"),
+      },
+    ]);
   });
 });
 

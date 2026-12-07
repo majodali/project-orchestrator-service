@@ -182,12 +182,14 @@ import { cutDocument, cutPatch } from "./review/cut.js";
 import { getFireToken } from "./fire/secrets.js";
 import {
   activePreviewReservation,
+  answeredFires,
   matchFiredFor,
   parseJournal,
   parseTaskOpens,
   previewReleasedLine,
   previewReservedLine,
   sessionBody,
+  FIRED_FOR_WINDOW_HOURS,
   type FiredSessionLine,
   type PreviewReleasedLine,
   type PreviewReservedLine,
@@ -637,6 +639,26 @@ function resolvePreviewTarget(
   return { kind: "ok", target: { verified, repository, refs, deploy } };
 }
 
+/** The same default store `registerStateTools`'s own `store()` builds
+ * for a project, for a caller that never registers its tools —
+ * `src/httpApp.ts`'s own catch of an error that escaped every tool's
+ * handling, to record it as one of the service's own symptoms
+ * (P5-N113, criterion 6) against the project the request named. No
+ * `getRemainingTimeMs`: a lone, best-effort write off the request's
+ * own failure path never waits on the caller's remaining time. */
+export function defaultStoreForProject(
+  project: { owner: string; repo: string },
+  now: () => Date = () => new Date(),
+): StateStore {
+  return new StateStore({
+    reader: getDefaultCommitReader(project.owner, project.repo),
+    writer: getDefaultGitWriter(project.owner, project.repo),
+    now,
+    marker: getDefaultVersionMarker(),
+    held: getDefaultHeldStateWriter(),
+  });
+}
+
 export function registerStateTools(
   server: McpServer,
   options: StateToolsOptions = {},
@@ -1020,7 +1042,108 @@ export function registerStateTools(
       console.error("merge watch check failed:", describeError(err));
       ok = false;
     }
+    await recordBareFireSymptoms(preRead);
     return ok;
+  };
+
+  /** One of the service's own symptoms (P5-N113, criterion 6): a fire
+   * whose session answered with an identifier but went on to open no
+   * task at all — read with `answeredFires`, never a hand match
+   * (specification, refinement 3), and only once the same
+   * `FIRED_FOR_WINDOW_HOURS` a fired session's own claim gets to open
+   * one has passed, so a fire still within its window is not yet
+   * judged bare. Never recorded twice for the same `fired-session`
+   * line: its entry's own text, unique by node, step and `ts`, is
+   * checked against the journal already read before any is written.
+   * Never lets a failure here turn a successful write into a tool
+   * error, the same guarantee every other post-commit check gives. */
+  const recordBareFireSymptoms = async (
+    preRead: FireCheckPreRead | null,
+  ): Promise<void> => {
+    if (preRead === null || preRead.journalText === null) return;
+    try {
+      const journalText = preRead.journalText;
+      const { firedSession } = parseJournal(journalText);
+      const taskOpens = parseTaskOpens(journalText);
+      const answered = answeredFires(firedSession, taskOpens);
+      const cutoff = new Date(
+        now().getTime() - FIRED_FOR_WINDOW_HOURS * 3600_000,
+      ).toISOString();
+      const bareFireText = (fs: FiredSessionLine): string =>
+        `Bare fire: ${fs.node} ${fs.step} fired ${fs.ts} (task ${fs.task}) started a session that opened no task.`;
+      const unrecorded = firedSession.filter(
+        (fs) =>
+          fs.ts <= cutoff &&
+          !answered.has(`${fs.ts}|${fs.node}|${fs.step}|${fs.task}`) &&
+          !journalText.includes(bareFireText(fs)),
+      );
+      // One commit per fire, never a batch: the dedup above is a
+      // journal scan for the entry's own text, which only a commit
+      // whose note is that text (`addImprovementEntry`'s own event,
+      // as `improvement_add` already uses it) leaves behind for good
+      // — never only in `state.improvements`, which a later review
+      // empties once the entry closes.
+      for (const fs of unrecorded) {
+        await store().write(
+          `bare fire symptom recorded (${fs.node} ${fs.step})`,
+          (state) =>
+            addImprovementEntry(
+              state,
+              {
+                place: { node: fs.node },
+                text: bareFireText(fs),
+                source: "service",
+                session: "service",
+              },
+              timestamp(now),
+            ).event,
+        );
+      }
+    } catch (err) {
+      console.error("bare fire symptom recording failed:", describeError(err));
+    }
+  };
+
+  /** One of the service's own symptoms (P5-N113, criterion 6): a
+   * `task_close` call this tool call is about to answer with a
+   * refusal — `result.isError`, set by `toolError` whichever refusal
+   * returned it, an inline one or a thrown `NotFoundError` caught by
+   * `run`. A separate commit, after the refused one answered nothing
+   * (the refusal's own write committed nothing): never lets a failure
+   * here change what the caller already got. */
+  const recordRefusedTaskClose = async (
+    taskId: string,
+    message: string,
+  ): Promise<void> => {
+    try {
+      const read = await store().read();
+      const task = read.state?.tasks.find((t) => t.id === taskId);
+      const where = task ? `${task.node} (${task.step})` : "an unresolved node";
+      const text =
+        `task_close for ${taskId} on ${where} refused at ${timestamp(now)}: ${message}`.slice(
+          0,
+          IMPROVEMENT_TEXT_MAX_CHARS,
+        );
+      await store().write(
+        `refused task_close symptom recorded (${taskId})`,
+        (state) =>
+          addImprovementEntry(
+            state,
+            {
+              place: task ? { node: task.node } : { task: taskId },
+              text,
+              source: "service",
+              session: "service",
+            },
+            timestamp(now),
+          ).event,
+      );
+    } catch (err) {
+      console.error(
+        "refused task_close symptom recording failed:",
+        describeError(err),
+      );
+    }
   };
 
   /** Runs the triager check after a write a tool call just committed
@@ -3212,8 +3335,8 @@ export function registerStateTools(
       },
     },
     async (input) =>
-      run(() =>
-        withIdempotency(
+      run(async () => {
+        const result = await withIdempotency(
           "task_close",
           input.idempotencyKey,
           input,
@@ -3628,8 +3751,25 @@ export function registerStateTools(
               idempotencyFor("task_close", input.idempotencyKey, argsHash),
             );
           },
-        ),
-      ),
+        ).catch(async (err) => {
+          // Most refusals throw (`NotFoundError`, caught only by
+          // `run`'s own outer catch below); a few return `toolError`
+          // inline instead. `.catch` here, rather than a `try` around
+          // the whole body, records the symptom (P5-N113, criterion
+          // 6) for the thrown kind without reaching past this call's
+          // own result to do it, then lets `run` answer exactly the
+          // refusal it always has.
+          await recordRefusedTaskClose(input.taskId, describeError(err));
+          throw err;
+        });
+        if (result.isError) {
+          await recordRefusedTaskClose(
+            input.taskId,
+            result.content[0]?.text ?? "refused",
+          );
+        }
+        return result;
+      }),
   );
 
   /** At most this many nodes `merge_rule_check` examines a pass
