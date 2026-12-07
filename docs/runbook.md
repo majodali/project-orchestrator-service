@@ -1907,6 +1907,20 @@ the stable endpoint above once it has.
 previews the service itself dispatches at `task_open` of a `verify`
 step. The two are not interchangeable.)
 
+**Proving the held state's mirror on this fixture (node P2-N195,
+criterion 5).** `preview.yml`'s own `Deploy` step reads the repository
+variable `PREVIEW_HELD_STATE` and passes it to `scripts/deploy.sh` as
+`HELD_STATE`, the same name production's `deploy.yml` would use once
+its own cutover happens — unset leaves `template.yaml`'s own `off`
+default untouched, the behaviour before this node. To exercise the
+mirror worker's commit path against `majodali/orchestrator-preview`:
+set `PREVIEW_HELD_STATE` to `mirror` (Settings → Secrets and variables
+→ Actions → Variables), dispatch `preview.yml`, make one write against
+the fixture project, and record the mirror's resulting commit and
+version on node P2-N195. Set it back to unset, or to `off`, once
+recorded — production's own `deploy.yml` sets no `HELD_STATE` at all
+until the cutover this node gates reaches the owner's own approval.
+
 **Dispatching a preview from the service (node P2-N074).** At
 `task_open` of a `verify` step, when the verified node's repository
 has a preview configured and that node carries a pull request, the
