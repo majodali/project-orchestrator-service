@@ -480,11 +480,15 @@ describe("done needs the pull request merged", () => {
     );
     // Nothing in the state changed, but the refusal itself is on
     // record: one journal commit, naming GitHub's raw answer
-    // (P2-N163, criterion 1).
-    expect(repo.commits).toHaveLength(before + 1);
+    // (P2-N163, criterion 1), plus one more for the service's own
+    // symptom (P5-N113, criterion 6).
+    expect(repo.commits).toHaveLength(before + 2);
     expect(stateAtHead(repo).tasks.find((t) => t.id === "T002")!.status).toBe(
       "open",
     );
+    expect(stateAtHead(repo).improvements).toMatchObject([
+      { source: "service", place: { node: "P1-N004" } },
+    ]);
     const refusalLines = repo.files
       .get(repo.heads.get("main")!)!
       .get(journalPathFor(NOW))!
@@ -970,12 +974,17 @@ describe("close validated before its pull request is merged (P4-N073)", () => {
     expect(refused.content[0]!.text).toContain("nothing was committed");
     expect(prs.created).toEqual([]);
     expect(prs.merges).toEqual([]);
-    // Nothing in the state changed, but the refusal itself is on
-    // record: one journal commit, `close-refused` (P5-N101, child 4).
-    expect(repo.commits).toHaveLength(before + 1);
+    // Two commits, not zero: the refused close's own write committed
+    // nothing, but the service's own symptom (P5-N113, criterion 6)
+    // and the refusal itself (`close-refused`, P5-N101, child 4) are
+    // each their own, separate commit.
+    expect(repo.commits).toHaveLength(before + 2);
     expect(stateAtHead(repo).tasks.find((t) => t.id === "T001")!.status).toBe(
       "open",
     );
+    expect(stateAtHead(repo).improvements).toMatchObject([
+      { source: "service", place: { node: "P1-N003" } },
+    ]);
   });
 
   it("refuses a close when the task is no longer open in the state the write reads, and merges nothing", async () => {
@@ -1018,10 +1027,14 @@ describe("close validated before its pull request is merged (P4-N073)", () => {
     expect(refused.isError).toBe(true);
     expect(refused.content[0]!.text).toContain("T002 is stale, not open");
     expect(prs.merges).toEqual([]);
-    // One journal commit for the refusal itself, `close-refused`
-    // (P5-N101, child 4), as the invariant-violation refusal above
-    // also gets.
-    expect(repo.commits).toHaveLength(before + 1);
+    // Two commits for the refusal, beyond the refused close's own
+    // zero: the service's own symptom (P5-N113, criterion 6) and
+    // `close-refused` (P5-N101, child 4), as the invariant-violation
+    // refusal above also gets.
+    expect(repo.commits).toHaveLength(before + 2);
+    expect(stateAtHead(repo).improvements).toMatchObject([
+      { source: "service", place: { node: "P1-N004" } },
+    ]);
   });
 
   it("runs the merge step once per close even when the branch moves and the write retries", async () => {

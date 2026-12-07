@@ -90,7 +90,11 @@ import {
   type OpenResult,
   type RemoveResult,
 } from "./model/loop.js";
-import { buildEnvelope } from "./model/claimEnvelope.js";
+import {
+  allTasks,
+  buildEnvelope,
+  type EnvelopeTask,
+} from "./model/claimEnvelope.js";
 import { closeDecision, updateNode } from "./model/mutations.js";
 import {
   NotFoundError,
@@ -115,6 +119,7 @@ import {
 } from "./planRegister/defaultFetcher.js";
 import { getDefaultVersionMarker } from "./marker/default.js";
 import { getDefaultHeldStateWriter } from "./heldState/default.js";
+import { readHeldStateMode } from "./heldState/settings.js";
 import { GithubRateLimitExceededError } from "./planRegister/githubRateLimit.js";
 import {
   flushPendingCheckSkips,
@@ -168,15 +173,24 @@ import { requirePendingDocs } from "./pendingDocs.js";
 import { appendMergeRuleFinishedLine } from "./mergeRuleJournal.js";
 import { defaultFireRuntime } from "./fire/default.js";
 import { parseMeasureSettings } from "./measure/settings.js";
+import {
+  DEFAULT_REVIEW_SETTINGS,
+  WITHHELD,
+  parseReviewSettings,
+  type ReviewSettings,
+} from "./review/settings.js";
+import { cutDocument, cutPatch } from "./review/cut.js";
 import { getFireToken } from "./fire/secrets.js";
 import {
   activePreviewReservation,
+  answeredFires,
   matchFiredFor,
   parseJournal,
   parseTaskOpens,
   previewReleasedLine,
   previewReservedLine,
   sessionBody,
+  FIRED_FOR_WINDOW_HOURS,
   type FiredSessionLine,
   type PreviewReleasedLine,
   type PreviewReservedLine,
@@ -632,6 +646,26 @@ function resolvePreviewTarget(
   return { kind: "ok", target: { verified, repository, refs, deploy } };
 }
 
+/** The same default store `registerStateTools`'s own `store()` builds
+ * for a project, for a caller that never registers its tools —
+ * `src/httpApp.ts`'s own catch of an error that escaped every tool's
+ * handling, to record it as one of the service's own symptoms
+ * (P5-N113, criterion 6) against the project the request named. No
+ * `getRemainingTimeMs`: a lone, best-effort write off the request's
+ * own failure path never waits on the caller's remaining time. */
+export function defaultStoreForProject(
+  project: { owner: string; repo: string },
+  now: () => Date = () => new Date(),
+): StateStore {
+  return new StateStore({
+    reader: getDefaultCommitReader(project.owner, project.repo),
+    writer: getDefaultGitWriter(project.owner, project.repo),
+    now,
+    marker: getDefaultVersionMarker(),
+    held: getDefaultHeldStateWriter(),
+  });
+}
+
 export function registerStateTools(
   server: McpServer,
   options: StateToolsOptions = {},
@@ -655,6 +689,7 @@ export function registerStateTools(
         now,
         marker: getDefaultVersionMarker(),
         held: getDefaultHeldStateWriter(),
+        heldStateMode: readHeldStateMode(),
         getRemainingTimeMs: options.getRemainingTimeMs,
       });
     })();
@@ -710,6 +745,109 @@ export function registerStateTools(
     } catch {
       return parseMeasureSettings(null);
     }
+  };
+
+  /** The `review` section of `orchestration/orchestrator.json` at one
+   * commit (P6-N009, child A1, criterion 1): the defaults when the
+   * file is absent, malformed, or a GitHub read fails. Read before a
+   * `verify` claim only — the one place the setting governs. */
+  const readReviewSettingsAt = async (sha: string): Promise<ReviewSettings> => {
+    try {
+      return parseReviewSettings(await store().readOrchestratorSettingsAt(sha));
+    } catch {
+      return DEFAULT_REVIEW_SETTINGS;
+    }
+  };
+
+  /** One of a withholding claim's two documents, `docs.plan` or
+   * `docs.spec` (criterion 5): `null` when the node carries none,
+   * `{ error }` when the App's read failed (criterion 8, never fatal
+   * to the claim), or the text itself, cut at `maxBytes` with one
+   * line naming what was dropped. */
+  const readCriteriaDoc = async (
+    path: string | null,
+    sha: string,
+    maxBytes: number,
+  ): Promise<{ text: string } | { error: string } | null> => {
+    if (path === null) return null;
+    try {
+      const text = await store().readDocumentAt(sha, path);
+      return { text: cutDocument(text, maxBytes).text };
+    } catch (err) {
+      return { error: describeError(err) };
+    }
+  };
+
+  /** Child A1, the withholding verify claim: on, a `verify` claim's
+   * `files`, `patch` and `criteria` — and the marks that replace the
+   * worker's own account — in place of the node's own pull requests
+   * and task summaries. `undefined` whenever the setting is off, the
+   * node is not a check node's (verify always claims one), or the
+   * caller did not ask for pull requests at all (criterion 2: the
+   * claim is then P2-N087's, unchanged, down to the last key). */
+  const applyWithholding = async (
+    state: State,
+    node: Node,
+    verification: PullRequestDetailsAnswer | undefined,
+    review: ReviewSettings,
+    sha: string,
+  ): Promise<
+    | {
+        pullRequests: PullRequestDetailsAnswer;
+        criteria: {
+          plan: { text: string } | { error: string } | null;
+          spec: { text: string } | { error: string } | null;
+        };
+        extraTasks: EnvelopeTask[];
+      }
+    | undefined
+  > => {
+    if (
+      !review.withholdWorkerAccount ||
+      verification === undefined ||
+      node.kind !== "check" ||
+      node.parent === null
+    ) {
+      return undefined;
+    }
+    const readable = await Promise.all(
+      verification.readable.map(async (pr) => {
+        try {
+          const changed = await pullRequests().changedFiles(pr.ref);
+          const files = changed.map((f) => ({
+            path: f.filename,
+            status: f.status ?? "modified",
+            ...(f.previousFilename !== undefined
+              ? { previousPath: f.previousFilename }
+              : {}),
+            additions: f.additions ?? 0,
+            deletions: f.deletions ?? 0,
+          }));
+          const { patch } = cutPatch(changed, review.diffBytes);
+          return { ...pr, description: WITHHELD, files, patch };
+        } catch (err) {
+          return {
+            ...pr,
+            description: WITHHELD,
+            filesUnreadable: describeError(err),
+          };
+        }
+      }),
+    );
+    const criteria = {
+      plan: await readCriteriaDoc(node.docs.plan, sha, review.documentBytes),
+      spec: await readCriteriaDoc(node.docs.spec, sha, review.documentBytes),
+    };
+    const extraTasks: EnvelopeTask[] = allTasks(state, node.parent).map((t) =>
+      t.step === "execute" && t.summary !== null
+        ? { ...t, summary: WITHHELD }
+        : t,
+    );
+    return {
+      pullRequests: { readable, unreadable: verification.unreadable },
+      criteria,
+      extraTasks,
+    };
   };
 
   const previewDispatch = (): PreviewDispatch =>
@@ -911,7 +1049,108 @@ export function registerStateTools(
       console.error("merge watch check failed:", describeError(err));
       ok = false;
     }
+    await recordBareFireSymptoms(preRead);
     return ok;
+  };
+
+  /** One of the service's own symptoms (P5-N113, criterion 6): a fire
+   * whose session answered with an identifier but went on to open no
+   * task at all — read with `answeredFires`, never a hand match
+   * (specification, refinement 3), and only once the same
+   * `FIRED_FOR_WINDOW_HOURS` a fired session's own claim gets to open
+   * one has passed, so a fire still within its window is not yet
+   * judged bare. Never recorded twice for the same `fired-session`
+   * line: its entry's own text, unique by node, step and `ts`, is
+   * checked against the journal already read before any is written.
+   * Never lets a failure here turn a successful write into a tool
+   * error, the same guarantee every other post-commit check gives. */
+  const recordBareFireSymptoms = async (
+    preRead: FireCheckPreRead | null,
+  ): Promise<void> => {
+    if (preRead === null || preRead.journalText === null) return;
+    try {
+      const journalText = preRead.journalText;
+      const { firedSession } = parseJournal(journalText);
+      const taskOpens = parseTaskOpens(journalText);
+      const answered = answeredFires(firedSession, taskOpens);
+      const cutoff = new Date(
+        now().getTime() - FIRED_FOR_WINDOW_HOURS * 3600_000,
+      ).toISOString();
+      const bareFireText = (fs: FiredSessionLine): string =>
+        `Bare fire: ${fs.node} ${fs.step} fired ${fs.ts} (task ${fs.task}) started a session that opened no task.`;
+      const unrecorded = firedSession.filter(
+        (fs) =>
+          fs.ts <= cutoff &&
+          !answered.has(`${fs.ts}|${fs.node}|${fs.step}|${fs.task}`) &&
+          !journalText.includes(bareFireText(fs)),
+      );
+      // One commit per fire, never a batch: the dedup above is a
+      // journal scan for the entry's own text, which only a commit
+      // whose note is that text (`addImprovementEntry`'s own event,
+      // as `improvement_add` already uses it) leaves behind for good
+      // — never only in `state.improvements`, which a later review
+      // empties once the entry closes.
+      for (const fs of unrecorded) {
+        await store().write(
+          `bare fire symptom recorded (${fs.node} ${fs.step})`,
+          (state) =>
+            addImprovementEntry(
+              state,
+              {
+                place: { node: fs.node },
+                text: bareFireText(fs),
+                source: "service",
+                session: "service",
+              },
+              timestamp(now),
+            ).event,
+        );
+      }
+    } catch (err) {
+      console.error("bare fire symptom recording failed:", describeError(err));
+    }
+  };
+
+  /** One of the service's own symptoms (P5-N113, criterion 6): a
+   * `task_close` call this tool call is about to answer with a
+   * refusal — `result.isError`, set by `toolError` whichever refusal
+   * returned it, an inline one or a thrown `NotFoundError` caught by
+   * `run`. A separate commit, after the refused one answered nothing
+   * (the refusal's own write committed nothing): never lets a failure
+   * here change what the caller already got. */
+  const recordRefusedTaskClose = async (
+    taskId: string,
+    message: string,
+  ): Promise<void> => {
+    try {
+      const read = await store().read();
+      const task = read.state?.tasks.find((t) => t.id === taskId);
+      const where = task ? `${task.node} (${task.step})` : "an unresolved node";
+      const text =
+        `task_close for ${taskId} on ${where} refused at ${timestamp(now)}: ${message}`.slice(
+          0,
+          IMPROVEMENT_TEXT_MAX_CHARS,
+        );
+      await store().write(
+        `refused task_close symptom recorded (${taskId})`,
+        (state) =>
+          addImprovementEntry(
+            state,
+            {
+              place: task ? { node: task.node } : { task: taskId },
+              text,
+              source: "service",
+              session: "service",
+            },
+            timestamp(now),
+          ).event,
+      );
+    } catch (err) {
+      console.error(
+        "refused task_close symptom recording failed:",
+        describeError(err),
+      );
+    }
   };
 
   /** Runs the triager check after a write a tool call just committed
@@ -1376,8 +1615,23 @@ export function registerStateTools(
             );
           // So a reviewer can read a verify claim's pull requests
           // again later in the run, for instance after waiting for
-          // checks, without reopening the task (P2-N087).
+          // checks, without reopening the task (P2-N087) — withheld
+          // exactly as the claim itself was, so the two never disagree
+          // (P6-N009, child A1).
           const verification = await verificationPullRequests(state, n, true);
+          const reviewSettings =
+            n.kind === "check"
+              ? await readReviewSettingsAt(read.sha)
+              : undefined;
+          const withholding = reviewSettings
+            ? await applyWithholding(
+                state,
+                n,
+                verification,
+                reviewSettings,
+                read.sha,
+              )
+            : undefined;
           return ok({
             ...base,
             node: {
@@ -1392,7 +1646,12 @@ export function registerStateTools(
                 .map((c) => c.id),
               tasks: state.tasks.filter((t) => t.node === n.id),
               decisions: state.decisions.filter((d) => d.node === n.id),
-              ...(verification ? { pullRequests: verification } : {}),
+              ...(verification
+                ? { pullRequests: withholding?.pullRequests ?? verification }
+                : {}),
+              ...(withholding?.criteria
+                ? { criteria: withholding.criteria }
+                : {}),
             },
           });
         }
@@ -2277,6 +2536,7 @@ export function registerStateTools(
     precomputedVerification?: PullRequestDetailsAnswer,
     outerFields: Record<string, unknown> = {},
     mergeRuleSetting?: MergeRule,
+    reviewSettings: ReviewSettings = DEFAULT_REVIEW_SETTINGS,
   ): Promise<Record<string, unknown>> {
     const classes = classifyAll(state);
     const byId = new Map(state.nodes.map((n) => [n.id, n]));
@@ -2289,6 +2549,14 @@ export function registerStateTools(
     const verification =
       precomputedVerification ??
       (await verificationPullRequests(state, node, includePullRequests));
+    // P6-N009, child A1: on, a `verify` claim carries the diff and the
+    // node's documents instead of the worker's own account. Off, as
+    // shipped (criterion 2), `withholding` is `undefined` and nothing
+    // below it changes a single field of P2-N087's answer.
+    const withholding =
+      step === "verify"
+        ? await applyWithholding(state, node, verification, reviewSettings, sha)
+        : undefined;
     // The claim's envelope (P2-N081 §2-3): everything below but `node`
     // is leaned, then reduced in a stated order only as far as the
     // answer budget still requires (never the node's own record).
@@ -2332,7 +2600,15 @@ export function registerStateTools(
             ),
           }
         : {}),
-      ...(verification ? { pullRequests: verification } : {}),
+      ...(verification
+        ? { pullRequests: withholding?.pullRequests ?? verification }
+        : {}),
+      // `criteria` is child A1's own addition (specification, criterion
+      // 5): never present off (criterion 2), and bounded by its own cap
+      // alone, never P2-N081's envelope budget (criterion 9) — it is
+      // read here, in `fixedFields`, which the envelope's own reduction
+      // (`buildEnvelope` below) never touches.
+      ...(withholding?.criteria ? { criteria: withholding.criteria } : {}),
     };
     return {
       node: {
@@ -2348,7 +2624,14 @@ export function registerStateTools(
           : {}),
       },
       ...fixedFields,
-      ...buildEnvelope(state, node.id, fixedFields, undefined, outerFields),
+      ...buildEnvelope(
+        state,
+        node.id,
+        fixedFields,
+        undefined,
+        outerFields,
+        withholding?.extraTasks ?? [],
+      ),
     };
   }
 
@@ -2595,6 +2878,10 @@ export function registerStateTools(
               input.step === "verify"
                 ? await verificationPullRequests(state, node, true)
                 : undefined;
+            const reviewSettings =
+              input.step === "verify"
+                ? await readReviewSettingsAt(result.sha)
+                : DEFAULT_REVIEW_SETTINGS;
             return afterWrite(
               result,
               {
@@ -2621,6 +2908,7 @@ export function registerStateTools(
                     moved: done.moved,
                   },
                   await readMergeRuleSettingAt(result.sha),
+                  reviewSettings,
                 )),
                 ...(input.step === "verify"
                   ? ((await previewForVerify(
@@ -3054,8 +3342,8 @@ export function registerStateTools(
       },
     },
     async (input) =>
-      run(() =>
-        withIdempotency(
+      run(async () => {
+        const result = await withIdempotency(
           "task_close",
           input.idempotencyKey,
           input,
@@ -3090,21 +3378,11 @@ export function registerStateTools(
                   ? input.fence
                   : (headNodeAtBase?.fence ?? null)) === null;
               if (endsWithoutFence && (await isFenceRequired())) {
-                const reason =
+                return toolError(
                   "refused: orchestration/orchestrator.json's fenceRequired " +
-                  "is true; a specify step cannot close closed and leave " +
-                  "the node without a fence. Nothing was committed.";
-                await appendCloseRefusedLine(
-                  store(),
-                  {
-                    task: input.taskId,
-                    node: openTask?.node ?? null,
-                    session: input.session ?? null,
-                    reason,
-                  },
-                  now(),
+                    "is true; a specify step cannot close closed and leave " +
+                    "the node without a fence. Nothing was committed.",
                 );
-                return toolError(reason);
               }
             }
             // A mailbox is never a node's pull request (P5-N043,
@@ -3117,18 +3395,9 @@ export function registerStateTools(
                 parseWatchJournal(registeredJournal).mailboxRegistered,
               );
               if (mailboxes.has(input.pr)) {
-                const reason = `refused: ${input.pr} is a registered mailbox, never a node's pull request. Nothing was committed.`;
-                await appendCloseRefusedLine(
-                  store(),
-                  {
-                    task: input.taskId,
-                    node: openTask?.node ?? null,
-                    session: input.session ?? null,
-                    reason,
-                  },
-                  now(),
+                return toolError(
+                  `refused: ${input.pr} is a registered mailbox, never a node's pull request. Nothing was committed.`,
                 );
-                return toolError(reason);
               }
             }
             // The pull request: opened here for a branch that has none,
@@ -3447,22 +3716,6 @@ export function registerStateTools(
                   },
                   now(),
                 );
-              } else {
-                // Every other refusal of this close (P5-N101, child 4,
-                // "Rework and refusals"): a merge refusal already has
-                // its own event, just above, so this one never fires
-                // for it — the two are mutually exclusive outcomes of
-                // the same throw.
-                await appendCloseRefusedLine(
-                  store(),
-                  {
-                    task: input.taskId,
-                    node: openTask?.node ?? null,
-                    session: input.session ?? null,
-                    reason: describeError(err),
-                  },
-                  now(),
-                );
               }
               throw err;
             }
@@ -3505,8 +3758,53 @@ export function registerStateTools(
               idempotencyFor("task_close", input.idempotencyKey, argsHash),
             );
           },
-        ),
-      ),
+        ).catch(async (err) => {
+          // Most refusals throw (`NotFoundError`, caught only by
+          // `run`'s own outer catch below); a few return `toolError`
+          // inline instead. `.catch` here, rather than a `try` around
+          // the whole body, records the symptom (P5-N113, criterion
+          // 6) for the thrown kind without reaching past this call's
+          // own result to do it, then lets `run` answer exactly the
+          // refusal it always has.
+          await recordRefusedTaskClose(input.taskId, describeError(err));
+          // `close-refused` (P5-N101, child 4, "Rework and refusals"):
+          // every other refusal of this close, mirroring the symptom
+          // above with its own event — a merge refusal already has
+          // one (`appendMergeRefusalLine`, inside the trial above), so
+          // this never fires for it, the two mutually exclusive
+          // outcomes of the same throw.
+          if (!(err instanceof NotMergeableError)) {
+            await appendCloseRefusedLine(
+              store(),
+              {
+                task: input.taskId,
+                node: null,
+                session: input.session ?? null,
+                reason: describeError(err),
+              },
+              now(),
+            );
+          }
+          throw err;
+        });
+        if (result.isError) {
+          await recordRefusedTaskClose(
+            input.taskId,
+            result.content[0]?.text ?? "refused",
+          );
+          await appendCloseRefusedLine(
+            store(),
+            {
+              task: input.taskId,
+              node: null,
+              session: input.session ?? null,
+              reason: result.content[0]?.text ?? "refused",
+            },
+            now(),
+          );
+        }
+        return result;
+      }),
   );
 
   /** At most this many nodes `merge_rule_check` examines a pass

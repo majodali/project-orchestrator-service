@@ -423,7 +423,10 @@ export function staleTasks(state: State, now: Date): Task[] {
   );
 }
 
-/** Closes the stale tasks at `now`; returns their identifiers. */
+/** Closes the stale tasks at `now`; returns their identifiers. Each
+ * closing is also one of the service's own symptoms (P5-N113,
+ * criterion 6): an entry naming the node, the step and the time it
+ * saw, in the same commit as the close itself. */
 export function closeStale(
   state: State,
   now: Date,
@@ -436,6 +439,16 @@ export function closeStale(
     t.status = "stale";
     t.closed = timestamp;
     ids.push(t.id);
+    addImprovementEntry(
+      state,
+      {
+        place: { node: t.node },
+        text: `${t.id} on ${t.node} (${t.step}) closed stale at ${timestamp}: open past the ${TASK_TIME_LIMIT_HOURS}-hour limit.`,
+        source: "service",
+        session: "service",
+      },
+      timestamp,
+    );
   }
   return ids;
 }

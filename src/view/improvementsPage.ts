@@ -6,6 +6,7 @@
 
 import type { ImprovementEntry, State } from "../model/schema.js";
 import type { Project } from "../projects.js";
+import { pageNoticeSection } from "./actions.js";
 import {
   escapeHtml,
   pageHeader,
@@ -89,6 +90,7 @@ export function renderImprovementsPage(
       : `<ul class="plain" data-improvements>${entries
           .map((e) => entryLine(e, state, commit.owner, commit.repo, commit))
           .join("")}</ul>`,
+    pageNoticeSection(selfPath),
     "</main>",
   ];
   return pageShell(title, body.join("\n"));

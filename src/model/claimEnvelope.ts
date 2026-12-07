@@ -80,7 +80,11 @@ export interface Envelope {
   shortened?: string[];
 }
 
-function allTasks(state: State, nodeId: string): EnvelopeTask[] {
+/** A node's own tasks, newest first (P6-N009, child A1: also used to
+ * build the verified node's own tasks a withholding claim unions in —
+ * `extraTasks` below — since the check node's tasks alone are only
+ * its own verify rounds). */
+export function allTasks(state: State, nodeId: string): EnvelopeTask[] {
   return state.tasks
     .filter((t) => t.node === nodeId)
     .map((t) => ({
@@ -142,8 +146,15 @@ export function buildEnvelope(
   fixedFields: Record<string, unknown>,
   budgetBytes: number = ANSWER_BUDGETS.claimEnvelope.bytes,
   outerFields: Record<string, unknown> = {},
+  /** A withholding verify claim's own addition (P6-N009, child A1,
+   * criteria 6 and 7): the verified node's tasks, unioned in with the
+   * check node's own and capped and reduced the same way — never a
+   * separate, uncapped field. Empty for every other claim. */
+  extraTasks: readonly EnvelopeTask[] = [],
 ): Envelope {
-  const tasksInFull = allTasks(state, nodeId);
+  const tasksInFull = [...allTasks(state, nodeId), ...extraTasks].sort(
+    (a, b) => taskNumber(b.id) - taskNumber(a.id),
+  );
   let tasks = tasksInFull.slice(0, MAX_TASKS);
   let tasksOmitted = tasksInFull.length - tasks.length;
   let decisions = leanDecisions(state, nodeId);

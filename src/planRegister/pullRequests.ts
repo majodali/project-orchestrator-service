@@ -90,10 +90,22 @@ export interface PullRequests {
 
 /** One file an execute close's pull request changed (the
  * specification, The GitHub reads): `previousFilename` is set only
- * for a rename, which touches both paths. */
+ * for a rename, which touches both paths. `status`, `additions`,
+ * `deletions` and `patch` are GitHub's own, read the same call
+ * (P6-N009, child A1, "The files"): optional, since every caller
+ * before that node named only `filename` and `previousFilename`. */
 export interface ChangedFile {
   filename: string;
   previousFilename?: string;
+  /** GitHub's own: `added`, `removed`, `modified`, `renamed`,
+   * `copied`, `changed` or `unchanged`. */
+  status?: string;
+  additions?: number;
+  deletions?: number;
+  /** The unified diff hunks for this file alone, with no `diff --git`
+   * header; absent for a binary file or one GitHub does not compute a
+   * patch for (too large, or a pure rename with no content change). */
+  patch?: string;
 }
 
 /** The endpoint's own cap on a pull request's changed files (the
@@ -605,13 +617,22 @@ export class GithubAppPullRequests implements PullRequests {
       const body = (await res.json()) as Array<{
         filename: string;
         previous_filename?: string;
+        status: string;
+        additions: number;
+        deletions: number;
+        patch?: string;
       }>;
       for (const f of body) {
-        out.push(
-          f.previous_filename !== undefined
-            ? { filename: f.filename, previousFilename: f.previous_filename }
-            : { filename: f.filename },
-        );
+        out.push({
+          filename: f.filename,
+          ...(f.previous_filename !== undefined
+            ? { previousFilename: f.previous_filename }
+            : {}),
+          status: f.status,
+          additions: f.additions,
+          deletions: f.deletions,
+          ...(f.patch !== undefined ? { patch: f.patch } : {}),
+        });
       }
       if (out.length > MAX_CHANGED_FILES) {
         throw new PullRequestError(

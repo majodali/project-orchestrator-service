@@ -43,6 +43,31 @@ export class HeldStateConflictError extends Error {
   }
 }
 
+/** `HELD_STATE=on` (node P2-N025, C4, rule 1; this node, P2-N195,
+ * criterion 17) is refused outright for a project with no mirrored
+ * version yet: criterion 17 forbids a window in which neither copy is
+ * trustworthy, and a project that has never run `mirror` has no
+ * record of its own to answer a pending write's `sha` with. Turning
+ * on `on` is only ever safe once `mirror` has proven itself on real
+ * traffic (D483, D534) — the owner's own sequencing, enforced here so
+ * a misconfigured deployment cannot skip it. */
+export class HeldStateNotMirroredError extends Error {
+  readonly owner: string;
+  readonly repo: string;
+
+  constructor(owner: string, repo: string) {
+    super(
+      `${owner}/${repo} has no mirrored version in the held state; ` +
+        `HELD_STATE=on needs HELD_STATE=mirror to have run and mirrored at ` +
+        `least one version first (criterion 17). Nothing was read or ` +
+        `committed.`,
+    );
+    this.name = "HeldStateNotMirroredError";
+    this.owner = owner;
+    this.repo = repo;
+  }
+}
+
 /** The project's last taken version has not reached the record yet:
  * nothing irreversible may act on it, and no answer may cite its
  * commit, until the mirror lands (node P2-N025, C4, rule 3, "nothing
@@ -106,6 +131,24 @@ export interface VersionTable {
     next: { version: number; sha: string; key: string },
   ): Promise<void>;
   /**
+   * Takes `next.version` for `project` by the same compare-and-set as
+   * `take`, with no git commit behind it yet (node P2-N025, C4; this
+   * node, P2-N195, criterion 9): `version` and `currentKey` move,
+   * `mirroredVersion` and `lastMirroredSha` are left exactly where
+   * they were, so the item reads as pending (criterion 13's own
+   * `HeldStatePendingError`) until the mirror consumer
+   * (src/heldState/mirror.ts) commits this version and calls
+   * `markMirrored` itself. Throws `HeldStateConflictError` when
+   * another writer took the version first — one attempt, no internal
+   * retry: `StateStore.retryOnConflict` (src/model/store.ts) retries
+   * it the same way it already retries a lost git compare-and-set.
+   */
+  takePending(
+    project: string,
+    expected: number,
+    next: { version: number; key: string },
+  ): Promise<void>;
+  /**
    * Advances `mirroredVersion` and `lastMirroredSha` to `version` and
    * `sha`, used only by the mirror consumer (src/heldState/mirror.ts)
    * when it finds the record genuinely behind and commits itself.
@@ -126,12 +169,33 @@ export interface HeldVersionPayloadInput {
   journalLine: string;
   message: string;
   /** The commit `state` and `journalLine` already landed in, made by
-   * `StateStore.write`'s own git call before this runs. */
-  sha: string;
+   * `StateStore.write`'s own git call before this runs. Absent for a
+   * version `takePending` takes (node P2-N025, C4; this node,
+   * P2-N195): no commit exists yet when it is taken, and the mirror
+   * consumer (src/heldState/mirror.ts) never reads this field — it
+   * learns the commit it makes from its own `writer.commitFiles`. */
+  sha?: string;
 }
+
+/** `HeldVersionPayloadInput` with no `sha`, for a version `StateStore`
+ * takes with no git commit behind it (node P2-N025, C4; this node,
+ * P2-N195, criterion 9): `HeldStateWriter.takePending`'s own input. */
+export type HeldVersionPendingInput = Omit<HeldVersionPayloadInput, "sha">;
 
 export interface HeldVersionPayload extends HeldVersionPayloadInput {
   version: number;
+}
+
+/** The held state's current content for one project, read with no git
+ * call (node P2-N025, C4; this node, P2-N195, criterion 9):
+ * `StateStore` reads the base state through this under
+ * `HELD_STATE=on` instead of `reader.readFileAtSha`, and reports
+ * `item.lastMirroredSha` as the commit its answer cites — the record's
+ * own last trustworthy commit, never the pending version's, which does
+ * not exist in git yet (rule 3). */
+export interface HeldCurrentState {
+  item: HeldStateItem;
+  state: string;
 }
 
 export interface VersionObjectWriter {
@@ -164,6 +228,27 @@ export interface HeldStateWriter {
     repo: string,
     payload: HeldVersionPayloadInput,
   ): Promise<{ version: number }>;
+  /** Takes the next version for `owner/repo` with no git commit yet
+   * (node P2-N025, C4; this node, P2-N195, criterion 9): writes the
+   * version's payload, takes it in the table leaving `mirroredVersion`
+   * where it was so the mirror consumer (src/heldState/mirror.ts)
+   * finds it behind and makes the commit itself, and enqueues the
+   * mirror message — the same three steps `recordMirrored` runs, with
+   * no git call before or after. Optional, like `status` below: a
+   * minimal test double exercising only `recordMirrored` need not
+   * implement it; `StateStore` refuses `HELD_STATE=on` outright
+   * (`HeldStateNotMirroredError`) when it, or `currentState`, is
+   * missing. */
+  takePending?(
+    owner: string,
+    repo: string,
+    payload: HeldVersionPendingInput,
+  ): Promise<{ version: number }>;
+  /** The held state's current content for `owner/repo`, with no git
+   * call (node P2-N025, C4; this node, P2-N195, criterion 9): `null`
+   * when no version has ever been taken. Optional, the same reason
+   * `takePending` is. */
+  currentState?(owner: string, repo: string): Promise<HeldCurrentState | null>;
 }
 
 function versionKey(owner: string, repo: string, version: number): string {
@@ -180,7 +265,11 @@ function versionKey(owner: string, repo: string, version: number): string {
 export class HeldStateStore implements HeldStateWriter, HeldStateStatusReader {
   constructor(
     private readonly table: VersionTable,
-    private readonly objects: VersionObjectWriter,
+    // `VersionObjectReader` too: `currentState` (P2-N195) reads a
+    // version's payload back, through the same object store
+    // `recordMirrored`/`takePending` write it with
+    // (`S3VersionObjectStore` implements both already).
+    private readonly objects: VersionObjectWriter & VersionObjectReader,
     private readonly queue: MirrorQueue,
   ) {}
 
@@ -212,7 +301,10 @@ export class HeldStateStore implements HeldStateWriter, HeldStateStatusReader {
       try {
         await this.table.take(project, expected, {
           version,
-          sha: payload.sha,
+          // `recordMirrored`'s own callers (`StateStore.writeHeldState`)
+          // always give a commit — `sha` is optional on the shared
+          // input type only so `takePending` below can omit it.
+          sha: payload.sha!,
           key,
         });
       } catch (err) {
@@ -226,5 +318,46 @@ export class HeldStateStore implements HeldStateWriter, HeldStateStatusReader {
       return { version };
     }
     throw lastConflict!;
+  }
+
+  /** `HeldStateWriter.takePending`'s own body (criterion 9): one
+   * attempt, no internal retry — `StateStore.retryOnConflict`
+   * (src/model/store.ts) is the caller and already retries a
+   * `HeldStateConflictError` the way it retries a lost git
+   * compare-and-set, so retrying again here would only double the
+   * backoff. */
+  async takePending(
+    owner: string,
+    repo: string,
+    payload: HeldVersionPendingInput,
+  ): Promise<{ version: number }> {
+    const project = `${owner}/${repo}`;
+    const item = await this.table.read(project);
+    const expected = item?.version ?? 0;
+    const version = expected + 1;
+    const key = versionKey(owner, repo, version);
+    await this.objects.putVersion(
+      owner,
+      repo,
+      version,
+      JSON.stringify({ version, ...payload }),
+    );
+    await this.table.takePending(project, expected, { version, key });
+    await this.queue.enqueue(owner, repo, version);
+    return { version };
+  }
+
+  /** `HeldStateWriter.currentState`'s own body (criterion 9): `null`
+   * exactly when `status` is — no version ever taken — never partway
+   * through one, since `item.version` and its payload are written in
+   * that order and read back in the same order here. */
+  async currentState(
+    owner: string,
+    repo: string,
+  ): Promise<HeldCurrentState | null> {
+    const item = await this.table.read(`${owner}/${repo}`);
+    if (!item) return null;
+    const payload = await this.objects.getVersion(owner, repo, item.version);
+    return { item, state: payload.state };
   }
 }
