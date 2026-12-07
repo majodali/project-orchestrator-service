@@ -603,6 +603,14 @@ function writeResult(
     ...(result.heldVersion !== undefined
       ? { heldVersion: result.heldVersion, heldMirrored: result.heldMirrored }
       : {}),
+    // The marker write or the held-state record was left running in
+    // the background, the caller's own remaining time having run out
+    // first (node P2-N258, criterion 2): the commit above still
+    // happened: `committed` is still `true`. Absent when both
+    // finished, whether or not either then failed — a thrown failure
+    // is still only logged, as it always was.
+    ...(result.markerDeferred ? { markerDeferred: true } : {}),
+    ...(result.heldStateDeferred ? { heldStateDeferred: true } : {}),
     ...extra,
   });
 }
