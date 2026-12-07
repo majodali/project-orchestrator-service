@@ -116,6 +116,7 @@ import type { Decision, Node, State } from "../model/schema.js";
 import type { Project } from "../projects.js";
 import { committedLine, decisionForm } from "./actions.js";
 import { renderHighlightsPanel } from "./highlightsPanel.js";
+import { improvementsPagePath } from "./improvementsPage.js";
 import type { PageCommit } from "./html.js";
 import { renderOwnerQueue } from "./nodePanel.js";
 import { renderProgressStrip } from "./progressStrip.js";
@@ -126,6 +127,7 @@ import {
   projectSelect,
   richText,
   sourceLine,
+  viewLink,
 } from "./html.js";
 import {
   changedSinceBasePath,
@@ -715,12 +717,19 @@ function bandTwo(
   state: State,
   classes: Map<string, NodeClass>,
   nowMs: number,
+  commit: PageCommit,
 ): string {
+  const open = state.improvements?.length ?? 0;
+  const improvementsHref = viewLink(
+    improvementsPagePath(commit.owner, commit.repo),
+    commit.requestedRef,
+  );
   return [
     '<div class="band2" data-band="progress">',
     renderProgressStrip(state, classes, nowMs),
     '<div class="progress-right">',
     renderHighlightsPanel(state, classes, nowMs),
+    `<p class="note" data-improvements-link><a href="${escapeHtml(improvementsHref)}">Improvements${open > 0 ? ` (${open})` : ""}</a></p>`,
     "</div>",
     "</div>",
   ].join("");
@@ -856,7 +865,7 @@ export function renderTreePage(
   );
   const body: string[] = [
     bandOne(state, classes, commit, projects, selfPath),
-    bandTwo(state, classes, nowMs),
+    bandTwo(state, classes, nowMs, commit),
     failedWatchesSection(failedWatches, commit),
     '<main class="band3" data-band="work">',
     `<h1 class="visually-hidden">${escapeHtml(title)}</h1>`,

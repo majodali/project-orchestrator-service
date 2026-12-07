@@ -494,6 +494,32 @@ describe("checkState", () => {
   });
 });
 
+describe("invariant 18, the improvement list (P5-N111, criterion 7)", () => {
+  function entries(n: number): State["improvements"] {
+    return Array.from({ length: n }, (_, i) => ({
+      id: `IE-${i + 1}`,
+      at: "2026-12-07T00:00:00Z",
+      source: "service" as const,
+      by: "the service",
+      place: { tool: "fire" },
+      text: `Entry ${i + 1}`,
+    }));
+  }
+
+  it("raises no warning under 200 open entries", () => {
+    const s = state({ improvements: entries(199) });
+    expect(checkState(s).findings.some((f) => f.invariant === 18)).toBe(false);
+  });
+
+  it("warns, naming the count, at 200 or more open entries, never an error", () => {
+    const s = state({ improvements: entries(200) });
+    const found = checkState(s).findings.filter((f) => f.invariant === 18);
+    expect(found).toHaveLength(1);
+    expect(found[0]!.severity).toBe("warning");
+    expect(found[0]!.message).toContain("200");
+  });
+});
+
 describe("recentlyFinished (D222's quasi-status)", () => {
   const NOW = Date.parse("2026-11-10T12:00:00Z");
 

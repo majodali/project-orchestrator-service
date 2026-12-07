@@ -9,7 +9,7 @@ import {
 } from "../src/model/loop.js";
 import { renderPlan } from "../src/model/render.js";
 import { journalPathFor, StateStore } from "../src/model/store.js";
-import { formatState, type State } from "../src/model/schema.js";
+import { formatState, stateSchema, type State } from "../src/model/schema.js";
 import { summarizeCheckRuns } from "../src/planRegister/commitChecks.js";
 import {
   GithubAppPullRequests,
@@ -1349,7 +1349,7 @@ describe("GithubAppPullRequests", () => {
 });
 
 describe("what a session is told", () => {
-  it("sends the loop's protocol as the server's instructions, and lists twenty-six tools", async () => {
+  it("sends the loop's protocol as the server's instructions, and lists twenty-seven tools", async () => {
     const app = appOver(repoWith(plan()));
     const init = await rpc(app, "initialize", {
       protocolVersion: "2025-03-26",
@@ -1368,7 +1368,7 @@ describe("what a session is told", () => {
       expect(SERVER_INSTRUCTIONS).toContain(word);
     }
     const tools = await rpc(app, "tools/list", {});
-    expect((tools.result.tools as unknown[]).length).toBe(26);
+    expect((tools.result.tools as unknown[]).length).toBe(27);
   });
 });
 
@@ -1483,6 +1483,111 @@ describe("highlights_set", () => {
     });
     expect(result.isError).toBe(true);
     expect(repo.commits).toHaveLength(0);
+  });
+});
+
+describe("improvement_add (P5-N111, criteria 1 and 2)", () => {
+  it("appends one entry, minted IE-1 upward, with no open task and changing no node, task or decision", async () => {
+    const repo = repoWith(plan());
+    const app = appOver(repo);
+    const before = stateAtHead(repo);
+    const first = await call(app, "improvement_add", {
+      place: { node: "P1-N002" },
+      text: "The owner's notice: this step took three tries.",
+      source: "owner",
+      session: "the owner, in the view",
+    });
+    expect(first.isError).toBeUndefined();
+    let s = stateAtHead(repo);
+    expect(s.improvements).toEqual([
+      {
+        id: "IE-1",
+        at: NOW.toISOString().replace(/\.\d{3}Z$/, "Z"),
+        source: "owner",
+        by: "the owner, in the view",
+        place: { node: "P1-N002" },
+        text: "The owner's notice: this step took three tries.",
+      },
+    ]);
+    // `stateSchema.parse` fills in defaults such as a node's
+    // `nextStep` (P2-N071, F9) that every write already bakes into
+    // the file it reads; normalizing both sides isolates what this
+    // call itself changed.
+    const normalizedBefore = stateSchema.parse(before);
+    expect(s.nodes).toEqual(normalizedBefore.nodes);
+    expect(s.tasks).toEqual(normalizedBefore.tasks);
+    expect(s.decisions).toEqual(normalizedBefore.decisions);
+    expect(checkState(s).findings).toEqual([]);
+    expect(isCanonical(repo)).toBe(true);
+
+    const second = await call(app, "improvement_add", {
+      place: { tool: "fire" },
+      text: "A bare fire on this node.",
+      source: "service",
+      session: "the service",
+    });
+    expect(second.isError).toBeUndefined();
+    s = stateAtHead(repo);
+    expect(s.improvements!.map((e) => e.id)).toEqual(["IE-1", "IE-2"]);
+  });
+
+  it("refuses a place naming more than one of node, decision, task, page or tool", async () => {
+    const repo = repoWith(plan());
+    const app = appOver(repo);
+    const result = await call(app, "improvement_add", {
+      place: { node: "P1-N002", tool: "fire" },
+      text: "Ambiguous place.",
+      source: "service",
+      session: "the service",
+    });
+    expect(result.isError).toBe(true);
+    expect(repo.commits).toHaveLength(0);
+  });
+});
+
+describe("task_close faults (P5-N111, criterion 4)", () => {
+  it("writes each fault as an improvement entry on the task's own node, source session, and stores none on the task", async () => {
+    const repo = repoWith(plan());
+    const app = appOver(repo);
+    await call(app, "task_open", { nodeId: "P1-N002", step: "execute" });
+    const result = await call(app, "task_close", {
+      taskId: "T001",
+      status: "closed",
+      summary: "Built, with one process fault seen along the way.",
+      pr: PR,
+      faults: [{ kind: "process", text: "The fire check retried twice." }],
+      session: "session_implementer",
+    });
+    expect(result.isError).toBeUndefined();
+    const s = stateAtHead(repo);
+    expect(s.improvements).toEqual([
+      {
+        id: "IE-1",
+        at: NOW.toISOString().replace(/\.\d{3}Z$/, "Z"),
+        source: "session",
+        by: "session_implementer",
+        place: { node: "P1-N002" },
+        text: "The fire check retried twice.",
+      },
+    ]);
+    expect(s.tasks.find((t) => t.id === "T001")!.findings).toBeUndefined();
+    expect(checkState(s).findings).toEqual([]);
+    expect(isCanonical(repo)).toBe(true);
+  });
+
+  it("a close with no faults is accepted and counted as none", async () => {
+    const repo = repoWith(plan());
+    const app = appOver(repo);
+    await call(app, "task_open", { nodeId: "P1-N002", step: "execute" });
+    const result = await call(app, "task_close", {
+      taskId: "T001",
+      status: "closed",
+      summary: "Built, no friction seen.",
+      pr: PR,
+      session: "session_implementer",
+    });
+    expect(result.isError).toBeUndefined();
+    expect(stateAtHead(repo).improvements).toBeUndefined();
   });
 });
 

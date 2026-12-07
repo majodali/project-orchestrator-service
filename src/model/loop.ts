@@ -29,6 +29,10 @@ import {
   type AcceptanceRecord,
   type CostSource,
   type Decision,
+  type FindingEntry,
+  type ImprovementEntry,
+  type ImprovementPlace,
+  type ImprovementSource,
   type Node,
   type State,
   type Step,
@@ -434,6 +438,18 @@ export function nextDecisionId(state: State): string {
     state.decisions.map((x) => x.id),
   );
   return `D${String(n + 1).padStart(3, "0")}`;
+}
+
+/** The next improvement entry identifier, `IE-1` upward (P5-N111,
+ * criterion 1): never padded, as the plan's own example writes it. */
+export function nextImprovementId(state: State): string {
+  const n = highest(
+    state,
+    "IE",
+    /^IE-(\d+)$/,
+    (state.improvements ?? []).map((x) => x.id),
+  );
+  return `IE-${n + 1}`;
 }
 
 /** Records removed identifiers' numbers, so none is minted again. */
@@ -912,6 +928,13 @@ export interface CloseInput {
    * cannot do — this records whatever it is given and refuses only
    * the step. */
   findings?: Task["findings"];
+  /** Friction the closing session saw, at most `FAULT_MAX_ENTRIES`
+   * entries shaped as `findings` is (P5-N111, criterion 4): never
+   * stored on the task — each becomes one improvement entry on the
+   * task's node, `source: "session"`, in this same commit. On every
+   * step and every status; absent or empty is accepted and counted as
+   * none. */
+  faults?: FindingEntry[];
   /** What a verify close's command ran (P6-N006, child A2): refused,
    * on a `closed` close of a node with an `acceptanceCheck`, when
    * absent or when `command` is not character-identical to it; its
@@ -1007,6 +1030,21 @@ export function closeTask(
   if (input.ref !== undefined) task.ref = input.ref;
   if (input.showcase !== undefined) task.showcase = input.showcase;
   if (input.findings !== undefined) task.findings = input.findings;
+  // Criterion 4 (P5-N111): on every step and every status, before the
+  // ask-driven hold below, so a fault is recorded even when the close
+  // itself cannot finish the node.
+  for (const fault of input.faults ?? []) {
+    addImprovementEntry(
+      state,
+      {
+        place: { node: node.id },
+        text: fault.text,
+        source: "session",
+        session: input.session ?? task.session ?? "unknown",
+      },
+      timestamp,
+    );
+  }
   if (input.tokensIn !== undefined) task.tokens.in = input.tokensIn;
   if (input.tokensOut !== undefined) task.tokens.out = input.tokensOut;
   if (
@@ -1588,6 +1626,46 @@ export function setHighlights(
       node: null,
       session: input.session,
       note: `highlights_set: ${input.text.length} character(s)`,
+    },
+  };
+}
+
+export interface ImprovementInput {
+  place: ImprovementPlace;
+  text: string;
+  source: ImprovementSource;
+  session: string;
+}
+
+/**
+ * Appends one entry to the project's improvement list and commits
+ * (P5-N111, criteria 1 and 2): declared as `setHighlights` is — needs
+ * no open task and no `ownerInstruction`, and adds and changes no
+ * node, task or decision. `session` fills the entry's `by` as well as
+ * the event's own `session`: the writer's own identifier, whichever
+ * of the three ways in wrote it.
+ */
+export function addImprovementEntry(
+  state: State,
+  input: ImprovementInput,
+  at: string,
+): { entry: ImprovementEntry; event: WriteEvent } {
+  const entry: ImprovementEntry = {
+    id: nextImprovementId(state),
+    at,
+    source: input.source,
+    by: input.session,
+    place: input.place,
+    text: input.text,
+  };
+  state.improvements = [...(state.improvements ?? []), entry];
+  return {
+    entry,
+    event: {
+      task: null,
+      node: input.place.node ?? null,
+      session: input.session,
+      note: `improvement_add ${entry.id}: ${entry.text}`,
     },
   };
 }
