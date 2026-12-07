@@ -123,7 +123,13 @@ import type { Context, Hono, MiddlewareHandler } from "hono";
 import { getCookie } from "hono/cookie";
 
 import { VIEW_APP_SCRIPT } from "./appScript.js";
-import { changedNodesSince } from "../model/check.js";
+import {
+  changedNodesSince,
+  checkChildOf,
+  childrenOf,
+  nodesById,
+  openTaskByNode,
+} from "../model/check.js";
 import {
   NODE_ACTIONS,
   closeDecision,
@@ -194,7 +200,12 @@ import {
   SHOWCASE_MAX_BYTES,
   type ShowcaseFileReader,
 } from "../planRegister/showcaseFiles.js";
-import { showcasePathProblem, type ShowcaseEntry } from "../model/schema.js";
+import {
+  showcasePathProblem,
+  STEPS,
+  type ShowcaseEntry,
+  type Step,
+} from "../model/schema.js";
 import type {
   PullRequestDetails,
   PullRequestDetailsAnswer,
@@ -202,6 +213,7 @@ import type {
 import {
   effectiveMergeRule,
   expectedHeads,
+  offerOn,
   parseMergeRuleSetting,
   pullRequestsOf,
   supersededPullRequestsOf,
@@ -220,6 +232,7 @@ import { parseMeasureSettings } from "../measure/settings.js";
 import { readSettingsText } from "../settingsFile.js";
 import {
   appendMergeWatchLines,
+  runFireAgain,
   runFireCheck,
   runMergeWatchCheck,
   type FireCheckPreRead,
@@ -400,6 +413,7 @@ const NODE_OPERATION = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/operation$/;
 const FOCUS_POST = /^\/view\/[^/]+\/[^/]+\/focus$/;
 const NODE_ATTENTION = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/attention$/;
 const NODE_REVERTED = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/reverted$/;
+const NODE_FIRE_AGAIN = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/fire-again$/;
 const SHA = /^[0-9a-f]{40}$/;
 /** A showcase content path (P5-N056, criterion 3): authenticated by
  * its own signed token, never the view cookie, so a sandboxed entry's
@@ -419,7 +433,8 @@ function acceptsPost(path: string): boolean {
     NODE_OPERATION.test(path) ||
     FOCUS_POST.test(path) ||
     NODE_ATTENTION.test(path) ||
-    NODE_REVERTED.test(path)
+    NODE_REVERTED.test(path) ||
+    NODE_FIRE_AGAIN.test(path)
   );
 }
 
@@ -1715,17 +1730,30 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     const setting = await bestEffortMergeRuleSetting(owner, repo, page.sha);
     // The journal is read only for "the task that asked" (item 2), the
     // attention form's gate on a `run-started` line (P6-N011, criterion
-    // 4), or an open task's quiet badge (P2-N211, criterion 3): skipped,
-    // with no extra round trip, when the node carries no open decision,
-    // no budget and no open task.
+    // 4), an open task's quiet badge (P2-N211, criterion 3), or a
+    // currently offered step's own firing, the node's or its check
+    // child's (node P5-N100, criterion 3): skipped, with no extra
+    // round trip, when none of those apply.
     const hasOpenDecisions = state.decisions.some(
       (d) => d.node === node.id && d.chosen === null,
     );
     const hasOpenTask = state.tasks.some(
       (t) => t.node === node.id && t.status === "open",
     );
+    const byId = nodesById(state);
+    const openTasks = openTaskByNode(state);
+    const children = childrenOf(state);
+    const ownOffer = offerOn(node, state, byId, children, openTasks).offered;
+    const check = checkChildOf(node, byId);
+    const checkOffer = check
+      ? offerOn(check, state, byId, children, openTasks).offered
+      : false;
     const journalText =
-      hasOpenDecisions || node.budget !== undefined || hasOpenTask
+      hasOpenDecisions ||
+      node.budget !== undefined ||
+      hasOpenTask ||
+      ownOffer ||
+      checkOffer
         ? await readJournalTextOf(source, page)
         : null;
     return htmlResponse(
@@ -1985,17 +2013,33 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     // Same skip as the panel's own GET route above: the journal is
     // read only when the changed node still carries an open decision
     // to show "the task that asked" for, a budget the attention form's
-    // gate needs (P6-N011, criterion 4), or an open task to show a
-    // quiet badge for (P2-N211, criterion 3).
+    // gate needs (P6-N011, criterion 4), an open task to show a quiet
+    // badge for (P2-N211, criterion 3), or a currently offered step's
+    // own firing, the node's or its check child's (node P5-N100,
+    // criterion 3).
     const hasOpenDecisions =
       node !== undefined &&
       state.decisions.some((d) => d.node === node.id && d.chosen === null);
     const hasOpenTask =
       node !== undefined &&
       state.tasks.some((t) => t.node === node.id && t.status === "open");
+    const offersFiring = (): boolean => {
+      if (node === undefined) return false;
+      const byId = nodesById(state);
+      const children = childrenOf(state);
+      const openTasks = openTaskByNode(state);
+      if (offerOn(node, state, byId, children, openTasks).offered) return true;
+      const check = checkChildOf(node, byId);
+      return check
+        ? offerOn(check, state, byId, children, openTasks).offered
+        : false;
+    };
     const journalText =
       node !== undefined &&
-      (hasOpenDecisions || node.budget !== undefined || hasOpenTask)
+      (hasOpenDecisions ||
+        node.budget !== undefined ||
+        hasOpenTask ||
+        offersFiring())
         ? await (async () => {
             try {
               return await projectStoreFn(
@@ -2413,6 +2457,82 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         false,
         err instanceof Error ? err.message : String(err),
         200,
+        back,
+      );
+    }
+  });
+
+  // The view's own "Fire again" button (node P5-N100, criteria 3 and
+  // 4): the owner's explicit retry of one node and step that still
+  // offers it, never `decideFires`' own candidate order or its
+  // bare-attempt caps — `runFireAgain` (../fire/run.js) bypasses those
+  // entirely, since an owner's press is never a bare attempt to count.
+  // `target` differs from `:id` only for a check child's own `verify`
+  // (the node panel's firing section, ./nodePanel.ts): `:id` is always
+  // the panel node, which is where the browser is sent back to.
+  app.post("/view/:owner/:repo/node/:id/fire-again", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) {
+      return simplePage(
+        c,
+        resolved.status === 500 ? "The view is not configured" : "Not found",
+        resolved.message,
+        resolved.status,
+      );
+    }
+    const id = c.req.param("id");
+    const back = nodePagePath(owner, repo, id);
+    const form = await postedForm(c);
+    const step = formField(form, "step");
+    if (!(STEPS as readonly string[]).includes(step)) {
+      return operationAnswer(
+        c,
+        false,
+        `${JSON.stringify(step)} is not a step. Nothing was fired.`,
+        400,
+        back,
+      );
+    }
+    const target = formField(form, "target") || id;
+    const runtime = fireRuntimeFn(owner, repo);
+    if (!runtime) {
+      return operationAnswer(
+        c,
+        false,
+        "Firing is not configured for this project. Nothing was fired.",
+        400,
+        back,
+      );
+    }
+    const store = projectStoreFn(owner, repo, c);
+    try {
+      const result = await runFireAgain(store, runtime, target, step as Step, {
+        session: VIEW_SESSION,
+      });
+      if (!result.ok) {
+        return operationAnswer(
+          c,
+          false,
+          `${result.reason}. Nothing was fired.`,
+          400,
+          back,
+        );
+      }
+      const message =
+        result.outcome === "fired-session"
+          ? "Fired. A session started."
+          : result.outcome === "fire-429"
+            ? "Fired, but the endpoint answered rate-limited; it will be retried."
+            : "Fired, but no session started.";
+      return operationAnswer(c, true, message, 200, back);
+    } catch (err) {
+      return operationAnswer(
+        c,
+        false,
+        err instanceof Error ? err.message : String(err),
+        400,
         back,
       );
     }

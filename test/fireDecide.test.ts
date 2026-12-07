@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { MAX_FIRES_PER_WRITE, decideFires } from "../src/fire/decide.js";
+import {
+  MAX_FIRES_PER_WRITE,
+  decideFires,
+  runNowAnswerFor,
+} from "../src/fire/decide.js";
 import type {
   DecisionCloseLine,
   Fire429Line,
@@ -436,10 +440,10 @@ describe("decideFires", () => {
     it('restarts the count the same way for "fire it by hand with Run now"', () => {
       const runNowClosed: DecisionCloseLine = {
         ...REPORT_CLOSED,
-        chosen: "fire it by hand with Run now",
+        chosen: runNowAnswerFor("P1-N001"),
       };
       const plan = decideFires(
-        stateWithClosedReport("fire it by hand with Run now"),
+        stateWithClosedReport(runNowAnswerFor("P1-N001")),
         settingsWith(),
         OLD_FIRES,
         [],
@@ -454,10 +458,10 @@ describe("decideFires", () => {
     it('does not fire on the write that closes the report with "fire it by hand with Run now" (criterion 4)', () => {
       const runNowClosed: DecisionCloseLine = {
         ...REPORT_CLOSED,
-        chosen: "fire it by hand with Run now",
+        chosen: runNowAnswerFor("P1-N001"),
       };
       const plan = decideFires(
-        stateWithClosedReport("fire it by hand with Run now"),
+        stateWithClosedReport(runNowAnswerFor("P1-N001")),
         settingsWith(),
         OLD_FIRES,
         [],
@@ -472,10 +476,10 @@ describe("decideFires", () => {
     it("fires normally on the next write after a Run-now hand-off", () => {
       const runNowClosed: DecisionCloseLine = {
         ...REPORT_CLOSED,
-        chosen: "fire it by hand with Run now",
+        chosen: runNowAnswerFor("P1-N001"),
       };
       const plan = decideFires(
-        stateWithClosedReport("fire it by hand with Run now"),
+        stateWithClosedReport(runNowAnswerFor("P1-N001")),
         settingsWith(),
         OLD_FIRES,
         [],

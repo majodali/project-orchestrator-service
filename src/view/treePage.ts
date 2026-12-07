@@ -101,10 +101,13 @@ import {
   childrenOf,
   classifyAll,
   nodesById,
+  openTaskByNode,
   pausedBy,
   recentlyFinished,
   recentlyFinishedKind,
   shownNodes,
+  verificationStatusOf,
+  VERIFICATION_STATUS_LABEL,
   type Finding,
   type NodeClass,
 } from "../model/check.js";
@@ -451,6 +454,9 @@ function renderTree(
   questioned: Set<string>,
   mode: OpenMode,
   commit: PageCommit,
+  fullState: State,
+  fullById: Map<string, Node>,
+  openTasks: Map<string, string[]>,
 ): string {
   const children = childrenOf(state);
   const byId = nodesById(state);
@@ -463,6 +469,19 @@ function renderTree(
     const cls = classes.get(n.id)!;
     const own = ownBelow(n, classes, openDecisions, quasi);
     const attention = needsAttention(own) ? " attention" : "";
+    // A check child hidden from this filtered `state` still carries
+    // the node's own verification status (node P5-N100, criterion 1):
+    // read against the full, unfiltered state, since "waiting for a
+    // reviewer" is exactly the case `isHiddenCheck` hides.
+    const verifyStatus = verificationStatusOf(
+      n,
+      fullState,
+      fullById,
+      openTasks,
+    );
+    const verifyAttr = verifyStatus
+      ? ` data-verify-status="${escapeHtml(verifyStatus)}" title="${escapeHtml(VERIFICATION_STATUS_LABEL[verifyStatus])}"`
+      : "";
     // Found in tree order by the "next" control (../view/appScript.ts),
     // which needs no other field: the row's own status already says
     // why.
@@ -506,11 +525,11 @@ function renderTree(
       ? ` data-outcome="${escapeHtml(n.outcome)}"`
       : "";
     if (kids.length === 0) {
-      return `<li data-node="${escapeHtml(n.id)}"${attentionAttr}${quasiAttr}${pausedAttr}${afterAttr}${outcomeAttr}><div class="leaf${attention}">${row}</div></li>`;
+      return `<li data-node="${escapeHtml(n.id)}"${attentionAttr}${quasiAttr}${pausedAttr}${afterAttr}${outcomeAttr}${verifyAttr}><div class="leaf${attention}">${row}</div></li>`;
     }
     const open = isOpen(n, depth) ? " open" : "";
     return [
-      `<li data-node="${escapeHtml(n.id)}"${attentionAttr}${quasiAttr}${pausedAttr}${afterAttr}${outcomeAttr}><details${open}><summary class="${attention.trim()}">${row}</summary>`,
+      `<li data-node="${escapeHtml(n.id)}"${attentionAttr}${quasiAttr}${pausedAttr}${afterAttr}${outcomeAttr}${verifyAttr}><details${open}><summary class="${attention.trim()}">${row}</summary>`,
       "<ul>",
       ...kids.map((k) => visit(k, depth + 1)),
       "</ul>",
@@ -791,7 +810,18 @@ export function renderTreePage(
     '<div class="split">',
     "<section data-plan>",
     searchRow(totalAttention, shownDefault, state.nodes.length),
-    renderTree(state, classes, openDecisions, quasi, questioned, mode, commit),
+    renderTree(
+      state,
+      classes,
+      openDecisions,
+      quasi,
+      questioned,
+      mode,
+      commit,
+      read.state,
+      fullById,
+      openTaskByNode(read.state),
+    ),
     searchIndexAttr(read.state, fullById),
     problemsSection(read.findings),
     "</section>",
