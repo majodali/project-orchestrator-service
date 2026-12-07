@@ -26,7 +26,12 @@ export class FakeVersionTable implements VersionTable {
    * `HeldStateConflictError` before letting one through, proving
    * criterion 11's retry. */
   failTakeOnce = new Map<string, number>();
+  /** The same, for `takePending` (this node, P2-N195): proves
+   * `StateStore.retryOnConflict` retries a lost `on`-mode
+   * compare-and-set exactly as it retries a lost `mirror`-mode one. */
+  failTakePendingOnce = new Map<string, number>();
   readonly takeCalls: Array<{ project: string; expected: number }> = [];
+  readonly takePendingCalls: Array<{ project: string; expected: number }> = [];
 
   async read(project: string): Promise<HeldStateItem | null> {
     return this.items.get(project) ?? null;
@@ -51,6 +56,29 @@ export class FakeVersionTable implements VersionTable {
       version: next.version,
       mirroredVersion: next.version,
       lastMirroredSha: next.sha,
+      currentKey: next.key,
+    });
+  }
+
+  async takePending(
+    project: string,
+    expected: number,
+    next: { version: number; key: string },
+  ): Promise<void> {
+    this.takePendingCalls.push({ project, expected });
+    const remaining = this.failTakePendingOnce.get(project) ?? 0;
+    if (remaining > 0) {
+      this.failTakePendingOnce.set(project, remaining - 1);
+      throw new HeldStateConflictError(project, expected);
+    }
+    const current = this.items.get(project);
+    if ((current?.version ?? 0) !== expected) {
+      throw new HeldStateConflictError(project, expected);
+    }
+    this.items.set(project, {
+      version: next.version,
+      mirroredVersion: current?.mirroredVersion ?? 0,
+      lastMirroredSha: current?.lastMirroredSha ?? null,
       currentKey: next.key,
     });
   }

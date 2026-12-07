@@ -115,6 +115,7 @@ import {
 } from "./planRegister/defaultFetcher.js";
 import { getDefaultVersionMarker } from "./marker/default.js";
 import { getDefaultHeldStateWriter } from "./heldState/default.js";
+import { readHeldStateMode } from "./heldState/settings.js";
 import { GithubRateLimitExceededError } from "./planRegister/githubRateLimit.js";
 import {
   flushPendingCheckSkips,
@@ -648,6 +649,7 @@ export function registerStateTools(
         now,
         marker: getDefaultVersionMarker(),
         held: getDefaultHeldStateWriter(),
+        heldStateMode: readHeldStateMode(),
         getRemainingTimeMs: options.getRemainingTimeMs,
       });
     })();

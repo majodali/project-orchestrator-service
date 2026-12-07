@@ -191,6 +191,16 @@ jobs:
           # the one project this stack may reset; production's own
           # deploy.yml sets this nowhere (criterion 11).
           RESETTABLE_PROJECTS: ${{ vars.PREVIEW_MCP_PROJECTS }}
+          # node P2-N195, criterion 5 — the mirror's commit path proven
+          # on this fixture project needs HELD_STATE=mirror reaching
+          # this deploy. An unset PREVIEW_HELD_STATE answers "" here,
+          # scripts/deploy.sh's own HELD_STATE_OVERRIDE then omitted,
+          # so an owner who has not set it keeps today's behaviour
+          # (template.yaml's `off` default) — this workflow's own copy
+          # of the var's name, distinct from production's deploy.yml,
+          # which sets no HELD_STATE at all (the cutover this node
+          # gates has not happened there yet).
+          HELD_STATE: ${{ vars.PREVIEW_HELD_STATE }}
         run: ./scripts/deploy.sh
 
       - name: Read stack outputs

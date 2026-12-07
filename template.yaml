@@ -133,13 +133,20 @@ Parameters:
       - "mirror"
       - "on"
     Description: >
-      The held state's cutover (node P2-N025, C4; criterion 17 — this
-      node, P2-N190, wires `off` and `mirror`; `on` is read but not
-      yet answered from). `off`, the default, is today's path
-      exactly: nothing below this deploys differently. `mirror` runs
-      the store and its queue consumer end to end beside today's git
-      write, proving them against real traffic with no change to what
-      a caller is answered. Set by scripts/deploy.sh from the
+      The held state's cutover (node P2-N025, C4; criterion 17 — P2-N190
+      wired `off` and `mirror`; P2-N195 wires `on`). `off`, the default,
+      is today's path exactly: nothing below this deploys differently.
+      `mirror` runs the store and its queue consumer end to end beside
+      today's git write, proving them against real traffic with no
+      change to what a caller is answered. `on` answers a write from
+      the held state with no GitHub call in that path, mirroring the
+      commit asynchronously; turning it on for a project that has
+      never run `mirror` is refused (`HeldStateNotMirroredError`), so
+      the cutover never opens a window where neither copy is
+      trustworthy — set it to `mirror` first, confirm a mirrored
+      version exists (`docs/runbook.md`, "The held state's resources"),
+      then `on`; turning it back to `off` or `mirror` restores the
+      path it had before. Set by scripts/deploy.sh from the
       HELD_STATE environment variable when given, defaulting to `off`
       otherwise — so an ordinary deploy that does not name it leaves
       the cutover exactly where it was.

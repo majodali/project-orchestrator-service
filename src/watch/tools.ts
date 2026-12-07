@@ -17,6 +17,7 @@ import {
 } from "../planRegister/defaultFetcher.js";
 import { getDefaultVersionMarker } from "../marker/default.js";
 import { getDefaultHeldStateWriter } from "../heldState/default.js";
+import { readHeldStateMode } from "../heldState/settings.js";
 import { StateStore } from "../model/store.js";
 import {
   MailboxCommentError,
@@ -120,6 +121,7 @@ export function registerWatchTools(
         now,
         marker: getDefaultVersionMarker(),
         held: getDefaultHeldStateWriter(),
+        heldStateMode: readHeldStateMode(),
       });
     })();
 
