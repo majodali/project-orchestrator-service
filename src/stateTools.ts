@@ -33,6 +33,8 @@ import {
   FENCE_ROLES,
   FINDING_TEXT_MAX_CHARS,
   HIGHLIGHTS_MAX_CHARS,
+  IMPROVEMENT_CAUSE,
+  IMPROVEMENT_CAUSE_REASON_MAX_CHARS,
   IMPROVEMENT_SOURCES,
   IMPROVEMENT_TEXT_MAX_CHARS,
   LINE_ID,
@@ -174,6 +176,11 @@ import { requirePendingDocs } from "./pendingDocs.js";
 import { appendMergeRuleFinishedLine } from "./mergeRuleJournal.js";
 import { defaultFireRuntime } from "./fire/default.js";
 import { parseMeasureSettings } from "./measure/settings.js";
+import { parseImproveSettings } from "./improve/settings.js";
+import {
+  groupImprovementEntries,
+  type ImprovementGroupResult,
+} from "./model/improvementGroup.js";
 import {
   DEFAULT_REVIEW_SETTINGS,
   WITHHELD,
@@ -739,6 +746,21 @@ export function registerStateTools(
       return parseMeasureSettings(text);
     } catch {
       return parseMeasureSettings(null);
+    }
+  };
+
+  /** The `improve` section of `orchestration/orchestrator.json` at
+   * the project's current head (P5-N101, child 5): the defaults when
+   * the file is absent, unreadable or malformed. Read before
+   * `improvement_group` proposes a node for a repeat cause. */
+  const improveSettings = async () => {
+    try {
+      const text = await store().readOrchestratorSettingsAt(
+        await store().headSha(),
+      );
+      return parseImproveSettings(text);
+    } catch {
+      return parseImproveSettings(null);
     }
   };
 
@@ -4099,6 +4121,102 @@ export function registerStateTools(
               { entry: entryId },
               input.session,
               idempotencyFor("improvement_add", input.idempotencyKey, argsHash),
+            );
+          },
+        ),
+      ),
+  );
+
+  server.registerTool(
+    "improvement_group",
+    {
+      title: "Group improvement entries by cause",
+      description:
+        "Groups open improvement entries under one cause — a slug with a " +
+        "one-line reason, worked out by the calling session, never by " +
+        "this service (CLAUDE.md, Conventions: no model inference here). " +
+        "Once a cause has two or more open entries, or one whose place " +
+        "stopped a task, it gets exactly one proposed node — identified, " +
+        "start: approve, under improve.causeParent — reusing the node an " +
+        "earlier call already proposed for the same cause; absent " +
+        "causeParent, no node is proposed and the answer says so " +
+        "(causeParentMissing). A task-stopping entry also answers " +
+        "reviewDueNow and appends a review-due journal line. Refuses " +
+        "naming the entry when one is not open, or is already grouped " +
+        "under a different cause. Needs no open task and no " +
+        "ownerInstruction: the service's own act on its own list, as " +
+        "improvement_add is. Meant for the triager's own hourly " +
+        "Schedule-triggered session.",
+      inputSchema: {
+        entryIds: z
+          .array(
+            z
+              .string()
+              .regex(/^IE-\d+$/, "an improvement entry identifier, IE-<n>"),
+          )
+          .min(1)
+          .describe(
+            "The open entries the triager read the same way this hour.",
+          ),
+        cause: z
+          .string()
+          .regex(IMPROVEMENT_CAUSE, "a cause slug, lowercase and hyphenated"),
+        reason: z.string().min(1).max(IMPROVEMENT_CAUSE_REASON_MAX_CHARS),
+        session: z
+          .string()
+          .min(1)
+          .describe(
+            "Who is writing: the session's own name, recorded in the journal.",
+          ),
+        idempotencyKey: idempotencyField,
+      },
+    },
+    async (input) =>
+      run(() =>
+        withIdempotency(
+          "improvement_group",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            const settings = await improveSettings();
+            let groupResult: ImprovementGroupResult | undefined;
+            const result = await store().write("improvement group", (state) => {
+              const grouped = groupImprovementEntries(state, {
+                entryIds: input.entryIds,
+                cause: input.cause,
+                reason: input.reason,
+                causeParent: settings.causeParent,
+                session: input.session,
+              });
+              groupResult = grouped.result;
+              return grouped.event;
+            });
+            if (groupResult!.reviewDueNow) {
+              try {
+                await store().appendJournalLine(
+                  `review due now: ${groupResult!.cause}`,
+                  () =>
+                    JSON.stringify({
+                      ts: timestamp(now),
+                      event: "review-due",
+                      cause: groupResult!.cause,
+                      node: groupResult!.node,
+                      entries: groupResult!.entries,
+                    }),
+                );
+              } catch (err) {
+                console.error("review-due append failed:", describeError(err));
+              }
+            }
+            return afterWrite(
+              result,
+              { ...groupResult },
+              input.session,
+              idempotencyFor(
+                "improvement_group",
+                input.idempotencyKey,
+                argsHash,
+              ),
             );
           },
         ),

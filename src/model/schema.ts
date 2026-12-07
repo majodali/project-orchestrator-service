@@ -662,11 +662,27 @@ export const IMPROVEMENT_SOURCES = ["owner", "session", "service"] as const;
 export const improvementSourceSchema = z.enum(IMPROVEMENT_SOURCES);
 export type ImprovementSource = (typeof IMPROVEMENT_SOURCES)[number];
 
+/** A cause's own slug (P5-N101, child 5, criterion 8): the same shape
+ * as `FENCE_NAME`, a different domain. */
+export const IMPROVEMENT_CAUSE = /^[a-z0-9][a-z0-9-]{1,47}$/;
+const improvementCauseField = z
+  .string()
+  .regex(IMPROVEMENT_CAUSE, "a cause slug, lowercase and hyphenated");
+
+/** At most this many characters in a cause's one-line reason
+ * (P5-N101, child 5, criterion 8), the same bound `faults` gives one
+ * line. */
+export const IMPROVEMENT_CAUSE_REASON_MAX_CHARS = 200;
+
 /** One entry on the project's improvement list (P5-N111, criterion
  * 1): `id` minted by the service, upward from `IE-1`; `at`, the
  * service's clock; `source` and `by`, who saw the friction and wrote
- * it down; `place`, where it was seen; `text`, one line. Nothing else
- * in this slice — `cause`, the node a repeat gets, the flow a
+ * it down; `place`, where it was seen; `text`, one line.
+ * `cause` and `causeReason` (P5-N101, child 5, criteria 8 and 9):
+ * written only by `improvement_group`, grouping this entry with every
+ * other open one the triager read the same way; `node`, written the
+ * same call, the one proposed node this cause's entries all name once
+ * the cause repeats or one of them stopped a task. The flow a
  * departure belongs to and `about` are later children's own fields. */
 export const improvementEntrySchema = z
   .object({
@@ -676,6 +692,13 @@ export const improvementEntrySchema = z
     by: z.string().min(1),
     place: improvementPlaceSchema,
     text: z.string().min(1).max(IMPROVEMENT_TEXT_MAX_CHARS),
+    cause: improvementCauseField.optional(),
+    causeReason: z
+      .string()
+      .min(1)
+      .max(IMPROVEMENT_CAUSE_REASON_MAX_CHARS)
+      .optional(),
+    node: nodeId.optional(),
   })
   .strict();
 export type ImprovementEntry = z.infer<typeof improvementEntrySchema>;
