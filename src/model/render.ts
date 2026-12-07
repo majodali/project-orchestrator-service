@@ -17,6 +17,7 @@ import {
   type NodeClass,
 } from "./check.js";
 import { lineOf } from "./loop.js";
+import { sortLineIds } from "./lines.js";
 import type { Decision, Node, State } from "./schema.js";
 
 const GENERATED_LINE =
@@ -201,16 +202,18 @@ export function renderPlan(full: State): string {
 
   lines.push("## The plan", "");
   const children = childrenOf(state);
-  // Roots group by plan line, shown in ascending numeric order of the
-  // line's number; within a line the roots keep the state file's own
-  // order (P5-N099, criterion 8). A line with an entry in `lines`
-  // (P5-N099, "The field") gets a `###` header above its roots, each
-  // then a `####` heading instead of today's `###` (criteria 5, 6).
-  // With no `lines` section at all, roots are not grouped at all: each
-  // stays exactly where it is in the file, so a state file with none
-  // renders byte for byte as it does today (criterion 6) — grouping by
-  // line, even stably, would move a line's second root next to its
-  // first when the two are not already adjacent.
+  // Roots group by plan line, shown in `state.lineOrder`'s order when
+  // it is given, else ascending numeric order of the line's number
+  // (P5-N099, criterion 8, and the owner's further criterion); within
+  // a line the roots keep the state file's own order. A line with an
+  // entry in `lines` (P5-N099, "The field") gets a `###` header above
+  // its roots, each then a `####` heading instead of today's `###`
+  // (criteria 5, 6). With no `lines` section at all, roots are not
+  // grouped at all: each stays exactly where it is in the file, so a
+  // state file with none renders byte for byte as it does today
+  // (criterion 6) — grouping by line, even stably, would move a
+  // line's second root next to its first when the two are not already
+  // adjacent.
   const roots = state.nodes.filter((n) => n.parent === null);
   const segments: { lineId: string | null; roots: Node[] }[] =
     state.lines === undefined
@@ -223,9 +226,9 @@ export function renderPlan(full: State): string {
             if (group) group.push(root);
             else rootsByLine.set(lineId, [root]);
           }
-          return [...rootsByLine.keys()]
-            .sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)))
-            .map((lineId) => ({ lineId, roots: rootsByLine.get(lineId)! }));
+          return sortLineIds([...rootsByLine.keys()], state.lineOrder).map(
+            (lineId) => ({ lineId, roots: rootsByLine.get(lineId)! }),
+          );
         })();
   for (const segment of segments) {
     const entry = segment.lineId ? state.lines?.[segment.lineId] : undefined;

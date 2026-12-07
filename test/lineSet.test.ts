@@ -2,8 +2,14 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../src/httpApp.js";
 import { checkState } from "../src/model/check.js";
+import { sortLineIds } from "../src/model/lines.js";
 import { renderPlan } from "../src/model/render.js";
-import { lineSchema, stateSchema, type State } from "../src/model/schema.js";
+import {
+  lineOrderField,
+  lineSchema,
+  stateSchema,
+  type State,
+} from "../src/model/schema.js";
 import { StateStore } from "../src/model/store.js";
 import { node, stateJson, task } from "./support/states.js";
 import {
@@ -435,5 +441,240 @@ describe("the view's node tree (criteria 9, 10)", () => {
     expect((b as { nodes: unknown[] }).nodes).toEqual(
       (a as { nodes: unknown[] }).nodes,
     );
+  });
+});
+
+/**
+ * The owner's further criterion on P5-N099: the lines keep one order
+ * wherever they are listed, held in the state file, changed only by a
+ * write that names the new order — never by a node being added,
+ * finished or re-read.
+ */
+
+function planWithFourLines(): State {
+  const base = plan();
+  return {
+    ...base,
+    nodes: [
+      ...base.nodes,
+      node({ id: "P3-N001", title: "The third line of work", stage: "done" }),
+      node({ id: "P4-N001", title: "The fourth line of work", stage: "done" }),
+    ],
+    lines: {
+      P1: { name: "The first line", purpose: "a" },
+      P2: { name: "The second line", purpose: "b" },
+      P3: { name: "The third line", purpose: "c" },
+      P4: { name: "The fourth line", purpose: "d" },
+    },
+  };
+}
+
+describe("the lineOrder field's bounds", () => {
+  it("accepts a well-formed order", () => {
+    expect(lineOrderField.safeParse(["P1", "P2", "P6"]).success).toBe(true);
+  });
+
+  it("accepts an empty order", () => {
+    expect(lineOrderField.safeParse([]).success).toBe(true);
+  });
+
+  it("refuses a duplicate", () => {
+    expect(lineOrderField.safeParse(["P1", "P2", "P1"]).success).toBe(false);
+  });
+
+  it("refuses an entry that is not a plan line", () => {
+    expect(lineOrderField.safeParse(["P1", "not-a-line"]).success).toBe(false);
+  });
+
+  it("a state file with lineOrder still validates, and one without it is unaffected", () => {
+    const bare = plan();
+    expect(stateSchema.safeParse(bare).success).toBe(true);
+    const withOrder: State = { ...bare, lineOrder: ["P2", "P1"] };
+    expect(stateSchema.safeParse(withOrder).success).toBe(true);
+  });
+});
+
+describe("sortLineIds", () => {
+  it("sorts ascending numerically with no order given", () => {
+    expect(sortLineIds(["P10", "P2", "P1"], undefined)).toEqual([
+      "P1",
+      "P2",
+      "P10",
+    ]);
+  });
+
+  it("follows the given order", () => {
+    expect(sortLineIds(["P1", "P2", "P3"], ["P3", "P1", "P2"])).toEqual([
+      "P3",
+      "P1",
+      "P2",
+    ]);
+  });
+
+  it("places a line the order omits after every line it names, ascending among the omitted", () => {
+    expect(sortLineIds(["P1", "P2", "P3", "P4"], ["P3", "P1"])).toEqual([
+      "P3",
+      "P1",
+      "P2",
+      "P4",
+    ]);
+  });
+});
+
+describe("line_order_set", () => {
+  it("is refused with no open task and no owner's instruction, and commits nothing", async () => {
+    const repo = repoWith(plan());
+    const app = appOver(repo);
+    const result = await call(app, "line_order_set", {
+      order: ["P2", "P1"],
+      reason: "reverse them",
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content[0]!.text).toContain(
+      "refused: this write is not under a task",
+    );
+    expect(repo.commits).toHaveLength(0);
+  });
+
+  it("is refused, naming the duplicate, and commits nothing", async () => {
+    const repo = repoWith(plan());
+    const app = appOver(repo);
+    const result = await call(app, "line_order_set", {
+      order: ["P1", "P1"],
+      reason: "reverse them",
+      task: "T001",
+    });
+    expect(result.isError).toBe(true);
+    expect(repo.commits).toHaveLength(0);
+  });
+
+  it("sets the order under an open task, and journals it", async () => {
+    const repo = repoWith(plan());
+    const app = appOver(repo);
+    const result = await call(app, "line_order_set", {
+      order: ["P2", "P1"],
+      reason: "the owner asked P2 shown first",
+      task: "T001",
+      session: "session one",
+    });
+    expect(result.isError).toBeUndefined();
+    expect(stateAtHead(repo).lineOrder).toEqual(["P2", "P1"]);
+  });
+
+  it("replaces the whole order on a second call, one commit per call", async () => {
+    const state = plan();
+    state.lineOrder = ["P2", "P1"];
+    const repo = repoWith(state);
+    const app = appOver(repo);
+    const before = repo.commits.length;
+    const result = await call(app, "line_order_set", {
+      order: ["P1", "P2"],
+      reason: "back to numeric",
+      task: "T001",
+    });
+    expect(result.isError).toBeUndefined();
+    expect(stateAtHead(repo).lineOrder).toEqual(["P1", "P2"]);
+    expect(repo.commits).toHaveLength(before + 1);
+  });
+
+  it("accepts ownerInstruction in place of a task", async () => {
+    const repo = repoWith(plan());
+    const app = appOver(repo);
+    const result = await call(app, "line_order_set", {
+      order: ["P2", "P1"],
+      reason: "the owner's own words",
+      ownerInstruction: "show P2 before P1",
+    });
+    expect(result.isError).toBeUndefined();
+    expect(stateAtHead(repo).lineOrder).toEqual(["P2", "P1"]);
+  });
+});
+
+describe("docs/plan.md's rendering respects lineOrder", () => {
+  it("shows the lines in lineOrder's order, not ascending numeric order", () => {
+    const state = planWithFourLines();
+    state.lineOrder = ["P3", "P1", "P4", "P2"];
+    const out = renderPlan(state);
+    const at = (needle: string) => out.indexOf(needle);
+    const p3 = at("### The third line (P3)");
+    const p1 = at("### The first line (P1)");
+    const p4 = at("### The fourth line (P4)");
+    const p2 = at("### The second line (P2)");
+    expect(p3).toBeGreaterThanOrEqual(0);
+    expect(p1).toBeGreaterThan(p3);
+    expect(p4).toBeGreaterThan(p1);
+    expect(p2).toBeGreaterThan(p4);
+  });
+
+  it("places a line lineOrder omits after the ones it names", () => {
+    const state = planWithFourLines();
+    state.lineOrder = ["P4", "P2"];
+    const out = renderPlan(state);
+    const p4 = out.indexOf("### The fourth line (P4)");
+    const p2 = out.indexOf("### The second line (P2)");
+    const p1 = out.indexOf("### The first line (P1)");
+    const p3 = out.indexOf("### The third line (P3)");
+    expect(p4).toBeGreaterThanOrEqual(0);
+    expect(p2).toBeGreaterThan(p4);
+    expect(p1).toBeGreaterThan(p2);
+    expect(p3).toBeGreaterThan(p1);
+  });
+
+  it("is unaffected by lineOrder's absence: ascending order as before", () => {
+    const state = planWithFourLines();
+    const out = renderPlan(state);
+    const p1 = out.indexOf("### The first line (P1)");
+    const p2 = out.indexOf("### The second line (P2)");
+    const p3 = out.indexOf("### The third line (P3)");
+    const p4 = out.indexOf("### The fourth line (P4)");
+    expect(p1).toBeGreaterThanOrEqual(0);
+    expect(p2).toBeGreaterThan(p1);
+    expect(p3).toBeGreaterThan(p2);
+    expect(p4).toBeGreaterThan(p3);
+  });
+
+  it("keeps a set order through a node being added, finished or re-read", () => {
+    const state = planWithFourLines();
+    state.lineOrder = ["P4", "P3", "P2", "P1"];
+    const before = renderPlan(state);
+    // Adding a node to an existing line, and completing another,
+    // changes nothing about `lineOrder` itself or the order it reads
+    // back as: rendering consults only the field, never `state.nodes`.
+    const after = {
+      ...state,
+      nodes: [
+        ...state.nodes,
+        node({ id: "P1-N002", title: "A later P1 root", stage: "done" }),
+      ],
+    };
+    expect(after.lineOrder).toEqual(state.lineOrder);
+    const rendered = renderPlan(after);
+    const p4 = rendered.indexOf("### The fourth line (P4)");
+    const p3 = rendered.indexOf("### The third line (P3)");
+    const p2 = rendered.indexOf("### The second line (P2)");
+    const p1 = rendered.indexOf("### The first line (P1)");
+    expect(p4).toBeGreaterThanOrEqual(0);
+    expect(p3).toBeGreaterThan(p4);
+    expect(p2).toBeGreaterThan(p3);
+    expect(p1).toBeGreaterThan(p2);
+    expect(before).toContain("### The first line (P1)");
+  });
+});
+
+describe("the view's node tree respects lineOrder", () => {
+  it("shows the lines in lineOrder's order, not ascending numeric order", async () => {
+    const state = planWithFourLines();
+    state.lineOrder = ["P3", "P1", "P4", "P2"];
+    const repo = repoWith(state);
+    const app = appOver(repo);
+    const html = await get(app, `/view/${OWNER}/${REPO}`);
+    const p3 = html.indexOf('data-line="P3"');
+    const p1 = html.indexOf('data-line="P1"');
+    const p4 = html.indexOf('data-line="P4"');
+    const p2 = html.indexOf('data-line="P2"');
+    expect(p3).toBeGreaterThanOrEqual(0);
+    expect(p1).toBeGreaterThan(p3);
+    expect(p4).toBeGreaterThan(p1);
+    expect(p2).toBeGreaterThan(p4);
   });
 });

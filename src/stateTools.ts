@@ -24,7 +24,7 @@ import {
   matchesFencePattern,
   resolveFence,
 } from "./model/fences.js";
-import { setLine } from "./model/lines.js";
+import { setLine, setLineOrder } from "./model/lines.js";
 import {
   COST_SOURCES,
   DECISION_SUMMARY_MAX_CHARS,
@@ -45,6 +45,7 @@ import {
   faultsSchema,
   holdSchema,
   improvementPlaceSchema,
+  lineOrderField,
   lineSchema,
   nodeSchema,
   showcaseSchema,
@@ -4070,6 +4071,66 @@ export function registerStateTools(
               { line: input.line, entry: line },
               input.session,
               idempotencyFor("line_set", input.idempotencyKey, argsHash),
+            );
+          },
+        ),
+      ),
+  );
+
+  server.registerTool(
+    "line_order_set",
+    {
+      title: "Set the order the plan lines are shown in",
+      description:
+        "Sets the whole order the lines are shown in docs/plan.md's rendering " +
+        "and the view's node tree, replacing whatever order stood before, and " +
+        "commits. A line this list omits is shown after every line it names, " +
+        "in ascending numeric order among the omitted; with no lineOrder ever " +
+        "set, every line sorts in ascending numeric order. The order changes " +
+        "only by this call: a node being added, finished or re-read never " +
+        "reorders it. `reason` should say what made the order change before. " +
+        "Refused without the open task it names, unless it carries " +
+        "ownerInstruction. " +
+        WARNINGS_NOTE,
+      inputSchema: {
+        order: lineOrderField.describe(
+          "The lines' new order, each a plan line such as P5, no duplicate. " +
+            "A line this list omits sorts after every line it names.",
+        ),
+        reason: z
+          .string()
+          .min(1)
+          .describe(
+            "Why, and what made the order change before; goes in the commit " +
+              "and the journal.",
+          ),
+        ...authorityFields,
+        session: sessionField,
+        idempotencyKey: idempotencyField,
+      },
+    },
+    async (input) =>
+      run(() =>
+        withIdempotency(
+          "line_order_set",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            let order: unknown;
+            const result = await guardedWrite(
+              input,
+              "line order set",
+              (state) => {
+                const set = setLineOrder(state, input);
+                order = set.order;
+                return set.event;
+              },
+            );
+            return afterWrite(
+              result,
+              { order },
+              input.session,
+              idempotencyFor("line_order_set", input.idempotencyKey, argsHash),
             );
           },
         ),
