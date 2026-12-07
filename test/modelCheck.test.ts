@@ -75,6 +75,7 @@ function state(partial: Partial<State> = {}): State {
     ],
     tasks: [],
     decisions: [],
+    lines: { P1: { name: "The founding line", purpose: "Everything here." } },
     ...partial,
   };
 }

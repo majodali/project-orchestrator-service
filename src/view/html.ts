@@ -180,6 +180,14 @@ export const PAGE_CSS = [
   "[data-shown-count]{margin:0;font-size:13px;color:var(--muted)}",
   "li[data-node][data-search-hidden]{display:none}",
   "li[data-node][data-search-dim]>summary,li[data-node][data-search-dim]>.leaf{opacity:.5}",
+  // A plan line's name and purpose, above that line's roots (node
+  // P5-N099): server-rendered chrome, not a node — no fold, no
+  // selection, no "n of m shown" count, only the same hidden flag a
+  // row carries, which the search applies by the same rule.
+  "li[data-line]{padding:6px 10px}",
+  "li[data-line] .line-name{font-weight:600}",
+  "li[data-line] .line-purpose{display:block;color:var(--muted);font-size:13px;margin-top:2px}",
+  "li[data-line][data-search-hidden]{display:none}",
   "mark{background:color-mix(in srgb,var(--owner) 40%,transparent);color:inherit;border-radius:2px}",
   "[data-attention-control]{margin:0 0 10px}",
   "[data-next-attention]{font-size:14px;padding:6px 12px}",

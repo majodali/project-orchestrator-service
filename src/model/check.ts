@@ -11,6 +11,7 @@ import path from "node:path";
 import picomatch from "picomatch";
 import type { ZodError } from "zod";
 
+import { lineOf } from "./loop.js";
 import { isOrdered, orderSiblingsByDependency } from "./order.js";
 import { renderBacklog, renderPlan, renderRegister } from "./render.js";
 import {
@@ -1099,6 +1100,29 @@ export function checkState(value: unknown): {
           16,
           n.id,
           `acceptance-check path ${failure.path} is not provably disjoint from fence ${n.fence}'s entry ${failure.fenceEntry}`,
+        );
+      }
+    }
+  }
+
+  // 17. Plan lines (P5-N099): a line with at least one node and no
+  // entry, and an entry whose line has no node, are each a warning,
+  // never an error — a left-over or a not-yet-named line never wedges
+  // the file.
+  {
+    const linesWithNodes = new Set(state.nodes.map((n) => lineOf(n.id)));
+    for (const l of linesWithNodes) {
+      if (state.lines?.[l] === undefined) {
+        find("warning", 17, l, `line ${l} has a node and no entry in lines`);
+      }
+    }
+    for (const key of Object.keys(state.lines ?? {})) {
+      if (!linesWithNodes.has(key)) {
+        find(
+          "warning",
+          17,
+          key,
+          `lines entry ${key} names a line with no node`,
         );
       }
     }

@@ -122,7 +122,12 @@ describe("importState over a Backlog", () => {
   it("builds a state a well-formed Backlog's rows produce with no check violations", () => {
     const { state, record } = importState(input({ backlog: CLEAN_BACKLOG }));
     expect(record.source).toBe("backlog");
-    expect(checkState(state).findings).toEqual([]);
+    // No violation: the one warning is P1 having no `lines` entry yet
+    // (invariant 17, P5-N099), expected of every import until the
+    // owner names its lines.
+    expect(
+      checkState(state).findings.filter((f) => f.severity === "violation"),
+    ).toEqual([]);
     expect(state.tasks).toEqual([]);
     expect(state.decisions).toEqual([]);
     expect(state.nodes.map((n) => [n.id, n.title, n.stage, n.note])).toEqual([

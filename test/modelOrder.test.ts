@@ -189,16 +189,18 @@ describe("orderSiblingsByDependency", () => {
       }),
     ]);
     const { findings } = checkState(s);
-    expect(findings).toEqual([
+    expect(findings.filter((f) => f.severity === "violation")).toEqual([
       expect.objectContaining({
         invariant: 10,
         severity: "violation",
         subject: "P1-N003",
       }),
     ]);
-    expect(checkState(state(orderSiblingsByDependency(s))).findings).toEqual(
-      [],
-    );
+    expect(
+      checkState(state(orderSiblingsByDependency(s))).findings.filter(
+        (f) => f.severity === "violation",
+      ),
+    ).toEqual([]);
   });
 });
 
@@ -232,7 +234,7 @@ describe("the title idiom warning", () => {
       }),
     ]);
     const warned = checkState(bad)
-      .findings.filter((f) => f.severity === "warning")
+      .findings.filter((f) => f.severity === "warning" && f.invariant === 4)
       .map((f) => f.subject);
     expect(warned).toEqual(["P1-N001", "P1-N002"]);
   });
