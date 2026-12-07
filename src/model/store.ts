@@ -503,6 +503,16 @@ export class StateStore {
     return text === "" ? null : text;
   }
 
+  /** One document's text at one commit (P6-N009, child A1, the
+   * `criteria` block): read straight through the reader, so a 404, a
+   * `FileTooLargeError` or any other failure is thrown, never
+   * swallowed into a default — a caller that cannot read a node's
+   * `docs.plan` or `docs.spec` names the reason itself, never guesses
+   * the text is empty. */
+  async readDocumentAt(sha: string, path: string): Promise<string> {
+    return this.reader.readFileAtSha(sha, path);
+  }
+
   /** Whether the repository has a file at `path` at one commit. */
   async fileExistsAt(sha: string, path: string): Promise<boolean> {
     try {
