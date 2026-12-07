@@ -86,6 +86,14 @@ export interface PullRequests {
   /** The default branch of `repo`, `owner/name` (the specification's
    * "The GitHub reads"). Throws when GitHub cannot be read. */
   defaultBranch(repo: string): Promise<string>;
+  /** Posts one comment on `ref` (P2-N255, the superseded pull
+   * request): the App's `Pull requests: Read and write` permission,
+   * the same grant `merge` uses. Throws when GitHub refuses it. */
+  comment(ref: string, body: string): Promise<void>;
+  /** Closes `ref` without merging (P2-N255, the superseded pull
+   * request): the same grant `comment` uses. Throws when GitHub
+   * refuses it. */
+  close(ref: string): Promise<void>;
 }
 
 /** One file an execute close's pull request changed (the
@@ -623,6 +631,30 @@ export class GithubAppPullRequests implements PullRequests {
       if (body.length < 100) break;
     }
     return out;
+  }
+
+  async comment(ref: string, body: string): Promise<void> {
+    const p = parsePullRequestRef(ref);
+    if (!p)
+      throw new PullRequestError(`${ref} is not owner/repo#number`, 400, "");
+    const res = await this.call(
+      "POST",
+      `/repos/${p.owner}/${p.repo}/issues/${p.number}/comments`,
+      { body },
+    );
+    if (!res.ok) return this.fail(`could not comment on ${ref}`, res);
+  }
+
+  async close(ref: string): Promise<void> {
+    const p = parsePullRequestRef(ref);
+    if (!p)
+      throw new PullRequestError(`${ref} is not owner/repo#number`, 400, "");
+    const res = await this.call(
+      "PATCH",
+      `/repos/${p.owner}/${p.repo}/pulls/${p.number}`,
+      { state: "closed" },
+    );
+    if (!res.ok) return this.fail(`could not close ${ref}`, res);
   }
 }
 

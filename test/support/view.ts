@@ -178,9 +178,34 @@ export class FakePullRequests implements PullRequests {
   readonly states = new Map<string, Partial<PullRequestState>>();
   readonly merges: string[] = [];
   readonly created: Array<{ repo: string; branch: string; title: string }> = [];
+  readonly comments: Array<{ ref: string; body: string }> = [];
+  readonly closed: string[] = [];
 
   set(ref: string, state: Partial<PullRequestState>): void {
     this.states.set(ref, state);
+  }
+
+  /** A ref named here fails its next `comment` or `close` call (P2-N255),
+   * as the App's write permission refusing it. */
+  readonly commentOrCloseFailures = new Set<string>();
+
+  failCommentOrClose(ref: string): void {
+    this.commentOrCloseFailures.add(ref);
+  }
+
+  async comment(ref: string, body: string): Promise<void> {
+    if (this.commentOrCloseFailures.has(ref)) {
+      throw new PullRequestError(`could not comment on ${ref}`, 500, "");
+    }
+    this.comments.push({ ref, body });
+  }
+
+  async close(ref: string): Promise<void> {
+    if (this.commentOrCloseFailures.has(ref)) {
+      throw new PullRequestError(`could not close ${ref}`, 500, "");
+    }
+    this.closed.push(ref);
+    this.states.set(ref, { ...this.states.get(ref), open: false });
   }
 
   /** A ref named here fails its next `merge` call with this status and

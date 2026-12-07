@@ -320,6 +320,15 @@ export const taskSchema = z.object({
    * child A2, criterion 11): the absence is noted rather than missed,
    * without refusing the close. Absent on any other task. */
   acceptanceAbsent: z.literal(true).optional(),
+  /** The pull request that replaced this task's own (P2-N255): the
+   * `owner/repo#number` of a later execute close's pull request on
+   * the same node, in the same repository, once the service has
+   * taken this one out of the node's merge set and closed it on
+   * GitHub. Absent reads as not superseded; no state file is
+   * migrated. Written only by `task_close` on an `execute` step,
+   * never by a session's own call, never cleared, and never written
+   * on a task whose `pr` is null. */
+  supersededBy: z.string().regex(PULL_REQUEST, "owner/repo#number").optional(),
 });
 export type Task = z.infer<typeof taskSchema>;
 

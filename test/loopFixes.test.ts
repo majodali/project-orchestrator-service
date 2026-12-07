@@ -796,15 +796,26 @@ describe("a superseded pull request left out of a node's merge (P2-N146)", () =>
   const PR_OTHER_REPO_OLD = "majodali/other-repo#5";
   const PR_OTHER_REPO_NEW = "majodali/other-repo#7";
 
-  it("names, per repository, the pull request that replaces each one a later closed execute task on the node opened", () => {
+  // Changed under P2-N255 (D603): this named, per repository, the pull
+  // request each later closed execute task's own pull request derived
+  // as replacing an earlier one, by close order alone. P2-N255 reads
+  // `supersededBy` instead, recorded on the task at the moment of
+  // supersession rather than derived, so this now asserts that a task
+  // carrying it is read into the map and one without it is not.
+  it("maps each closed execute task's pull request to its own `supersededBy`, across repositories, and skips a task carrying none", () => {
     const state: State = {
       schema: 0,
       project: "majodali/project-orchestrator",
       nodes: [],
       decisions: [],
       tasks: [
-        task({ id: "T001", node: "P1-N002", pr: PR_OLD }),
-        task({ id: "T002", node: "P1-N002", pr: PR_OTHER_REPO_OLD }),
+        task({ id: "T001", node: "P1-N002", pr: PR_OLD, supersededBy: PR_NEW }),
+        task({
+          id: "T002",
+          node: "P1-N002",
+          pr: PR_OTHER_REPO_OLD,
+          supersededBy: PR_OTHER_REPO_NEW,
+        }),
         task({ id: "T003", node: "P1-N002", pr: PR_NEW }),
         task({ id: "T004", node: "P1-N002", pr: PR_OTHER_REPO_NEW }),
         // A task on another node, and an open one, name nothing here.
@@ -812,6 +823,7 @@ describe("a superseded pull request left out of a node's merge (P2-N146)", () =>
           id: "T005",
           node: "P1-N003",
           pr: "majodali/project-orchestrator#8",
+          supersededBy: "majodali/project-orchestrator#9",
         }),
         task({ id: "T006", node: "P1-N002", status: "open", pr: null }),
       ],
@@ -863,8 +875,9 @@ describe("a superseded pull request left out of a node's merge (P2-N146)", () =>
       summary: "No tests.",
       report: "The outcome is not met: no tests cover the new code.",
     });
-    // The old pull request's branch cannot take a push; the rework
-    // opens a new one and closes the old one, unmerged, on GitHub.
+    // The old pull request's branch cannot take a push (P2-N255); the
+    // rework opens a new one of its own, and this close marks the old
+    // one superseded and closes it on GitHub itself.
     await call(app, "task_open", { nodeId: "P1-N002", step: "execute" });
     return call(app, "task_close", {
       taskId: "T003",
@@ -874,13 +887,27 @@ describe("a superseded pull request left out of a node's merge (P2-N146)", () =>
     });
   }
 
-  it("merges the pull request that replaced a superseded one, leaves the old one out, and names both in the close answer and the journal", async () => {
+  // Changed under P2-N255 (D603): the service now records the
+  // supersession itself, at the rework's own close, rather than
+  // leaving a closed-unmerged pull request found only by derivation at
+  // the final merge. So `leftOut` at the final verify close is now
+  // empty — the superseded pull request is out of the merge set
+  // before `ensureMerged` ever sees it — and the journal's own note of
+  // the supersession moves to the rework's close.
+  it("marks the old pull request superseded and closes it at the rework's own close, and merges only the new one at verify, naming neither as left out", async () => {
     const prs = new FakePullRequests();
     const repo = repoWith(plan());
     const app = appOver(repo, prs);
     const reworked = await rework(app);
     expect(reworked.isError).toBeUndefined();
-    prs.set(PR_OLD, { open: false, merged: false });
+    expect(reworked.structuredContent!.supersededPullRequest).toBe(PR_OLD);
+    expect(prs.closed).toEqual([PR_OLD]);
+    expect(prs.comments).toHaveLength(1);
+    expect(prs.comments[0]!.ref).toBe(PR_OLD);
+    expect(prs.comments[0]!.body).toContain(PR_NEW);
+    expect(
+      stateAtHead(repo).tasks.find((t) => t.id === "T001")!.supersededBy,
+    ).toBe(PR_NEW);
     await call(app, "task_open", { nodeId: "P1-N004", step: "verify" });
     const verified = await call(app, "task_close", {
       taskId: "T004",
@@ -890,9 +917,7 @@ describe("a superseded pull request left out of a node's merge (P2-N146)", () =>
     });
     expect(verified.isError).toBeFalsy();
     expect(verified.structuredContent!.merged).toEqual([PR_NEW]);
-    expect(verified.structuredContent!.leftOut).toEqual([
-      { ref: PR_OLD, replacedBy: PR_NEW },
-    ]);
+    expect(verified.structuredContent!.leftOut).toEqual([]);
     expect(prs.merges).toEqual([PR_NEW]);
     expect(stateAtHead(repo).nodes.find((n) => n.id === "P1-N002")!.stage).toBe(
       "done",
@@ -903,10 +928,62 @@ describe("a superseded pull request left out of a node's merge (P2-N146)", () =>
       .trim()
       .split("\n")
       .map((l) => JSON.parse(l) as { task?: string | null; note?: string });
-    const closeLine = events.find((e) => e.note?.startsWith("task_close T004"));
-    expect(closeLine!.note).toContain(
-      `left out ${PR_OLD} (superseded by ${PR_NEW})`,
+    const closeLine = events.find((e) => e.note?.startsWith("task_close T003"));
+    expect(closeLine!.note).toContain(`${PR_OLD} superseded by ${PR_NEW}`);
+    const verifyLine = events.find((e) =>
+      e.note?.startsWith("task_close T004"),
     );
+    expect(verifyLine!.note).not.toContain("left out");
+  });
+
+  it("leaves a still-open superseded pull request out of the merge when GitHub refuses the close, naming the refusal (P2-N255)", async () => {
+    const prs = new FakePullRequests();
+    const repo = repoWith(plan());
+    const app = appOver(repo, prs);
+    prs.failCommentOrClose(PR_OLD);
+    await call(app, "task_open", { nodeId: "P1-N002", step: "execute" });
+    await call(app, "task_close", {
+      taskId: "T001",
+      status: "closed",
+      summary: "Built.",
+      pr: PR_OLD,
+    });
+    await call(app, "task_open", { nodeId: "P1-N004", step: "verify" });
+    await call(app, "task_close", {
+      taskId: "T002",
+      status: "blocked",
+      summary: "No tests.",
+      report: "The outcome is not met: no tests cover the new code.",
+    });
+    await call(app, "task_open", { nodeId: "P1-N002", step: "execute" });
+    const reworked = await call(app, "task_close", {
+      taskId: "T003",
+      status: "closed",
+      summary: "Opened a new pull request; the old one is superseded.",
+      pr: PR_NEW,
+    });
+    expect(reworked.isError).toBeUndefined();
+    expect(reworked.structuredContent!.supersededPullRequest).toBe(PR_OLD);
+    expect(reworked.structuredContent!.supersedeGithubError).toBeDefined();
+    // The record stands even though the GitHub close call was
+    // refused: PR_OLD stays open in the fake, but is already out of
+    // the merge set.
+    expect(
+      stateAtHead(repo).tasks.find((t) => t.id === "T001")!.supersededBy,
+    ).toBe(PR_NEW);
+    expect(prs.closed).toEqual([]);
+
+    await call(app, "task_open", { nodeId: "P1-N004", step: "verify" });
+    const verified = await call(app, "task_close", {
+      taskId: "T004",
+      status: "closed",
+      summary: "Verified.",
+      report: "Checked every criterion by hand, this round.",
+    });
+    expect(verified.isError).toBeFalsy();
+    expect(verified.structuredContent!.merged).toEqual([PR_NEW]);
+    expect(verified.structuredContent!.leftOut).toEqual([]);
+    expect(prs.merges).toEqual([PR_NEW]);
   });
 
   it("merges on the owner's acceptance in the view the same way, leaving the superseded pull request out", async () => {
@@ -914,7 +991,6 @@ describe("a superseded pull request left out of a node's merge (P2-N146)", () =>
     const repo = repoWith(plan());
     const app = appOver(repo, prs);
     await rework(app);
-    prs.set(PR_OLD, { open: false, merged: false });
     const res = await app.request(
       `/view/${OWNER}/${REPO}/node/P1-N002/action`,
       {

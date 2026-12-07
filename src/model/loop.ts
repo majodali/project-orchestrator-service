@@ -954,6 +954,16 @@ export interface CloseInput {
    * this same commit, to the state repository rather than kept on the
    * task (./reviewFile.ts). */
   report?: string;
+  /** The task, on the same node and in the same repository, whose
+   * pull request this close's own `pr` replaces (P2-N255): the
+   * caller has already read it through the App, found it not yet
+   * merged, and already posted the comment and closed it on GitHub
+   * (or recorded why that call was refused). Applied in this close's
+   * own commit, so the state file is right even if GitHub cannot be
+   * reached again. `taskToSupersede` finds the candidate; this only
+   * records the decision, and never overwrites an existing
+   * `supersededBy`. */
+  supersedes?: string;
 }
 
 export interface CloseResult {
@@ -1051,6 +1061,12 @@ export function closeTask(
   task.summary = summary;
   if (input.pr !== undefined) task.pr = input.pr;
   if (input.ref !== undefined) task.ref = input.ref;
+  if (input.supersedes !== undefined && task.pr !== null) {
+    const earlier = state.tasks.find((t) => t.id === input.supersedes);
+    if (earlier && earlier.supersededBy === undefined) {
+      earlier.supersededBy = task.pr;
+    }
+  }
   if (input.showcase !== undefined) task.showcase = input.showcase;
   if (input.findings !== undefined) task.findings = input.findings;
   // Criterion 4 (P5-N111): on every step and every status, before the
@@ -1504,46 +1520,86 @@ export function pullRequestsOf(state: State, nodeId: string): string[] {
 }
 
 /**
- * Among a node's pull requests, the one that replaces each pull
- * request a later closed execute task on the same node named in its
- * place, within the same repository (P2-N146): a node's merge leaves
- * a replaced one out when it turns out closed and unmerged, rather
- * than refusing it. Within one repository, execute tasks are read in
- * the order they closed; each pull request but the last named there
- * maps to the one that follows it. Two repositories on one node are
- * judged separately, each by its own pull requests.
+ * A node's superseded pull requests (P2-N255): for each closed execute
+ * task of the node that carries `supersededBy`, its `pr` mapped to
+ * that value. Recorded on the task at the moment of supersession
+ * (`taskToSupersede`, applied by `closeTask` below), not derived from
+ * close order — the derivation this replaces (P2-N146) could not tell
+ * a replaced pull request from a second one a node legitimately
+ * carries in the same repository. Signature and callers unchanged.
  */
 export function supersededPullRequestsOf(
   state: State,
   nodeId: string,
 ): Map<string, string> {
-  const refs: string[] = [];
+  const out = new Map<string, string>();
   for (const t of state.tasks) {
     if (
       t.node === nodeId &&
       t.status === "closed" &&
       t.step === "execute" &&
       t.pr !== null &&
-      !refs.includes(t.pr)
+      t.supersededBy !== undefined
     ) {
-      refs.push(t.pr);
-    }
-  }
-  const byRepo = new Map<string, string[]>();
-  for (const ref of refs) {
-    const parsed = parsePullRequestRef(ref);
-    const repo = parsed ? `${parsed.owner}/${parsed.repo}` : ref;
-    const list = byRepo.get(repo);
-    if (list) list.push(ref);
-    else byRepo.set(repo, [ref]);
-  }
-  const out = new Map<string, string>();
-  for (const list of byRepo.values()) {
-    for (let i = 0; i < list.length - 1; i += 1) {
-      out.set(list[i]!, list[i + 1]!);
+      out.set(t.pr, t.supersededBy);
     }
   }
   return out;
+}
+
+/**
+ * A node's merge set (P2-N255, the specification, "The merge set"):
+ * its pull requests, less every superseded one — what must merge for
+ * it to be done. Every place that merges, or waits for a merge, reads
+ * this instead of `pullRequestsOf` alone, so a superseded pull
+ * request is left out whether it is open or closed.
+ */
+export function mergeSetOf(state: State, nodeId: string): string[] {
+  const superseded = supersededPullRequestsOf(state, nodeId);
+  return pullRequestsOf(state, nodeId).filter((ref) => !superseded.has(ref));
+}
+
+/**
+ * The task on `nodeId` whose pull request a new execute close's own
+ * pull request `pr` replaces (P2-N255): the most recently closed
+ * execute task of the node, in the same repository as `pr`, whose own
+ * pull request differs from it and carries no `supersededBy` yet.
+ * `undefined` when there is none — the node's first execute close, or
+ * one in a different repository. Pure: the caller still reads the
+ * candidate's own pull request through the App to tell whether it is
+ * already merged, which this never guesses.
+ */
+export function taskToSupersede(
+  state: State,
+  nodeId: string,
+  excludeTaskId: string,
+  pr: string,
+): Task | undefined {
+  const repo = parsePullRequestRef(pr);
+  if (!repo) return undefined;
+  const sameRepo = (ref: string): boolean => {
+    const parsed = parsePullRequestRef(ref);
+    return (
+      parsed !== null &&
+      parsed.owner === repo.owner &&
+      parsed.repo === repo.repo
+    );
+  };
+  const candidates = state.tasks.filter(
+    (t) =>
+      t.node === nodeId &&
+      t.id !== excludeTaskId &&
+      t.status === "closed" &&
+      t.step === "execute" &&
+      t.pr !== null &&
+      t.pr !== pr &&
+      t.supersededBy === undefined &&
+      sameRepo(t.pr),
+  );
+  if (candidates.length === 0) return undefined;
+  return candidates.reduce((a, b) =>
+    (a.closed ?? "") >= (b.closed ?? "") ? a : b,
+  );
 }
 
 const FULL_SHA = /^[0-9a-f]{40}$/;
@@ -1600,7 +1656,7 @@ export function mergesAtClose(
     if (parent && deferredCauses(state, parent, setting).length > 0) {
       return [];
     }
-    return pullRequestsOf(state, check.parent);
+    return mergeSetOf(state, check.parent);
   }
   return pr === null ? [] : [pr];
 }
