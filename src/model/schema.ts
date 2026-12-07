@@ -422,6 +422,11 @@ export const ACCEPTANCE_OUTPUT_KEEP_CHARS = 4000;
  * refused outright rather than bounded. */
 export const ACCEPTANCE_OUTPUT_MAX_CHARS = 200000;
 
+/** Over this many characters, a verify close's `report` — the review
+ * round's full text (docs/specs/p6-n009-review-rules-in-the-service.md,
+ * Criteria of child A3) — is refused outright, naming this cap. */
+export const REPORT_MAX_CHARS = 60000;
+
 /** A verify close's acceptance record (docs/plans/
  * p6-n006-acceptance-check-on-a-node.md, The refusals at two closes):
  * `command`, what the reviewer ran, checked character-identical to

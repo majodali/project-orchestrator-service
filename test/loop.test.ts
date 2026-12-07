@@ -615,6 +615,7 @@ describe("the claim and the close-out", () => {
       taskId: "T002",
       status: "closed",
       summary: "Meets its outcome.",
+      report: "Checked every criterion by hand: it meets its outcome.",
     });
     expect(verified.structuredContent!.moved).toEqual([
       "P1-N005 done",
@@ -668,6 +669,7 @@ describe("the claim and the close-out", () => {
       taskId: "T002",
       status: "closed",
       summary: "Verified.",
+      report: "Checked every criterion by hand.",
     });
     expect(done.structuredContent!.moved).toEqual([
       "P1-N004 done",
@@ -697,6 +699,7 @@ describe("the claim and the close-out", () => {
       taskId: "T002",
       status: "blocked",
       summary: "The outcome is not met: no tests.",
+      report: "The outcome is not met: no tests cover the new code.",
     });
     // A failed verification is not a stop for the owner: the loop
     // hands the node back by itself.
@@ -766,6 +769,8 @@ describe("the claim and the close-out", () => {
       taskId: "T002",
       status: "needs-judgment",
       summary: "Ambiguous: does the fixture cover the edge case?",
+      report:
+        "Ambiguous: it is not clear whether the fixture covers the edge case.",
       asks: [
         { question: "Does the fixture cover the edge case?", default: "yes" },
       ],

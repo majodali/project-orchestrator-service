@@ -248,6 +248,7 @@ describe("moving a linked document", () => {
       taskId: verifying.structuredContent!.taskId,
       status: "closed",
       summary: "The plan is in the archive.",
+      report: "Checked: the plan document is in the archive at the new path.",
     });
     expect(verified.isError).toBeUndefined();
     expect(verified.structuredContent!.merged).toEqual([PR]);
@@ -294,6 +295,7 @@ describe("moving a linked document", () => {
       taskId: verifying.structuredContent!.taskId,
       status: "closed",
       summary: "Looks right.",
+      report: "Looks right.",
     });
     expect(verified.isError).toBe(true);
     expect(verified.content[0]!.text).toContain(NEW);

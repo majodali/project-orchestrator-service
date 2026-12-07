@@ -36,6 +36,7 @@ import {
   IMPROVEMENT_SOURCES,
   IMPROVEMENT_TEXT_MAX_CHARS,
   LINE_ID,
+  REPORT_MAX_CHARS,
   STAGES,
   STEPS,
   TASK_STATUSES,
@@ -3023,6 +3024,23 @@ export function registerStateTools(
               "refused over 200,000. A closed close on such a node " +
               "without this is refused, naming the node's command. " +
               "Refused on any step but verify.",
+          ),
+        report: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            "The review round's full text: at least one character, at " +
+              `most ${REPORT_MAX_CHARS}, refused over that naming the cap. ` +
+              "Required at a verify close's closed, blocked and " +
+              "needs-judgment, naming the node when missing; a stale " +
+              "close, which no session makes, carries none and is not " +
+              "refused. Written, in this close's own commit, to the " +
+              "state repository at orchestration/reviews/<verified " +
+              "node>/<round>-<task>.md, opening with the verified node, " +
+              "the check node, the task, the status, the session, the " +
+              "model, the date and the node's pull requests, then the " +
+              "report verbatim. Refused on any step but verify.",
           ),
         session: sessionField,
         idempotencyKey: idempotencyField,
