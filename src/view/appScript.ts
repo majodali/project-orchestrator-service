@@ -170,6 +170,17 @@
  * server's own default fold starts from, for a script-less or
  * first-paint page.
  *
+ * Band 1's status chips (`[data-chip]`, node P5-N090): a click opens
+ * the chip's own `[data-chip-list]`, naming every node it counts; a
+ * second click, or a press anywhere outside every open one, closes
+ * it. Choosing a node in the list (`[data-chip-select]`, distinct from
+ * the tree's own `[data-select]`) closes the list, then does what
+ * `[data-next-attention]` does for its own target: unfolds the node's
+ * row's ancestors, scrolls it into view and selects it in the panel —
+ * never just `selectNode` alone, since the chosen node need not be the
+ * one already on screen the way a dependency link's own target
+ * usually is.
+ *
  * Without this script a node's title is a plain `<a>` and navigates
  * to the node page; the panel itself is never fetched, so it and its
  * dependency links do not appear, `[data-next-attention]` does
@@ -946,9 +957,66 @@ export const VIEW_APP_SCRIPT = `(function () {
     target.scrollIntoView({ block: "center" });
   }
 
+  /** Band 1's status chips (node P5-N090): each one's own dropdown,
+   * closed by hiding its \`[data-chip-list]\` and clearing its button's
+   * \`aria-expanded\` — never by touching CSS, which the page's
+   * Content-Security-Policy would block as an inline style. */
+  function closeChipList(list) {
+    if (!list || list.hasAttribute("hidden")) return;
+    list.setAttribute("hidden", "");
+    var wrap = list.closest("[data-chip-wrap]");
+    var button = wrap ? wrap.querySelector("[data-chip]") : null;
+    if (button) button.setAttribute("aria-expanded", "false");
+  }
+
+  /** Closes every open chip list except \`keep\` (its own, left alone
+   * while it opens or while a choice inside it is being handled) — how
+   * a press outside every one of them closes it (criterion 4), and how
+   * opening one closes any other already open. */
+  function closeOtherChipLists(keep) {
+    var lists = document.querySelectorAll("[data-chip-list]");
+    for (var i = 0; i < lists.length; i++) {
+      if (lists[i] !== keep) closeChipList(lists[i]);
+    }
+  }
+
+  /** Flips a just-opened list from its default \`left:0\` to anchor on
+   * the chip's own right edge instead, when \`left:0\` would run the
+   * list past the viewport's right edge — a narrow phone screen, a
+   * chip past the middle of band 1 (criterion 4). A class, never a
+   * style attribute, which the page's CSP would block. */
+  function positionChipList(list) {
+    list.classList.remove("chip-list--flip");
+    var vw = document.documentElement.clientWidth || window.innerWidth;
+    if (list.getBoundingClientRect().right > vw) {
+      list.classList.add("chip-list--flip");
+    }
+  }
+
+  function toggleChipList(button) {
+    var wrap = button.closest("[data-chip-wrap]");
+    var list = wrap ? wrap.querySelector("[data-chip-list]") : null;
+    if (!list) return;
+    if (list.hasAttribute("hidden")) {
+      closeOtherChipLists(list);
+      list.removeAttribute("hidden");
+      positionChipList(list);
+      button.setAttribute("aria-expanded", "true");
+    } else {
+      closeChipList(list);
+    }
+  }
+
   document.addEventListener("click", function (ev) {
     var target = ev.target;
     if (!target || typeof target.closest !== "function") return;
+    // A press outside every open chip list closes all of them
+    // (criterion 4); a press inside one, or on its own chip, leaves
+    // that one for the branches below to decide.
+    var ownWrap = target.closest("[data-chip-wrap]");
+    closeOtherChipLists(
+      ownWrap ? ownWrap.querySelector("[data-chip-list]") : null,
+    );
     if (target.closest("[data-panel-close]")) {
       ev.preventDefault();
       closePanel();
@@ -962,6 +1030,25 @@ export const VIEW_APP_SCRIPT = `(function () {
     if (target.closest("[data-collapse-all]")) {
       ev.preventDefault();
       collapseAll();
+      return;
+    }
+    var chip = target.closest("[data-chip]");
+    if (chip) {
+      ev.preventDefault();
+      toggleChipList(chip);
+      return;
+    }
+    var chipChoice = target.closest("[data-chip-select]");
+    if (chipChoice && panelContainer()) {
+      ev.preventDefault();
+      closeChipList(chipChoice.closest("[data-chip-list]"));
+      var id = chipChoice.getAttribute("data-chip-select");
+      var row = document.querySelector('li[data-node="' + id + '"]');
+      if (row) {
+        unfoldTo(row);
+        row.scrollIntoView({ block: "center" });
+      }
+      selectNode(id);
       return;
     }
     var selector = target.closest("[data-select]");

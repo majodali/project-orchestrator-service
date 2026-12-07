@@ -82,6 +82,19 @@
  * waiting on a dependency, done of total — have no home on this page
  * until a later child gives them one (band 2's "done against total",
  * C4, built by P5-N066): dropped for now, not carried over, per D439.
+ *
+ * Each chip is no longer display-only (node P5-N090): a press opens a
+ * list, under it, of every node the chip counts, by badge, title and
+ * id — the same nodes `statusChips`' own count comes from, so the two
+ * can never disagree. Choosing one (`./appScript.ts`'s own
+ * `[data-chip-select]` handler, never the tree's `[data-select]`)
+ * closes the list, unfolds the node's row in the tree, brings it into
+ * sight, and shows the node in the panel. `.band1`'s own
+ * `overflow:hidden` (above, kept for the row's 40px cap) would clip
+ * the open list, a sibling of band 2 below it, so `./html.ts`'s own
+ * stylesheet lifts it only while a list is open (`:has()`), the same
+ * way `.provenance-body` already escapes it by never giving any
+ * ancestor between itself and band1 a `position` of its own.
  */
 
 import {
@@ -113,6 +126,7 @@ import {
 import {
   changedSinceBasePath,
   childrenBar,
+  classBadge,
   failedWatchesSection,
   GUTTER_MARK_ORDER,
   gutterMark,
@@ -516,24 +530,59 @@ function renderTree(
   ].join("\n");
 }
 
+/** A status's own nodes, the same filter the chip's count uses (work
+ * nodes only — a check node's own verification or decision already
+ * shows up as its parent work node's class, never the check node's
+ * own, so the list a chip opens is always a row the tree shows). */
+function nodesOfClass(
+  state: State,
+  classes: Map<string, NodeClass>,
+  cls: NodeClass,
+): Node[] {
+  return state.nodes.filter(
+    (n) => n.kind !== "check" && classes.get(n.id) === cls,
+  );
+}
+
+/** One chip's dropdown (node P5-N090, criteria 1 to 3): every node it
+ * counts, by badge, title and id; `data-chip-select`, picked up by
+ * `./appScript.ts`'s own handler, not the tree's `[data-select]`, so a
+ * choice can close the list and unfold + scroll the node's row before
+ * selecting it, rather than just select it as a dependency link does. */
+function chipList(
+  status: string,
+  nodes: readonly Node[],
+  classes: Map<string, NodeClass>,
+): string {
+  const items = nodes
+    .map(
+      (n) =>
+        `<li><button type="button" class="linklike" data-chip-select="${escapeHtml(n.id)}">${classBadge(classes.get(n.id)!)} ${escapeHtml(n.title)} <span class="id">${escapeHtml(n.id)}</span></button></li>`,
+    )
+    .join("");
+  return `<ul class="chip-list" id="chip-list-${status}" data-chip-list="${status}" hidden>${items}</ul>`;
+}
+
 /** Band 1's status chips: one per status that can need action, each
  * carrying the same `data-count-*` attribute the old counts line used
  * (the specification's contract: existing attributes keep their
- * names). Filtering the tree on a click is the contract's own
- * description; no child's criteria ask for it yet, so this chip is
- * display-only until one does. */
+ * names), and now each opening its own dropdown list (node P5-N090)
+ * rather than sitting display-only. */
 function statusChips(state: State, classes: Map<string, NodeClass>): string {
-  const count = (c: NodeClass): number =>
-    state.nodes.filter((n) => n.kind !== "check" && classes.get(n.id) === c)
-      .length;
   const chip = (
     status: string,
     attr: string,
     cls: NodeClass,
     label: string,
   ): string => {
-    const n = count(cls);
-    return `<button type="button" class="chip" data-chip="${status}" ${attr}="${n}">${n} ${label}</button>`;
+    const nodes = nodesOfClass(state, classes, cls);
+    const n = nodes.length;
+    return [
+      '<div class="chip-wrap" data-chip-wrap>',
+      `<button type="button" class="chip" data-chip="${status}" ${attr}="${n}" aria-expanded="false" aria-controls="chip-list-${status}">${n} ${label}</button>`,
+      chipList(status, nodes, classes),
+      "</div>",
+    ].join("");
   };
   return [
     '<div class="chips" data-chips>',
