@@ -405,11 +405,13 @@ export function pageNoticeForm(pagePath: string): string {
 }
 
 /** The page's own notice control, for a page with no single node,
- * decision or task to attach it to instead: folded shut, like
- * `treePage.ts`'s `provenanceControl` and the node panel's "View
- * context", so it adds one summary line rather than a whole section
- * — the tree page's own height is fixed (node P5-N063, "The page
- * that fits one screen"), and this must not cost it rows. */
+ * decision or task to attach it to instead: folded shut, like the
+ * node panel's "View context", so a visit that never opens it pays
+ * only the one summary line. Used by the improvement list; the tree
+ * page carries `pageNoticeForm` alone, inside its own provenance
+ * disclosure instead, since even one summary line would cost it a
+ * node row — its height is fixed (node P5-N063, "The page that fits
+ * one screen"). */
 export function pageNoticeSection(pagePath: string): string {
   return [
     "<details data-notice>",

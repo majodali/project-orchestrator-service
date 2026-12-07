@@ -118,7 +118,7 @@ import {
   committedLine,
   decisionForm,
   decisionNoticeForm,
-  pageNoticeSection,
+  pageNoticeForm,
 } from "./actions.js";
 import { renderHighlightsPanel } from "./highlightsPanel.js";
 import { improvementsPagePath } from "./improvementsPage.js";
@@ -678,7 +678,12 @@ function statusChips(state: State, classes: Map<string, NodeClass>): string {
 /** Band 1's collapsed provenance control (criterion 7): the
  * repository, the full commit, the requested ref, the fetch time and
  * the source line's authority sentence appear only once it is opened;
- * closed, only this summary line shows. */
+ * closed, only this summary line shows. The page's own notice control
+ * (P5-N112) rides inside the same body, at no height cost of its own:
+ * the landing page's height is fixed (node P5-N063), so a control with
+ * a summary line of its own would cost it a node row, the same as the
+ * section every other page carries (./actions.ts's `pageNoticeForm`,
+ * never `pageNoticeSection` here). */
 function provenanceControl(commit: PageCommit, selfPath: string): string {
   const ref = commit.requestedRef ?? commit.resolvedRef;
   const sha7 = commit.sha.slice(0, 7);
@@ -688,6 +693,7 @@ function provenanceControl(commit: PageCommit, selfPath: string): string {
     '<div class="provenance-body">',
     pageHeader(commit, selfPath),
     sourceLine(commit, commit.sha),
+    pageNoticeForm(selfPath),
     "</div>",
     "</details>",
   ].join("\n");
@@ -876,7 +882,6 @@ export function renderTreePage(
     `<h1 class="visually-hidden">${escapeHtml(title)}</h1>`,
     committedLine(commit, committed, commit.sha),
     projectDecisionsSection(openDecisions, commit.owner, commit.repo),
-    pageNoticeSection(selfPath),
     '<div class="split">',
     "<section data-plan>",
     searchRow(totalAttention, shownDefault, state.nodes.length),
