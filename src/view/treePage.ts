@@ -112,9 +112,15 @@ import {
   type NodeClass,
 } from "../model/check.js";
 import { lineOf } from "../model/loop.js";
+import { sortLineIds } from "../model/lines.js";
 import type { Decision, Node, State } from "../model/schema.js";
 import type { Project } from "../projects.js";
-import { committedLine, decisionForm } from "./actions.js";
+import {
+  committedLine,
+  decisionForm,
+  decisionNoticeForm,
+  pageNoticeForm,
+} from "./actions.js";
 import { renderHighlightsPanel } from "./highlightsPanel.js";
 import { improvementsPagePath } from "./improvementsPage.js";
 import type { PageCommit } from "./html.js";
@@ -195,7 +201,7 @@ function projectDecision(d: Decision, owner: string, repo: string): string {
   const dflt = d.default
     ? ` <span class="note">Default: ${richSpan(d.default)}</span>`
     : "";
-  return `<li id="${escapeHtml(d.id)}" data-open-decision="${escapeHtml(d.id)}"><span class="id">${escapeHtml(d.id)}</span> ${richSpan(d.question)}${dflt}${decisionForm(d, owner, repo)}</li>`;
+  return `<li id="${escapeHtml(d.id)}" data-open-decision="${escapeHtml(d.id)}"><span class="id">${escapeHtml(d.id)}</span> ${richSpan(d.question)}${dflt}${decisionForm(d, owner, repo)}${decisionNoticeForm(d, owner, repo)}</li>`;
 }
 
 /** Counts over a node's subtree, the node itself included: the four
@@ -580,10 +586,10 @@ function lineGroupedRows(
     if (group) group.push(root);
     else rootsByLine.set(line, [root]);
   }
-  // Once the section exists, the lines sort ascending (criterion 8).
-  const lineIds = [...rootsByLine.keys()].sort(
-    (a, b) => Number(a.slice(1)) - Number(b.slice(1)),
-  );
+  // Once the section exists, the lines sort by `state.lineOrder` when
+  // it is given, else ascending (criterion 8, and the owner's further
+  // criterion).
+  const lineIds = sortLineIds([...rootsByLine.keys()], state.lineOrder);
   const rows: string[] = [];
   for (const lineId of lineIds) {
     const entry = state.lines?.[lineId];
@@ -673,7 +679,12 @@ function statusChips(state: State, classes: Map<string, NodeClass>): string {
 /** Band 1's collapsed provenance control (criterion 7): the
  * repository, the full commit, the requested ref, the fetch time and
  * the source line's authority sentence appear only once it is opened;
- * closed, only this summary line shows. */
+ * closed, only this summary line shows. The page's own notice control
+ * (P5-N112) rides inside the same body, at no height cost of its own:
+ * the landing page's height is fixed (node P5-N063), so a control with
+ * a summary line of its own would cost it a node row, the same as the
+ * section every other page carries (./actions.ts's `pageNoticeForm`,
+ * never `pageNoticeSection` here). */
 function provenanceControl(commit: PageCommit, selfPath: string): string {
   const ref = commit.requestedRef ?? commit.resolvedRef;
   const sha7 = commit.sha.slice(0, 7);
@@ -683,6 +694,7 @@ function provenanceControl(commit: PageCommit, selfPath: string): string {
     '<div class="provenance-body">',
     pageHeader(commit, selfPath),
     sourceLine(commit, commit.sha),
+    pageNoticeForm(selfPath),
     "</div>",
     "</details>",
   ].join("\n");

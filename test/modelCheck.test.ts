@@ -764,6 +764,16 @@ describe("nodesDoneByLine (the progress strip, P5-N066, criterion 1)", () => {
       total: 2,
     });
   });
+
+  it("orders lines by state.lineOrder when given, not ascending (P5-N099, criterion 5)", () => {
+    const s = twoLineState();
+    s.lineOrder = ["P2", "P1"];
+    const classes = classifyAll(s);
+    expect(nodesDoneByLine(s, classes).map((l) => l.line)).toEqual([
+      "P2",
+      "P1",
+    ]);
+  });
 });
 
 describe("nodesDonePerDay (the progress strip's chart, P5-N066, criterion 3)", () => {

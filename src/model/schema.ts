@@ -350,6 +350,15 @@ export const taskSchema = z.object({
    * child A2, criterion 11): the absence is noted rather than missed,
    * without refusing the close. Absent on any other task. */
   acceptanceAbsent: z.literal(true).optional(),
+  /** The pull request that replaced this task's own (P2-N255): the
+   * `owner/repo#number` of a later execute close's pull request on
+   * the same node, in the same repository, once the service has
+   * taken this one out of the node's merge set and closed it on
+   * GitHub. Absent reads as not superseded; no state file is
+   * migrated. Written only by `task_close` on an `execute` step,
+   * never by a session's own call, never cleared, and never written
+   * on a task whose `pr` is null. */
+  supersededBy: z.string().regex(PULL_REQUEST, "owner/repo#number").optional(),
 });
 export type Task = z.infer<typeof taskSchema>;
 
@@ -646,6 +655,22 @@ export const lineSchema = z
   .strict();
 export type Line = z.infer<typeof lineSchema>;
 
+/** The order the lines are shown in `docs/plan.md`'s rendering and
+ * the view's node tree (P5-N099, the owner's further criterion): a
+ * list of plan-line identifiers, no duplicate. Written only by
+ * `line_order_set`, which names what made the order change before;
+ * absent until the first call, so the lines keep today's
+ * ascending-numeric default (criterion 8) until the owner asks
+ * otherwise. A line this list omits sorts after every line it names,
+ * in ascending numeric order among the omitted — a node being added,
+ * finished or re-read never reorders this list itself. */
+export const lineOrderField = z.array(lineIdField).superRefine((order, ctx) => {
+  if (new Set(order).size !== order.length) {
+    ctx.addIssue({ code: "custom", message: "lineOrder has a duplicate" });
+  }
+});
+export type LineOrder = z.infer<typeof lineOrderField>;
+
 /** At most this many characters in one improvement entry's `text`
  * (P5-N111, criterion 1). */
 export const IMPROVEMENT_TEXT_MAX_CHARS = 240;
@@ -683,11 +708,27 @@ export const IMPROVEMENT_SOURCES = ["owner", "session", "service"] as const;
 export const improvementSourceSchema = z.enum(IMPROVEMENT_SOURCES);
 export type ImprovementSource = (typeof IMPROVEMENT_SOURCES)[number];
 
+/** A cause's own slug (P5-N101, child 5, criterion 8): the same shape
+ * as `FENCE_NAME`, a different domain. */
+export const IMPROVEMENT_CAUSE = /^[a-z0-9][a-z0-9-]{1,47}$/;
+const improvementCauseField = z
+  .string()
+  .regex(IMPROVEMENT_CAUSE, "a cause slug, lowercase and hyphenated");
+
+/** At most this many characters in a cause's one-line reason
+ * (P5-N101, child 5, criterion 8), the same bound `faults` gives one
+ * line. */
+export const IMPROVEMENT_CAUSE_REASON_MAX_CHARS = 200;
+
 /** One entry on the project's improvement list (P5-N111, criterion
  * 1): `id` minted by the service, upward from `IE-1`; `at`, the
  * service's clock; `source` and `by`, who saw the friction and wrote
- * it down; `place`, where it was seen; `text`, one line. Nothing else
- * in this slice — `cause`, the node a repeat gets, the flow a
+ * it down; `place`, where it was seen; `text`, one line.
+ * `cause` and `causeReason` (P5-N101, child 5, criteria 8 and 9):
+ * written only by `improvement_group`, grouping this entry with every
+ * other open one the triager read the same way; `node`, written the
+ * same call, the one proposed node this cause's entries all name once
+ * the cause repeats or one of them stopped a task. The flow a
  * departure belongs to and `about` are later children's own fields. */
 export const improvementEntrySchema = z
   .object({
@@ -697,6 +738,13 @@ export const improvementEntrySchema = z
     by: z.string().min(1),
     place: improvementPlaceSchema,
     text: z.string().min(1).max(IMPROVEMENT_TEXT_MAX_CHARS),
+    cause: improvementCauseField.optional(),
+    causeReason: z
+      .string()
+      .min(1)
+      .max(IMPROVEMENT_CAUSE_REASON_MAX_CHARS)
+      .optional(),
+    node: nodeId.optional(),
   })
   .strict();
 export type ImprovementEntry = z.infer<typeof improvementEntrySchema>;
@@ -735,6 +783,10 @@ export const stateSchema = z.object({
    * (invariant 17). Absent until the first `line_set`, as `highlights`
    * is. */
   lines: z.record(lineIdField, lineSchema).optional(),
+  /** The order the lines are shown in (P5-N099, the owner's further
+   * criterion), written only by `line_order_set`. Absent until the
+   * first call; see `lineOrderField`. */
+  lineOrder: lineOrderField.optional(),
   /** The project's open improvement entries (P5-N111): friction not
    * yet reviewed, written by the owner, a session or the service
    * itself. Absent until the first `improvement_add`, as `highlights`

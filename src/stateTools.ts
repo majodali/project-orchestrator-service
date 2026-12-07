@@ -24,7 +24,7 @@ import {
   matchesFencePattern,
   resolveFence,
 } from "./model/fences.js";
-import { setLine } from "./model/lines.js";
+import { setLine, setLineOrder } from "./model/lines.js";
 import {
   COST_SOURCES,
   DECISION_SUMMARY_MAX_CHARS,
@@ -33,6 +33,8 @@ import {
   FENCE_ROLES,
   FINDING_TEXT_MAX_CHARS,
   HIGHLIGHTS_MAX_CHARS,
+  IMPROVEMENT_CAUSE,
+  IMPROVEMENT_CAUSE_REASON_MAX_CHARS,
   IMPROVEMENT_SOURCES,
   IMPROVEMENT_TEXT_MAX_CHARS,
   LINE_ID,
@@ -45,6 +47,7 @@ import {
   faultsSchema,
   holdSchema,
   improvementPlaceSchema,
+  lineOrderField,
   lineSchema,
   nodeSchema,
   showcaseSchema,
@@ -67,6 +70,7 @@ import {
   expectedHeads,
   failedCheckNode,
   mergesAtClose,
+  mergeSetOf,
   nextDecisionId,
   nextTaskId,
   offerOn,
@@ -82,6 +86,7 @@ import {
   setHighlights,
   staleTasks,
   STEP_ROLES,
+  taskToSupersede,
   type Candidate,
   supersededPullRequestsOf,
   type CloseInput,
@@ -90,7 +95,11 @@ import {
   type OpenResult,
   type RemoveResult,
 } from "./model/loop.js";
-import { buildEnvelope } from "./model/claimEnvelope.js";
+import {
+  allTasks,
+  buildEnvelope,
+  type EnvelopeTask,
+} from "./model/claimEnvelope.js";
 import { migrateCriteriaFromNotes } from "./model/criteriaMigration.js";
 import { closeDecision, updateNode } from "./model/mutations.js";
 import {
@@ -116,6 +125,7 @@ import {
 } from "./planRegister/defaultFetcher.js";
 import { getDefaultVersionMarker } from "./marker/default.js";
 import { getDefaultHeldStateWriter } from "./heldState/default.js";
+import { readHeldStateMode } from "./heldState/settings.js";
 import { GithubRateLimitExceededError } from "./planRegister/githubRateLimit.js";
 import {
   flushPendingCheckSkips,
@@ -168,15 +178,29 @@ import { requirePendingDocs } from "./pendingDocs.js";
 import { appendMergeRuleFinishedLine } from "./mergeRuleJournal.js";
 import { defaultFireRuntime } from "./fire/default.js";
 import { parseMeasureSettings } from "./measure/settings.js";
+import { parseImproveSettings } from "./improve/settings.js";
+import {
+  groupImprovementEntries,
+  type ImprovementGroupResult,
+} from "./model/improvementGroup.js";
+import {
+  DEFAULT_REVIEW_SETTINGS,
+  WITHHELD,
+  parseReviewSettings,
+  type ReviewSettings,
+} from "./review/settings.js";
+import { cutDocument, cutPatch } from "./review/cut.js";
 import { getFireToken } from "./fire/secrets.js";
 import {
   activePreviewReservation,
+  answeredFires,
   matchFiredFor,
   parseJournal,
   parseTaskOpens,
   previewReleasedLine,
   previewReservedLine,
   sessionBody,
+  FIRED_FOR_WINDOW_HOURS,
   type FiredSessionLine,
   type PreviewReleasedLine,
   type PreviewReservedLine,
@@ -626,6 +650,26 @@ function resolvePreviewTarget(
   return { kind: "ok", target: { verified, repository, refs, deploy } };
 }
 
+/** The same default store `registerStateTools`'s own `store()` builds
+ * for a project, for a caller that never registers its tools —
+ * `src/httpApp.ts`'s own catch of an error that escaped every tool's
+ * handling, to record it as one of the service's own symptoms
+ * (P5-N113, criterion 6) against the project the request named. No
+ * `getRemainingTimeMs`: a lone, best-effort write off the request's
+ * own failure path never waits on the caller's remaining time. */
+export function defaultStoreForProject(
+  project: { owner: string; repo: string },
+  now: () => Date = () => new Date(),
+): StateStore {
+  return new StateStore({
+    reader: getDefaultCommitReader(project.owner, project.repo),
+    writer: getDefaultGitWriter(project.owner, project.repo),
+    now,
+    marker: getDefaultVersionMarker(),
+    held: getDefaultHeldStateWriter(),
+  });
+}
+
 export function registerStateTools(
   server: McpServer,
   options: StateToolsOptions = {},
@@ -649,6 +693,7 @@ export function registerStateTools(
         now,
         marker: getDefaultVersionMarker(),
         held: getDefaultHeldStateWriter(),
+        heldStateMode: readHeldStateMode(),
         getRemainingTimeMs: options.getRemainingTimeMs,
       });
     })();
@@ -704,6 +749,124 @@ export function registerStateTools(
     } catch {
       return parseMeasureSettings(null);
     }
+  };
+
+  /** The `improve` section of `orchestration/orchestrator.json` at
+   * the project's current head (P5-N101, child 5): the defaults when
+   * the file is absent, unreadable or malformed. Read before
+   * `improvement_group` proposes a node for a repeat cause. */
+  const improveSettings = async () => {
+    try {
+      const text = await store().readOrchestratorSettingsAt(
+        await store().headSha(),
+      );
+      return parseImproveSettings(text);
+    } catch {
+      return parseImproveSettings(null);
+    }
+  };
+
+  /** The `review` section of `orchestration/orchestrator.json` at one
+   * commit (P6-N009, child A1, criterion 1): the defaults when the
+   * file is absent, malformed, or a GitHub read fails. Read before a
+   * `verify` claim only — the one place the setting governs. */
+  const readReviewSettingsAt = async (sha: string): Promise<ReviewSettings> => {
+    try {
+      return parseReviewSettings(await store().readOrchestratorSettingsAt(sha));
+    } catch {
+      return DEFAULT_REVIEW_SETTINGS;
+    }
+  };
+
+  /** One of a withholding claim's two documents, `docs.plan` or
+   * `docs.spec` (criterion 5): `null` when the node carries none,
+   * `{ error }` when the App's read failed (criterion 8, never fatal
+   * to the claim), or the text itself, cut at `maxBytes` with one
+   * line naming what was dropped. */
+  const readCriteriaDoc = async (
+    path: string | null,
+    sha: string,
+    maxBytes: number,
+  ): Promise<{ text: string } | { error: string } | null> => {
+    if (path === null) return null;
+    try {
+      const text = await store().readDocumentAt(sha, path);
+      return { text: cutDocument(text, maxBytes).text };
+    } catch (err) {
+      return { error: describeError(err) };
+    }
+  };
+
+  /** Child A1, the withholding verify claim: on, a `verify` claim's
+   * `files`, `patch` and `criteria` — and the marks that replace the
+   * worker's own account — in place of the node's own pull requests
+   * and task summaries. `undefined` whenever the setting is off, the
+   * node is not a check node's (verify always claims one), or the
+   * caller did not ask for pull requests at all (criterion 2: the
+   * claim is then P2-N087's, unchanged, down to the last key). */
+  const applyWithholding = async (
+    state: State,
+    node: Node,
+    verification: PullRequestDetailsAnswer | undefined,
+    review: ReviewSettings,
+    sha: string,
+  ): Promise<
+    | {
+        pullRequests: PullRequestDetailsAnswer;
+        criteria: {
+          plan: { text: string } | { error: string } | null;
+          spec: { text: string } | { error: string } | null;
+        };
+        extraTasks: EnvelopeTask[];
+      }
+    | undefined
+  > => {
+    if (
+      !review.withholdWorkerAccount ||
+      verification === undefined ||
+      node.kind !== "check" ||
+      node.parent === null
+    ) {
+      return undefined;
+    }
+    const readable = await Promise.all(
+      verification.readable.map(async (pr) => {
+        try {
+          const changed = await pullRequests().changedFiles(pr.ref);
+          const files = changed.map((f) => ({
+            path: f.filename,
+            status: f.status ?? "modified",
+            ...(f.previousFilename !== undefined
+              ? { previousPath: f.previousFilename }
+              : {}),
+            additions: f.additions ?? 0,
+            deletions: f.deletions ?? 0,
+          }));
+          const { patch } = cutPatch(changed, review.diffBytes);
+          return { ...pr, description: WITHHELD, files, patch };
+        } catch (err) {
+          return {
+            ...pr,
+            description: WITHHELD,
+            filesUnreadable: describeError(err),
+          };
+        }
+      }),
+    );
+    const criteria = {
+      plan: await readCriteriaDoc(node.docs.plan, sha, review.documentBytes),
+      spec: await readCriteriaDoc(node.docs.spec, sha, review.documentBytes),
+    };
+    const extraTasks: EnvelopeTask[] = allTasks(state, node.parent).map((t) =>
+      t.step === "execute" && t.summary !== null
+        ? { ...t, summary: WITHHELD }
+        : t,
+    );
+    return {
+      pullRequests: { readable, unreadable: verification.unreadable },
+      criteria,
+      extraTasks,
+    };
   };
 
   const previewDispatch = (): PreviewDispatch =>
@@ -905,7 +1068,108 @@ export function registerStateTools(
       console.error("merge watch check failed:", describeError(err));
       ok = false;
     }
+    await recordBareFireSymptoms(preRead);
     return ok;
+  };
+
+  /** One of the service's own symptoms (P5-N113, criterion 6): a fire
+   * whose session answered with an identifier but went on to open no
+   * task at all — read with `answeredFires`, never a hand match
+   * (specification, refinement 3), and only once the same
+   * `FIRED_FOR_WINDOW_HOURS` a fired session's own claim gets to open
+   * one has passed, so a fire still within its window is not yet
+   * judged bare. Never recorded twice for the same `fired-session`
+   * line: its entry's own text, unique by node, step and `ts`, is
+   * checked against the journal already read before any is written.
+   * Never lets a failure here turn a successful write into a tool
+   * error, the same guarantee every other post-commit check gives. */
+  const recordBareFireSymptoms = async (
+    preRead: FireCheckPreRead | null,
+  ): Promise<void> => {
+    if (preRead === null || preRead.journalText === null) return;
+    try {
+      const journalText = preRead.journalText;
+      const { firedSession } = parseJournal(journalText);
+      const taskOpens = parseTaskOpens(journalText);
+      const answered = answeredFires(firedSession, taskOpens);
+      const cutoff = new Date(
+        now().getTime() - FIRED_FOR_WINDOW_HOURS * 3600_000,
+      ).toISOString();
+      const bareFireText = (fs: FiredSessionLine): string =>
+        `Bare fire: ${fs.node} ${fs.step} fired ${fs.ts} (task ${fs.task}) started a session that opened no task.`;
+      const unrecorded = firedSession.filter(
+        (fs) =>
+          fs.ts <= cutoff &&
+          !answered.has(`${fs.ts}|${fs.node}|${fs.step}|${fs.task}`) &&
+          !journalText.includes(bareFireText(fs)),
+      );
+      // One commit per fire, never a batch: the dedup above is a
+      // journal scan for the entry's own text, which only a commit
+      // whose note is that text (`addImprovementEntry`'s own event,
+      // as `improvement_add` already uses it) leaves behind for good
+      // — never only in `state.improvements`, which a later review
+      // empties once the entry closes.
+      for (const fs of unrecorded) {
+        await store().write(
+          `bare fire symptom recorded (${fs.node} ${fs.step})`,
+          (state) =>
+            addImprovementEntry(
+              state,
+              {
+                place: { node: fs.node },
+                text: bareFireText(fs),
+                source: "service",
+                session: "service",
+              },
+              timestamp(now),
+            ).event,
+        );
+      }
+    } catch (err) {
+      console.error("bare fire symptom recording failed:", describeError(err));
+    }
+  };
+
+  /** One of the service's own symptoms (P5-N113, criterion 6): a
+   * `task_close` call this tool call is about to answer with a
+   * refusal — `result.isError`, set by `toolError` whichever refusal
+   * returned it, an inline one or a thrown `NotFoundError` caught by
+   * `run`. A separate commit, after the refused one answered nothing
+   * (the refusal's own write committed nothing): never lets a failure
+   * here change what the caller already got. */
+  const recordRefusedTaskClose = async (
+    taskId: string,
+    message: string,
+  ): Promise<void> => {
+    try {
+      const read = await store().read();
+      const task = read.state?.tasks.find((t) => t.id === taskId);
+      const where = task ? `${task.node} (${task.step})` : "an unresolved node";
+      const text =
+        `task_close for ${taskId} on ${where} refused at ${timestamp(now)}: ${message}`.slice(
+          0,
+          IMPROVEMENT_TEXT_MAX_CHARS,
+        );
+      await store().write(
+        `refused task_close symptom recorded (${taskId})`,
+        (state) =>
+          addImprovementEntry(
+            state,
+            {
+              place: task ? { node: task.node } : { task: taskId },
+              text,
+              source: "service",
+              session: "service",
+            },
+            timestamp(now),
+          ).event,
+      );
+    } catch (err) {
+      console.error(
+        "refused task_close symptom recording failed:",
+        describeError(err),
+      );
+    }
   };
 
   /** Runs the triager check after a write a tool call just committed
@@ -1370,8 +1634,23 @@ export function registerStateTools(
             );
           // So a reviewer can read a verify claim's pull requests
           // again later in the run, for instance after waiting for
-          // checks, without reopening the task (P2-N087).
+          // checks, without reopening the task (P2-N087) — withheld
+          // exactly as the claim itself was, so the two never disagree
+          // (P6-N009, child A1).
           const verification = await verificationPullRequests(state, n, true);
+          const reviewSettings =
+            n.kind === "check"
+              ? await readReviewSettingsAt(read.sha)
+              : undefined;
+          const withholding = reviewSettings
+            ? await applyWithholding(
+                state,
+                n,
+                verification,
+                reviewSettings,
+                read.sha,
+              )
+            : undefined;
           return ok({
             ...base,
             node: {
@@ -1386,7 +1665,12 @@ export function registerStateTools(
                 .map((c) => c.id),
               tasks: state.tasks.filter((t) => t.node === n.id),
               decisions: state.decisions.filter((d) => d.node === n.id),
-              ...(verification ? { pullRequests: verification } : {}),
+              ...(verification
+                ? { pullRequests: withholding?.pullRequests ?? verification }
+                : {}),
+              ...(withholding?.criteria
+                ? { criteria: withholding.criteria }
+                : {}),
             },
           });
         }
@@ -1933,7 +2217,7 @@ export function registerStateTools(
                     );
                     const ensured = await ensureMerged(
                       pullRequests,
-                      pullRequestsOf(state, input.nodeId),
+                      mergeSetOf(state, input.nodeId),
                       undefined,
                       expectedHeads(state, input.nodeId),
                       supersededPullRequestsOf(state, input.nodeId),
@@ -2351,6 +2635,7 @@ export function registerStateTools(
     precomputedVerification?: PullRequestDetailsAnswer,
     outerFields: Record<string, unknown> = {},
     mergeRuleSetting?: MergeRule,
+    reviewSettings: ReviewSettings = DEFAULT_REVIEW_SETTINGS,
   ): Promise<Record<string, unknown>> {
     const classes = classifyAll(state);
     const byId = new Map(state.nodes.map((n) => [n.id, n]));
@@ -2363,6 +2648,14 @@ export function registerStateTools(
     const verification =
       precomputedVerification ??
       (await verificationPullRequests(state, node, includePullRequests));
+    // P6-N009, child A1: on, a `verify` claim carries the diff and the
+    // node's documents instead of the worker's own account. Off, as
+    // shipped (criterion 2), `withholding` is `undefined` and nothing
+    // below it changes a single field of P2-N087's answer.
+    const withholding =
+      step === "verify"
+        ? await applyWithholding(state, node, verification, reviewSettings, sha)
+        : undefined;
     // The claim's envelope (P2-N081 §2-3): everything below but `node`
     // is leaned, then reduced in a stated order only as far as the
     // answer budget still requires (never the node's own record).
@@ -2374,8 +2667,11 @@ export function registerStateTools(
         ? {
             checkNode: failed.id,
             failed: failed.hold!.reason,
-            pullRequests: pullRequestsOf(state, node.id),
-            note: "This is the rework of a failed verification. Fix what the verification names, on the same pull request, then close this task: the check node gets a new round.",
+            pullRequests: pullRequestsOf(state, node.id).map((ref) => ({
+              ref,
+              head: expectedHeads(state, node.id).get(ref)?.sha ?? null,
+            })),
+            note: "This is the rework of a failed verification. For each pull request above, branch from its head onto a branch named for this task, base the default branch, and name that pull request and what failed in the new one's description; the service marks the one you branched from superseded and closes it. Then close this task: the check node gets a new round.",
           }
         : null,
       ancestors: ancestorsOf(node, byId)
@@ -2406,7 +2702,15 @@ export function registerStateTools(
             ),
           }
         : {}),
-      ...(verification ? { pullRequests: verification } : {}),
+      ...(verification
+        ? { pullRequests: withholding?.pullRequests ?? verification }
+        : {}),
+      // `criteria` is child A1's own addition (specification, criterion
+      // 5): never present off (criterion 2), and bounded by its own cap
+      // alone, never P2-N081's envelope budget (criterion 9) — it is
+      // read here, in `fixedFields`, which the envelope's own reduction
+      // (`buildEnvelope` below) never touches.
+      ...(withholding?.criteria ? { criteria: withholding.criteria } : {}),
     };
     return {
       node: {
@@ -2422,7 +2726,14 @@ export function registerStateTools(
           : {}),
       },
       ...fixedFields,
-      ...buildEnvelope(state, node.id, fixedFields, undefined, outerFields),
+      ...buildEnvelope(
+        state,
+        node.id,
+        fixedFields,
+        undefined,
+        outerFields,
+        withholding?.extraTasks ?? [],
+      ),
     };
   }
 
@@ -2669,6 +2980,10 @@ export function registerStateTools(
               input.step === "verify"
                 ? await verificationPullRequests(state, node, true)
                 : undefined;
+            const reviewSettings =
+              input.step === "verify"
+                ? await readReviewSettingsAt(result.sha)
+                : DEFAULT_REVIEW_SETTINGS;
             return afterWrite(
               result,
               {
@@ -2695,6 +3010,7 @@ export function registerStateTools(
                     moved: done.moved,
                   },
                   await readMergeRuleSettingAt(result.sha),
+                  reviewSettings,
                 )),
                 ...(input.step === "verify"
                   ? ((await previewForVerify(
@@ -3133,8 +3449,8 @@ export function registerStateTools(
       },
     },
     async (input) =>
-      run(() =>
-        withIdempotency(
+      run(async () => {
+        const result = await withIdempotency(
           "task_close",
           input.idempotencyKey,
           input,
@@ -3218,6 +3534,12 @@ export function registerStateTools(
             // (P6-N006, child A2, criterion 5): named in the answer at
             // a blocked or needs-judgment close, never refusing it.
             let filesInsideAcceptanceCheck: string[] | undefined;
+            // The supersession (P2-N255): the earlier task this close's
+            // own pull request replaces, its pull request, and what
+            // GitHub's comment-and-close call answered, when it ran.
+            let supersedeTaskId: string | undefined;
+            let supersedePrRef: string | undefined;
+            let supersedeGithubError: string | undefined;
             const step = async (state: State): Promise<void> => {
               const task = state.tasks.find((t) => t.id === input.taskId);
               const headNode = state.nodes.find((n) => n.id === task?.node);
@@ -3346,6 +3668,50 @@ export function registerStateTools(
                     }
                   }
                 }
+                // The supersession (P2-N255): a pull request this
+                // close records on a node that already carries a
+                // different, unmerged, not-yet-superseded pull
+                // request from an earlier closed execute task in the
+                // same repository is marked superseded, in this
+                // close's own commit, and closed on GitHub with a
+                // comment naming the new one — the comment first, so
+                // the closed pull request shows why. A GitHub refusal
+                // there does not fail this close: the record stands,
+                // and the close's answer and the journal name what
+                // was refused.
+                if (prRef !== null) {
+                  const candidate = taskToSupersede(
+                    state,
+                    task.node,
+                    task.id,
+                    prRef,
+                  );
+                  if (candidate && candidate.pr !== null) {
+                    let candidateState: PullRequestState | undefined;
+                    try {
+                      candidateState = await pullRequests().get(candidate.pr);
+                    } catch {
+                      // Unreadable: left alone rather than guessed; a
+                      // later close on this node tries again.
+                      candidateState = undefined;
+                    }
+                    if (candidateState && !candidateState.merged) {
+                      supersedeTaskId = candidate.id;
+                      supersedePrRef = candidate.pr;
+                      if (candidateState.open) {
+                        try {
+                          await pullRequests().comment(
+                            candidate.pr,
+                            `Superseded by ${prRef} on ${headNode.id}.`,
+                          );
+                          await pullRequests().close(candidate.pr);
+                        } catch (err) {
+                          supersedeGithubError = describeError(err);
+                        }
+                      }
+                    }
+                  }
+                }
               }
               // A showcase path is read against the pull request's tree at
               // its head, before anything merges (P5-N056, criterion 1):
@@ -3405,7 +3771,7 @@ export function registerStateTools(
                   effectiveMergeRule(parent, mergeRuleSetting) ===
                     "owner-approves"
                 ) {
-                  const refs = pullRequestsOf(state, parent.id);
+                  const refs = mergeSetOf(state, parent.id);
                   if (refs.length > 0) {
                     alreadyMerged = true;
                     for (const ref of refs) {
@@ -3474,6 +3840,9 @@ export function registerStateTools(
                       ...(headAtClose === undefined
                         ? {}
                         : { ref: headAtClose }),
+                      ...(supersedeTaskId === undefined
+                        ? {}
+                        : { supersedes: supersedeTaskId }),
                       status: input.status as CloseInput["status"],
                     },
                     scopeAtBase,
@@ -3487,6 +3856,12 @@ export function registerStateTools(
                     closed.event.note += `; left out ${leftOut
                       .map((l) => `${l.ref} (superseded by ${l.replacedBy})`)
                       .join(", ")}`;
+                  }
+                  if (supersedePrRef !== undefined && closed.task.pr !== null) {
+                    closed.event.note += `; ${supersedePrRef} superseded by ${closed.task.pr}`;
+                    if (supersedeGithubError !== undefined) {
+                      closed.event.note += ` (could not close ${supersedePrRef} on GitHub: ${supersedeGithubError})`;
+                    }
                   }
                   return closed.event;
                 },
@@ -3544,13 +3919,36 @@ export function registerStateTools(
                 ...(filesInsideAcceptanceCheck !== undefined
                   ? { filesInsideAcceptanceCheck }
                   : {}),
+                ...(supersedePrRef !== undefined
+                  ? { supersededPullRequest: supersedePrRef }
+                  : {}),
+                ...(supersedeGithubError !== undefined
+                  ? { supersedeGithubError }
+                  : {}),
               },
               input.session,
               idempotencyFor("task_close", input.idempotencyKey, argsHash),
             );
           },
-        ),
-      ),
+        ).catch(async (err) => {
+          // Most refusals throw (`NotFoundError`, caught only by
+          // `run`'s own outer catch below); a few return `toolError`
+          // inline instead. `.catch` here, rather than a `try` around
+          // the whole body, records the symptom (P5-N113, criterion
+          // 6) for the thrown kind without reaching past this call's
+          // own result to do it, then lets `run` answer exactly the
+          // refusal it always has.
+          await recordRefusedTaskClose(input.taskId, describeError(err));
+          throw err;
+        });
+        if (result.isError) {
+          await recordRefusedTaskClose(
+            input.taskId,
+            result.content[0]?.text ?? "refused",
+          );
+        }
+        return result;
+      }),
   );
 
   /** At most this many nodes `merge_rule_check` examines a pass
@@ -3635,7 +4033,7 @@ export function registerStateTools(
             stillHeld.push(nodeId);
             continue;
           }
-          const refs = pullRequestsOf(read.state, nodeId);
+          const refs = mergeSetOf(read.state, nodeId);
           let allMerged = refs.length > 0;
           for (const ref of refs) {
             // F7: reads each ref's own state directly, never
@@ -3810,6 +4208,102 @@ export function registerStateTools(
               { entry: entryId },
               input.session,
               idempotencyFor("improvement_add", input.idempotencyKey, argsHash),
+            );
+          },
+        ),
+      ),
+  );
+
+  server.registerTool(
+    "improvement_group",
+    {
+      title: "Group improvement entries by cause",
+      description:
+        "Groups open improvement entries under one cause — a slug with a " +
+        "one-line reason, worked out by the calling session, never by " +
+        "this service (CLAUDE.md, Conventions: no model inference here). " +
+        "Once a cause has two or more open entries, or one whose place " +
+        "stopped a task, it gets exactly one proposed node — identified, " +
+        "start: approve, under improve.causeParent — reusing the node an " +
+        "earlier call already proposed for the same cause; absent " +
+        "causeParent, no node is proposed and the answer says so " +
+        "(causeParentMissing). A task-stopping entry also answers " +
+        "reviewDueNow and appends a review-due journal line. Refuses " +
+        "naming the entry when one is not open, or is already grouped " +
+        "under a different cause. Needs no open task and no " +
+        "ownerInstruction: the service's own act on its own list, as " +
+        "improvement_add is. Meant for the triager's own hourly " +
+        "Schedule-triggered session.",
+      inputSchema: {
+        entryIds: z
+          .array(
+            z
+              .string()
+              .regex(/^IE-\d+$/, "an improvement entry identifier, IE-<n>"),
+          )
+          .min(1)
+          .describe(
+            "The open entries the triager read the same way this hour.",
+          ),
+        cause: z
+          .string()
+          .regex(IMPROVEMENT_CAUSE, "a cause slug, lowercase and hyphenated"),
+        reason: z.string().min(1).max(IMPROVEMENT_CAUSE_REASON_MAX_CHARS),
+        session: z
+          .string()
+          .min(1)
+          .describe(
+            "Who is writing: the session's own name, recorded in the journal.",
+          ),
+        idempotencyKey: idempotencyField,
+      },
+    },
+    async (input) =>
+      run(() =>
+        withIdempotency(
+          "improvement_group",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            const settings = await improveSettings();
+            let groupResult: ImprovementGroupResult | undefined;
+            const result = await store().write("improvement group", (state) => {
+              const grouped = groupImprovementEntries(state, {
+                entryIds: input.entryIds,
+                cause: input.cause,
+                reason: input.reason,
+                causeParent: settings.causeParent,
+                session: input.session,
+              });
+              groupResult = grouped.result;
+              return grouped.event;
+            });
+            if (groupResult!.reviewDueNow) {
+              try {
+                await store().appendJournalLine(
+                  `review due now: ${groupResult!.cause}`,
+                  () =>
+                    JSON.stringify({
+                      ts: timestamp(now),
+                      event: "review-due",
+                      cause: groupResult!.cause,
+                      node: groupResult!.node,
+                      entries: groupResult!.entries,
+                    }),
+                );
+              } catch (err) {
+                console.error("review-due append failed:", describeError(err));
+              }
+            }
+            return afterWrite(
+              result,
+              { ...groupResult },
+              input.session,
+              idempotencyFor(
+                "improvement_group",
+                input.idempotencyKey,
+                argsHash,
+              ),
             );
           },
         ),
@@ -4165,6 +4659,66 @@ export function registerStateTools(
   );
 
   server.registerTool(
+    "line_order_set",
+    {
+      title: "Set the order the plan lines are shown in",
+      description:
+        "Sets the whole order the lines are shown in docs/plan.md's rendering " +
+        "and the view's node tree, replacing whatever order stood before, and " +
+        "commits. A line this list omits is shown after every line it names, " +
+        "in ascending numeric order among the omitted; with no lineOrder ever " +
+        "set, every line sorts in ascending numeric order. The order changes " +
+        "only by this call: a node being added, finished or re-read never " +
+        "reorders it. `reason` should say what made the order change before. " +
+        "Refused without the open task it names, unless it carries " +
+        "ownerInstruction. " +
+        WARNINGS_NOTE,
+      inputSchema: {
+        order: lineOrderField.describe(
+          "The lines' new order, each a plan line such as P5, no duplicate. " +
+            "A line this list omits sorts after every line it names.",
+        ),
+        reason: z
+          .string()
+          .min(1)
+          .describe(
+            "Why, and what made the order change before; goes in the commit " +
+              "and the journal.",
+          ),
+        ...authorityFields,
+        session: sessionField,
+        idempotencyKey: idempotencyField,
+      },
+    },
+    async (input) =>
+      run(() =>
+        withIdempotency(
+          "line_order_set",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            let order: unknown;
+            const result = await guardedWrite(
+              input,
+              "line order set",
+              (state) => {
+                const set = setLineOrder(state, input);
+                order = set.order;
+                return set.event;
+              },
+            );
+            return afterWrite(
+              result,
+              { order },
+              input.session,
+              idempotencyFor("line_order_set", input.idempotencyKey, argsHash),
+            );
+          },
+        ),
+      ),
+  );
+
+  server.registerTool(
     "decision_open",
     {
       title: "Open a decision",
@@ -4445,7 +4999,7 @@ export function registerStateTools(
                   );
                   const ensured = await ensureMerged(
                     pullRequests,
-                    pullRequestsOf(state, nodeId),
+                    mergeSetOf(state, nodeId),
                     undefined,
                     expectedHeads(state, nodeId),
                     supersededPullRequestsOf(state, nodeId),

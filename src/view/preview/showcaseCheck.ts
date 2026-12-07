@@ -127,6 +127,14 @@ class FixedPullRequests implements PullRequests {
   async defaultBranch(): Promise<string> {
     throw new Error("not used by this check");
   }
+
+  async comment(): Promise<void> {
+    throw new Error("not used by this check");
+  }
+
+  async close(): Promise<void> {
+    throw new Error("not used by this check");
+  }
 }
 
 /** Raw bytes by `owner/repo@sha:path`, binary-safe — never decoded as

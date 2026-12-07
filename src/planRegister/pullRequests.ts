@@ -86,14 +86,34 @@ export interface PullRequests {
   /** The default branch of `repo`, `owner/name` (the specification's
    * "The GitHub reads"). Throws when GitHub cannot be read. */
   defaultBranch(repo: string): Promise<string>;
+  /** Posts one comment on `ref` (P2-N255, the superseded pull
+   * request): the App's `Pull requests: Read and write` permission,
+   * the same grant `merge` uses. Throws when GitHub refuses it. */
+  comment(ref: string, body: string): Promise<void>;
+  /** Closes `ref` without merging (P2-N255, the superseded pull
+   * request): the same grant `comment` uses. Throws when GitHub
+   * refuses it. */
+  close(ref: string): Promise<void>;
 }
 
 /** One file an execute close's pull request changed (the
  * specification, The GitHub reads): `previousFilename` is set only
- * for a rename, which touches both paths. */
+ * for a rename, which touches both paths. `status`, `additions`,
+ * `deletions` and `patch` are GitHub's own, read the same call
+ * (P6-N009, child A1, "The files"): optional, since every caller
+ * before that node named only `filename` and `previousFilename`. */
 export interface ChangedFile {
   filename: string;
   previousFilename?: string;
+  /** GitHub's own: `added`, `removed`, `modified`, `renamed`,
+   * `copied`, `changed` or `unchanged`. */
+  status?: string;
+  additions?: number;
+  deletions?: number;
+  /** The unified diff hunks for this file alone, with no `diff --git`
+   * header; absent for a binary file or one GitHub does not compute a
+   * patch for (too large, or a pure rename with no content change). */
+  patch?: string;
 }
 
 /** The endpoint's own cap on a pull request's changed files (the
@@ -605,13 +625,22 @@ export class GithubAppPullRequests implements PullRequests {
       const body = (await res.json()) as Array<{
         filename: string;
         previous_filename?: string;
+        status: string;
+        additions: number;
+        deletions: number;
+        patch?: string;
       }>;
       for (const f of body) {
-        out.push(
-          f.previous_filename !== undefined
-            ? { filename: f.filename, previousFilename: f.previous_filename }
-            : { filename: f.filename },
-        );
+        out.push({
+          filename: f.filename,
+          ...(f.previous_filename !== undefined
+            ? { previousFilename: f.previous_filename }
+            : {}),
+          status: f.status,
+          additions: f.additions,
+          deletions: f.deletions,
+          ...(f.patch !== undefined ? { patch: f.patch } : {}),
+        });
       }
       if (out.length > MAX_CHANGED_FILES) {
         throw new PullRequestError(
@@ -623,6 +652,30 @@ export class GithubAppPullRequests implements PullRequests {
       if (body.length < 100) break;
     }
     return out;
+  }
+
+  async comment(ref: string, body: string): Promise<void> {
+    const p = parsePullRequestRef(ref);
+    if (!p)
+      throw new PullRequestError(`${ref} is not owner/repo#number`, 400, "");
+    const res = await this.call(
+      "POST",
+      `/repos/${p.owner}/${p.repo}/issues/${p.number}/comments`,
+      { body },
+    );
+    if (!res.ok) return this.fail(`could not comment on ${ref}`, res);
+  }
+
+  async close(ref: string): Promise<void> {
+    const p = parsePullRequestRef(ref);
+    if (!p)
+      throw new PullRequestError(`${ref} is not owner/repo#number`, 400, "");
+    const res = await this.call(
+      "PATCH",
+      `/repos/${p.owner}/${p.repo}/pulls/${p.number}`,
+      { state: "closed" },
+    );
+    if (!res.ok) return this.fail(`could not close ${ref}`, res);
   }
 }
 

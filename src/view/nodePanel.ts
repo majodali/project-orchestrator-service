@@ -72,6 +72,7 @@ import type {
 import {
   decisionDiscussForm,
   decisionForm,
+  decisionNoticeForm,
   decisionRerunForms,
   nodeActionForms,
 } from "./actions.js";
@@ -266,6 +267,7 @@ function openDecisionRow(
       showcaseLink,
     ),
     decisionForm(d, owner, repo),
+    decisionNoticeForm(d, owner, repo),
     "</details>",
     "</li>",
   ].join("\n");

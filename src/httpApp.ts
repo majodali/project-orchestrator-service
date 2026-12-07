@@ -51,6 +51,9 @@ import { createMcpServer } from "./mcpServer.js";
 import type { CreateMcpServerOptions } from "./mcpServer.js";
 import { findProject, loadProjectList } from "./projects.js";
 import type { Project } from "./projects.js";
+import { defaultStoreForProject } from "./stateTools.js";
+import { addImprovementEntry } from "./model/loop.js";
+import { NODE_ID } from "./model/schema.js";
 import { getServiceIdentity } from "./serviceInfo.js";
 import type { InvokedQualifierInfo } from "./serviceInfo.js";
 import { describeLastSeenGithubRateLimit } from "./planRegister/defaultFetcher.js";
@@ -77,6 +80,81 @@ export interface CreateAppOptions {
   /** Test-only: the webhook route's project list, marker and secret
    * (src/webhook/route.ts). */
   webhook?: WebhookOptions;
+}
+
+/** What a `tools/call` request named, for naming the service's own
+ * symptom of an error that escaped it (P5-N113, criterion 6). */
+export interface ToolCallInfo {
+  tool?: string;
+  nodeId?: string;
+  taskId?: string;
+  step?: string;
+}
+
+/** Peeks at a `tools/call` request's tool name and a few common
+ * identifying arguments, from a clone of its body so
+ * `transport.handleRequest` still reads the original in full: never
+ * more than a best guess, for naming a symptom, never for anything
+ * the MCP protocol itself answers. `{}` for anything else, or a body
+ * that fails to parse as JSON. */
+export async function peekToolCall(req: Request): Promise<ToolCallInfo> {
+  try {
+    const body = (await req.clone().json()) as {
+      method?: unknown;
+      params?: { name?: unknown; arguments?: Record<string, unknown> };
+    };
+    if (body?.method !== "tools/call") return {};
+    const args = body.params?.arguments ?? {};
+    return {
+      tool:
+        typeof body.params?.name === "string" ? body.params.name : undefined,
+      nodeId: typeof args.nodeId === "string" ? args.nodeId : undefined,
+      taskId: typeof args.taskId === "string" ? args.taskId : undefined,
+      step: typeof args.step === "string" ? args.step : undefined,
+    };
+  } catch {
+    return {};
+  }
+}
+
+/** Builds the service's own symptom entry (P5-N113, criterion 6) for
+ * an error that escaped every registered tool's own handling and
+ * reached the transport: pure, so the place and text it picks are
+ * tested without a store, a transport or a project. `place` prefers
+ * the node, then the task, `peekToolCall` read, falling back to the
+ * tool's own name, or "mcp" with none. */
+export function buildUnhandledErrorEntry(
+  info: ToolCallInfo,
+  err: unknown,
+  now: () => Date = () => new Date(),
+): {
+  place: { node: string } | { task: string } | { tool: string };
+  text: string;
+  at: string;
+} {
+  const at = now().toISOString();
+  const where = info.tool
+    ? `${info.tool}${
+        info.nodeId
+          ? ` on ${info.nodeId}`
+          : info.taskId
+            ? ` on ${info.taskId}`
+            : ""
+      }${info.step ? ` (${info.step})` : ""}`
+    : "an MCP call";
+  const message = err instanceof Error ? err.message : String(err);
+  const text =
+    `Unhandled error: ${where} at ${at} answered the caller a generic failure instead of a refusal: ${message}`.slice(
+      0,
+      240,
+    );
+  const place =
+    info.nodeId && NODE_ID.test(info.nodeId)
+      ? { node: info.nodeId }
+      : info.taskId && /^T\d{3,}$/.test(info.taskId)
+        ? { task: info.taskId }
+        : { tool: info.tool ?? "mcp" };
+  return { place, text, at };
 }
 
 /** The invoked Lambda qualifier, for `service_identity`; undefined
@@ -156,6 +234,37 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     return project;
   }
 
+  /** One of the service's own symptoms (P5-N113, criterion 6): an
+   * error that escaped every registered tool's own handling (which
+   * answers every refusal and every other thrown error alike as a
+   * structured tool result, never this) and reached the transport,
+   * answered to the caller as a generic failure. Recorded against the
+   * project the call named, naming whatever `peekToolCall` could read
+   * of the call, and the time. Never lets a failure here change what
+   * the caller already got: logged and swallowed, the same guarantee
+   * every post-commit check in `src/stateTools.ts` gives the write it
+   * follows. */
+  async function recordUnhandledError(
+    project: Project,
+    info: ToolCallInfo,
+    err: unknown,
+  ): Promise<void> {
+    try {
+      const { place, text, at } = buildUnhandledErrorEntry(info, err);
+      await defaultStoreForProject(project).write(
+        `unhandled error symptom recorded (${info.tool ?? "unknown"})`,
+        (state) =>
+          addImprovementEntry(
+            state,
+            { place, text, source: "service", session: "service" },
+            at,
+          ).event,
+      );
+    } catch (recordErr) {
+      console.error("unhandled error symptom recording failed:", recordErr);
+    }
+  }
+
   async function handleMcp(
     c: Context,
     params: { owner: string; repo: string },
@@ -176,9 +285,13 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       getRemainingTimeMs: remainingTimeMs(c),
       project: resolved,
     });
+    const toolCallInfo = await peekToolCall(c.req.raw);
     await server.connect(transport);
     try {
       return await transport.handleRequest(c.req.raw);
+    } catch (err) {
+      await recordUnhandledError(resolved, toolCallInfo, err);
+      throw err;
     } finally {
       await transport.close();
       await server.close();
