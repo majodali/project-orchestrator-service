@@ -170,6 +170,45 @@ describe("processMirrorBatch", () => {
     expect(item!.lastMirroredSha).toBe(repo.commits[0]!.sha);
   });
 
+  it("commits a stored payload's review-round file beside the state and its renderings (this node, P2-N195, '3 yes')", async () => {
+    const table = new FakeVersionTable();
+    table.items.set(PROJECT, {
+      version: 1,
+      mirroredVersion: 0,
+      lastMirroredSha: null,
+      currentKey: `state/${PROJECT}/1.json`,
+    });
+    const objects = new FakeVersionObjectStore();
+    const reportFile = {
+      path: "orchestration/reviews/P1-N001/1-T001.md",
+      content: "Verified node: P1-N001\nStatus: closed\n",
+    };
+    await objects.putVersion(
+      OWNER,
+      REPO,
+      1,
+      JSON.stringify({ ...heldPayload(1), reportFile }),
+    );
+    const repo = repoWithJournal();
+    const deps: MirrorDeps = {
+      table,
+      objects,
+      git: {
+        readerFor: () => repo,
+        writerFor: () => repo,
+        comparerFor: () => new FakeCommitComparer(repo),
+      },
+      visibility: new FakeMirrorVisibility(),
+    };
+
+    const result = await processMirrorBatch([record()], deps);
+
+    expect(result.batchItemFailures).toEqual([]);
+    expect(repo.commits).toHaveLength(1);
+    const files = repo.commits[0]!.files;
+    expect(files.get(reportFile.path)).toBe(reportFile.content);
+  });
+
   it("criterion 12: a commit whose first attempts fail is retried with the explicit backoff, and eventually succeeds", async () => {
     const table = new FakeVersionTable();
     table.items.set(PROJECT, {

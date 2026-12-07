@@ -898,6 +898,7 @@ export class StateStore {
       journalPath,
       journalLine: line,
       message,
+      ...(event.reportFile ? { reportFile: event.reportFile } : {}),
     });
     await this.writeMarker(baseSha, version);
 
