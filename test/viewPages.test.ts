@@ -796,11 +796,11 @@ describe("the plan page's deployment-wait section (P5-N096 child A; D601)", () =
     expect(lines[0]).toContain("operations");
     expect(lines[0]).toContain(DEPLOY_SHA.slice(0, 7));
     expect(lines[0]).toContain("waiting 1d2h");
-    // No newTab here, as the tree page's own merge-watch-failed
-    // section has none either; a node's own page is where P5-N089
-    // criterion 1 applies (nodePage.ts passes newTab explicitly).
+    // Criterion 12 requires the run link to open in a new tab with
+    // rel="noopener", unlike the tree page's own merge-watch-failed
+    // section, which carries no such requirement.
     expect(html).toContain(
-      `href="https://github.com/${DEPLOY_REPO}/actions/runs/${DEPLOY_RUN_ID}">review the run</a>`,
+      `href="https://github.com/${DEPLOY_REPO}/actions/runs/${DEPLOY_RUN_ID}" target="_blank" rel="noopener">review the run</a>`,
     );
     const headerEnd = html.indexOf("</header>");
     const sectionAt = html.indexOf("data-deployment-waits");
