@@ -1449,7 +1449,7 @@ describe("GithubAppPullRequests", () => {
 });
 
 describe("what a session is told", () => {
-  it("sends the loop's protocol as the server's instructions, and lists thirty-five tools", async () => {
+  it("sends the loop's protocol as the server's instructions, and lists thirty-six tools", async () => {
     const app = appOver(repoWith(plan()));
     const init = await rpc(app, "initialize", {
       protocolVersion: "2025-03-26",
@@ -1468,7 +1468,7 @@ describe("what a session is told", () => {
       expect(SERVER_INSTRUCTIONS).toContain(word);
     }
     const tools = await rpc(app, "tools/list", {});
-    expect((tools.result.tools as unknown[]).length).toBe(35);
+    expect((tools.result.tools as unknown[]).length).toBe(36);
   });
 });
 
@@ -1987,7 +1987,7 @@ describe("review_due_check (P5-N101, child 6)", () => {
       stage: "specified",
       nextStep: "execute",
     });
-    expect(added.criteria).toHaveLength(4);
+    expect(added.criteria).toHaveLength(5);
     expect(checkState(s).findings).toEqual([]);
     expect(isCanonical(repo)).toBe(true);
   });
