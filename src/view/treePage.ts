@@ -224,16 +224,22 @@ export interface Below {
   quasi: number;
 }
 
-/** One node's own counts, itself only, no subtree. */
+/** One node's own counts, itself only, no subtree. `waitingNodeIds`
+ * reuses the "owner" count and mark for a node a standing deployment
+ * wait's head commit matches (P5-N096 child B, D592): not a seventh
+ * class, derived in the view beside the node's own class, so a `done`
+ * node this set names still counts here exactly as a `gated` one
+ * would. */
 export function ownBelow(
   n: Node,
   classes: Map<string, NodeClass>,
   openDecisions: Map<string, Decision[]>,
   quasi: Set<string>,
+  waitingNodeIds: ReadonlySet<string> = new Set(),
 ): Below {
   const cls = classes.get(n.id);
   return {
-    owner: cls === "gated" ? 1 : 0,
+    owner: cls === "gated" || waitingNodeIds.has(n.id) ? 1 : 0,
     inFlight: cls === "in-flight" ? 1 : 0,
     decisions: openDecisions.get(n.id)?.length ?? 0,
     actionable: cls === "actionable" ? 1 : 0,
@@ -246,11 +252,12 @@ export function countBelow(
   classes: Map<string, NodeClass>,
   openDecisions: Map<string, Decision[]>,
   quasi: Set<string>,
+  waitingNodeIds: ReadonlySet<string> = new Set(),
 ): Map<string, Below> {
   const children = childrenOf(state);
   const out = new Map<string, Below>();
   const visit = (n: Node): Below => {
-    const own = ownBelow(n, classes, openDecisions, quasi);
+    const own = ownBelow(n, classes, openDecisions, quasi, waitingNodeIds);
     for (const c of children.get(n.id) ?? []) {
       const b = visit(c);
       own.owner += b.owner;
@@ -305,9 +312,16 @@ export function defaultShownCount(
   openDecisions: Map<string, Decision[]>,
   quasi: Set<string>,
   mode: OpenMode,
+  waitingNodeIds: ReadonlySet<string> = new Set(),
 ): number {
   const children = childrenOf(state);
-  const below = countBelow(state, classes, openDecisions, quasi);
+  const below = countBelow(
+    state,
+    classes,
+    openDecisions,
+    quasi,
+    waitingNodeIds,
+  );
   let count = 0;
   const visit = (n: Node, depth: number, ancestorsOpen: boolean): void => {
     if (ancestorsOpen) count++;
@@ -471,17 +485,24 @@ function renderTree(
   fullState: State,
   fullById: Map<string, Node>,
   openTasks: Map<string, string[]>,
+  waitingNodeIds: ReadonlySet<string> = new Set(),
 ): string {
   const children = childrenOf(state);
   const byId = nodesById(state);
-  const below = countBelow(state, classes, openDecisions, quasi);
+  const below = countBelow(
+    state,
+    classes,
+    openDecisions,
+    quasi,
+    waitingNodeIds,
+  );
   const bars = descendantMarkCounts(state, classes);
   const isOpen = (n: Node, depth: number): boolean =>
     isDefaultOpen(n, depth, mode, below);
   const visit = (n: Node, depth: number): string => {
     const kids = children.get(n.id) ?? [];
     const cls = classes.get(n.id)!;
-    const own = ownBelow(n, classes, openDecisions, quasi);
+    const own = ownBelow(n, classes, openDecisions, quasi, waitingNodeIds);
     const attention = needsAttention(own) ? " attention" : "";
     // A check child hidden from this filtered `state` still carries
     // the node's own verification status (node P5-N100, criterion 1):
@@ -631,6 +652,23 @@ function nodesOfClass(
   );
 }
 
+/** The "needs you" chip's own nodes (P5-N096 child B, D592): every
+ * `gated` node, plus any node — of whatever class, typically `done` —
+ * a standing deployment wait's head commit matches, reusing the mark
+ * rather than adding to it. The chip's count and its dropdown list
+ * both come from this same set, so the two never disagree. */
+function ownerAttentionNodes(
+  state: State,
+  classes: Map<string, NodeClass>,
+  waitingNodeIds: ReadonlySet<string>,
+): Node[] {
+  return state.nodes.filter(
+    (n) =>
+      n.kind !== "check" &&
+      (classes.get(n.id) === "gated" || waitingNodeIds.has(n.id)),
+  );
+}
+
 /** One chip's dropdown (node P5-N090, criteria 1 to 3): every node it
  * counts, by badge, title and id; `data-chip-select`, picked up by
  * `./appScript.ts`'s own handler, not the tree's `[data-select]`, so a
@@ -655,14 +693,17 @@ function chipList(
  * (the specification's contract: existing attributes keep their
  * names), and now each opening its own dropdown list (node P5-N090)
  * rather than sitting display-only. */
-function statusChips(state: State, classes: Map<string, NodeClass>): string {
+function statusChips(
+  state: State,
+  classes: Map<string, NodeClass>,
+  waitingNodeIds: ReadonlySet<string> = new Set(),
+): string {
   const chip = (
     status: string,
     attr: string,
-    cls: NodeClass,
+    nodes: Node[],
     label: string,
   ): string => {
-    const nodes = nodesOfClass(state, classes, cls);
     const n = nodes.length;
     return [
       '<div class="chip-wrap" data-chip-wrap>',
@@ -673,10 +714,30 @@ function statusChips(state: State, classes: Map<string, NodeClass>): string {
   };
   return [
     '<div class="chips" data-chips>',
-    chip("owner", "data-count-owner", "gated", "needs you"),
-    chip("blocked", "data-count-blocked", "blocked", "blocked"),
-    chip("flight", "data-count-flight", "in-flight", "running"),
-    chip("ready", "data-count-ready", "actionable", "ready"),
+    chip(
+      "owner",
+      "data-count-owner",
+      ownerAttentionNodes(state, classes, waitingNodeIds),
+      "needs you",
+    ),
+    chip(
+      "blocked",
+      "data-count-blocked",
+      nodesOfClass(state, classes, "blocked"),
+      "blocked",
+    ),
+    chip(
+      "flight",
+      "data-count-flight",
+      nodesOfClass(state, classes, "in-flight"),
+      "running",
+    ),
+    chip(
+      "ready",
+      "data-count-ready",
+      nodesOfClass(state, classes, "actionable"),
+      "ready",
+    ),
     "</div>",
   ].join("");
 }
@@ -713,11 +774,12 @@ function bandOne(
   commit: PageCommit,
   projects: readonly Project[],
   selfPath: string,
+  waitingNodeIds: ReadonlySet<string> = new Set(),
 ): string {
   return [
     '<div class="band1" data-band="project">',
     projectSelect(projects, commit),
-    statusChips(state, classes),
+    statusChips(state, classes, waitingNodeIds),
     provenanceControl(commit, selfPath),
     "</div>",
   ].join("\n");
@@ -886,8 +948,17 @@ export function renderTreePage(
       .filter((n) => recentlyFinishedKind(n, state, nowMs) === "questioned")
       .map((n) => n.id),
   );
+  // Reuses the "needs you" mark and count for the node a standing
+  // deployment wait's head commit matches (P5-N096 child B, D592):
+  // derived here from the journal's open waits, beside the node's own
+  // class — no addition to NodeClass, no state.json write.
+  const waitingNodeIds = new Set(
+    deploymentWaits
+      .filter((w): w is typeof w & { node: string } => w.node !== null)
+      .map((w) => w.node),
+  );
   const totalAttention = state.nodes.filter((n) =>
-    needsAttention(ownBelow(n, classes, openDecisions, quasi)),
+    needsAttention(ownBelow(n, classes, openDecisions, quasi, waitingNodeIds)),
   ).length;
   const shownDefault = defaultShownCount(
     state,
@@ -895,9 +966,10 @@ export function renderTreePage(
     openDecisions,
     quasi,
     mode,
+    waitingNodeIds,
   );
   const body: string[] = [
-    bandOne(state, classes, commit, projects, selfPath),
+    bandOne(state, classes, commit, projects, selfPath, waitingNodeIds),
     bandTwo(state, classes, nowMs, commit, errorCount24h),
     failedWatchesSection(failedWatches, commit),
     deploymentWaitsSection(deploymentWaits, commit, nowMs, true),
@@ -919,6 +991,7 @@ export function renderTreePage(
       read.state,
       fullById,
       openTaskByNode(read.state),
+      waitingNodeIds,
     ),
     searchIndexAttr(read.state, fullById),
     problemsSection(read.findings),
@@ -932,7 +1005,7 @@ export function renderTreePage(
     // check node still names a real node to link to. `data-changed-
     // since-base` is the same scheme (X2) for the SHA the script
     // keeps in `localStorage` (D224).
-    `<aside data-node-panel data-panel-base="${escapeHtml(nodePanelBasePath(commit.owner, commit.repo))}" data-changed-since-base="${escapeHtml(changedSinceBasePath(commit.owner, commit.repo))}">${renderOwnerQueue(read.state)}</aside>`,
+    `<aside data-node-panel data-panel-base="${escapeHtml(nodePanelBasePath(commit.owner, commit.repo))}" data-changed-since-base="${escapeHtml(changedSinceBasePath(commit.owner, commit.repo))}">${renderOwnerQueue(read.state, deploymentWaits)}</aside>`,
     "</div>",
     "</main>",
   ];

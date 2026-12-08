@@ -67,6 +67,7 @@ export function buildSkeleton(
   sha: string,
   fetchedAt: string,
   nowMs: number,
+  waitingNodeIds: ReadonlySet<string> = new Set(),
 ): Skeleton {
   const shown = shownNodes(state);
   const shownState: State = { ...state, nodes: shown };
@@ -79,7 +80,13 @@ export function buildSkeleton(
       .filter((n) => recentlyFinished(n, shownState, nowMs))
       .map((n) => n.id),
   );
-  const below = countBelow(shownState, classes, openDecisions, quasi);
+  const below = countBelow(
+    shownState,
+    classes,
+    openDecisions,
+    quasi,
+    waitingNodeIds,
+  );
   const openTasks = openTaskByNode(state);
   const nodes: SkeletonNode[] = shown.map((n) => ({
     id: n.id,
@@ -92,7 +99,7 @@ export function buildSkeleton(
     status: classes.get(n.id)!,
     quasiKind: recentlyFinishedKind(n, shownState, nowMs),
     verifyStatus: verificationStatusOf(n, state, fullById, openTasks),
-    own: ownBelow(n, classes, openDecisions, quasi),
+    own: ownBelow(n, classes, openDecisions, quasi, waitingNodeIds),
     below: below.get(n.id)!,
   }));
   return { sha, fetchedAt, nodes };

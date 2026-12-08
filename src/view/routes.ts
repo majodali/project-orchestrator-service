@@ -1236,6 +1236,19 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     return openFailedWatches(journalText, state.decisions);
   }
 
+  /** The nodes a standing deployment wait's head commit matches
+   * (P5-N096 child B, D592): every `merge-watch` line's own node,
+   * open or closed, named by an open `deployment-wait` line's sha —
+   * fed to `buildSkeleton` and the tree page so the needs-you mark and
+   * count reuse, rather than add to, the node's own class. */
+  function waitingNodeIdsFrom(journalText: string | null): Set<string> {
+    if (journalText === null) return new Set();
+    const ids = openWaitsFromJournal(journalText)
+      .filter((w): w is typeof w & { node: string } => w.node !== null)
+      .map((w) => w.node);
+    return new Set(ids);
+  }
+
   /** A node's own live watches (P5-N043, criterion 11), from the same
    * journal text `failedWatchesFrom` already read for this page (one
    * read, not two, since `readJournalTextOf`'s own cache does not
@@ -1857,7 +1870,14 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     // 4), an open task's quiet badge (P2-N211, criterion 3), or a
     // currently offered step's own firing, the node's or its check
     // child's (node P5-N100, criterion 3): skipped, with no extra
-    // round trip, when none of those apply.
+    // round trip, when none of those apply. A standing deployment
+    // wait's own line on this node's panel (P5-N096 child B, criterion
+    // 2) rides on the same read: best-effort where none of the above
+    // already pays for it, since adding a read for that alone would
+    // cost every `done` node a round trip most never need. The node's
+    // own full page (below) and the owner's queue (../treePage.ts)
+    // always carry the line regardless, reading the journal
+    // unconditionally.
     const hasOpenDecisions = state.decisions.some(
       (d) => d.node === node.id && d.chosen === null,
     );
@@ -1997,8 +2017,20 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     if (state === null) {
       return c.json({ sha: page.sha, fetchedAt: page.fetchedAt, nodes: [] });
     }
+    // Read through the same SHA-keyed cache the page load already
+    // filled at this commit (P5-N096 child B): a background poll at an
+    // unchanged SHA costs no new read, so the live patch (node P5-N037)
+    // keeps the needs-you mark and count in step with a standing wait.
+    const journalText = await readJournalTextOf(source, page);
+    const waitingNodeIds = waitingNodeIdsFrom(journalText);
     return c.json(
-      buildSkeleton(state, page.sha, page.fetchedAt, now().getTime()),
+      buildSkeleton(
+        state,
+        page.sha,
+        page.fetchedAt,
+        now().getTime(),
+        waitingNodeIds,
+      ),
     );
   });
 
@@ -2141,7 +2173,13 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     // gate needs (P6-N011, criterion 4), an open task to show a quiet
     // badge for (P2-N211, criterion 3), or a currently offered step's
     // own firing, the node's or its check child's (node P5-N100,
-    // criterion 3).
+    // criterion 3). The `tree` fragment below is patched from whatever
+    // this read answers: a wait-matched node outside this one's own
+    // reasons can go momentarily unmarked in the DOM until the next
+    // background poll of `/api/tree` (which always reads the journal)
+    // corrects it — a bounded staleness preferred over paying a round
+    // trip on every write for a deployment wait most writes have
+    // nothing to do with (P5-N096 child B).
     const hasOpenDecisions =
       node !== undefined &&
       state.decisions.some((d) => d.node === node.id && d.chosen === null);
@@ -2176,6 +2214,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
             }
           })()
         : null;
+    const waitingNodeIds = waitingNodeIdsFrom(journalText);
     // No taskLivenessSettings read here, unlike the two GET routes
     // above (specification §9: "routes.ts already reads the
     // settings"): this answer's own commit is new, so reading it
@@ -2215,7 +2254,13 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
               : [],
           )
         : null,
-      tree: buildSkeleton(state, result.sha, fetchedAt, now().getTime()),
+      tree: buildSkeleton(
+        state,
+        result.sha,
+        fetchedAt,
+        now().getTime(),
+        waitingNodeIds,
+      ),
     });
   }
 
