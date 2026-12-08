@@ -231,6 +231,41 @@ Parameters:
       every deploy; needs no read-back protection. See the comment
       above this parameter for why.
 
+  # node P2-N290 — the owner's custom domain, added at the owner's
+  # instruction ("The domain will be orchestrator.collab-build.net").
+  # Both default to "" (the HasDomain condition below is then false and
+  # the four domain resources it gates do not exist), passed only when
+  # set by scripts/deploy.sh from DOMAIN_NAME and HOSTED_ZONE_ID, the
+  # same optional-override pattern HeldState above uses; preview.yml
+  # sets neither, so the preview stack never declares a domain. Neither
+  # value is a secret.
+  DomainName:
+    Type: String
+    Default: ""
+    Description: >
+      The custom domain the HTTP API, the view and the MCP endpoint
+      answer at when set (node P2-N290) — e.g.
+      orchestrator.collab-build.net. Empty leaves every resource the
+      HasDomain condition gates out of the stack; the execute-api
+      address keeps working either way (DisableExecuteApiEndpoint is
+      never set).
+
+  HostedZoneId:
+    Type: String
+    Default: ""
+    Description: >
+      The Route 53 hosted zone id that hosts DomainName (node P2-N290).
+      Empty along with DomainName leaves the domain resources out of
+      the stack; CloudFormation validates the certificate and creates
+      the alias record through this zone.
+
+Conditions:
+  # node P2-N290 — true only once the owner sets DomainName; gates the
+  # certificate, the API Gateway domain name, its mapping and the
+  # Route 53 alias record below, so an unset DomainName changes nothing
+  # about this stack (criterion 4).
+  HasDomain: !Not [!Equals [!Ref DomainName, ""]]
+
 Globals:
   Function:
     Runtime: nodejs22.x
@@ -738,9 +773,78 @@ Resources:
       StageName: "$default"
       Tags:
         Stage: !Ref Stage
-      # No custom domain (plan decision 9) — the default execute-api
-      # endpoint URL is what the runbook records and what .mcp.json
-      # enlists against.
+      # Custom domain (node P2-N290, the owner's instruction,
+      # 2026-12-08): declared below as four resources conditioned on
+      # HasDomain, not SAM's Domain property, so an unset DomainName
+      # changes nothing here and the preview stack never declares one
+      # (criterion 4). The execute-api endpoint URL keeps answering
+      # either way (DisableExecuteApiEndpoint is never set); .mcp.json
+      # stays enlisted against it until the owner moves it (the plan's
+      # §5).
+
+  # node P2-N290 — the owner's certificate for DomainName, DNS-validated
+  # through the one hosted zone HostedZoneId names. CloudFormation
+  # validates it itself because the DomainValidationOptions entry's own
+  # DomainName is identical to the certificate's (CloudFormation
+  # Template Reference, AWS::CertificateManager::Certificate, read
+  # 2026-12-08) — an unequal pair fails to create the validation
+  # record. No SubjectAlternativeNames: one name, not a wildcard, not
+  # the apex.
+  ServiceCertificate:
+    Type: AWS::CertificateManager::Certificate
+    Condition: HasDomain
+    Properties:
+      DomainName: !Ref DomainName
+      ValidationMethod: DNS
+      DomainValidationOptions:
+        - DomainName: !Ref DomainName
+          HostedZoneId: !Ref HostedZoneId
+
+  # node P2-N290 — the API Gateway side of the domain: a regional
+  # custom domain name, TLS 1.2, backed by the certificate above.
+  ServiceDomainName:
+    Type: AWS::ApiGatewayV2::DomainName
+    Condition: HasDomain
+    Properties:
+      DomainName: !Ref DomainName
+      DomainNameConfigurations:
+        - CertificateArn: !Ref ServiceCertificate
+          EndpointType: REGIONAL
+          SecurityPolicy: TLS_1_2
+
+  # node P2-N290 — maps the domain at its root (no ApiMappingKey) to the
+  # one stage this API has, so /view, /health and /mcp/<owner>/<repo>
+  # answer at the paths they answer at today. DependsOn names SAM's own
+  # generated stage logical id for StageName: "$default"
+  # (aws-sam-translator's http_api_generator.py:
+  # `<ApiLogicalId>ApiGatewayDefaultStage`), confirmed against `sam
+  # build`'s transformed template (the specification's §1a) rather than
+  # assumed, so CloudFormation never orders this mapping before the
+  # stage it maps to exists.
+  ServiceDomainApiMapping:
+    Type: AWS::ApiGatewayV2::ApiMapping
+    Condition: HasDomain
+    DependsOn: HttpApiApiGatewayDefaultStage
+    Properties:
+      ApiId: !Ref HttpApi
+      DomainName: !Ref ServiceDomainName
+      Stage: "$default"
+
+  # node P2-N290 — the alias record in the owner's hosted zone that
+  # actually routes DomainName at the domain name resource above
+  # (CloudFormation Template Reference, AWS::ApiGatewayV2::DomainName,
+  # read 2026-12-08).
+  ServiceDomainAliasRecord:
+    Type: AWS::Route53::RecordSet
+    Condition: HasDomain
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Ref DomainName
+      Type: A
+      AliasTarget:
+        DNSName: !GetAtt ServiceDomainName.RegionalDomainName
+        HostedZoneId: !GetAtt ServiceDomainName.RegionalHostedZoneId
+        EvaluateTargetHealth: false
 
   # node P2-N015 — the production integration, route, and invoke
   # permission are declared explicitly (raw AWS::ApiGatewayV2::* /
