@@ -267,7 +267,9 @@ describe("a commit whose answer is lost (criterion 1)", () => {
     // The task opened; the record that would have answered a resend
     // did not land (recordIdempotentResult logs the failure, never
     // throws it back at the caller who already has a good answer).
-    expect(repo.commits).toHaveLength(1);
+    // Node P2-N266 (criteria 1 and 3) adds a second commit here: the
+    // service-error journal line that failure appends.
+    expect(repo.commits).toHaveLength(2);
 
     const resend = await call(app, "task_open", {
       nodeId: "P1-N006",
@@ -377,7 +379,9 @@ describe("a commit whose answer is lost (criterion 1)", () => {
     expect(first.structuredContent!.changes).toEqual([
       "stage specified -> executing",
     ]);
-    expect(repo.commits).toHaveLength(1);
+    // Node P2-N266 (criteria 1 and 3): see the task_open case above
+    // for why this is now two commits.
+    expect(repo.commits).toHaveLength(2);
 
     const resend = await call(app, "node_update", {
       nodeId: "P1-N006",
@@ -395,6 +399,10 @@ describe("a commit whose answer is lost (criterion 1)", () => {
     // correctly instead of refusing it.
     expect(resend.isError).toBe(true);
     expect(resend.content[0]!.text).toContain("nothing to change");
-    expect(repo.commits).toHaveLength(1);
+    // Node P2-N266 (criteria 1 and 3): the refused resend commits
+    // nothing of its own, so this is still just the two commits the
+    // first call left (its write, and the service-error journal line
+    // for the idempotency record that failed).
+    expect(repo.commits).toHaveLength(2);
   });
 });

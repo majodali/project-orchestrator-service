@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   DEFAULT_IMPROVE_SETTINGS,
+  DEFAULT_MINIMUM_PER_CELL,
   DEFAULT_REVIEW_INTERVAL_DAYS,
   parseImproveSettings,
 } from "../src/improve/settings.js";
@@ -42,6 +43,7 @@ describe("parseImproveSettings", () => {
       reviewParent: null,
       reviewIntervalDays: DEFAULT_REVIEW_INTERVAL_DAYS,
       orchestratorProject: null,
+      minimumPerCell: DEFAULT_MINIMUM_PER_CELL,
     });
   });
 
@@ -52,6 +54,7 @@ describe("parseImproveSettings", () => {
       reviewParent: "P5-N101",
       reviewIntervalDays: DEFAULT_REVIEW_INTERVAL_DAYS,
       orchestratorProject: null,
+      minimumPerCell: DEFAULT_MINIMUM_PER_CELL,
     });
   });
 
@@ -73,6 +76,7 @@ describe("parseImproveSettings", () => {
       reviewParent: null,
       reviewIntervalDays: 14,
       orchestratorProject: null,
+      minimumPerCell: DEFAULT_MINIMUM_PER_CELL,
     });
   });
 
@@ -81,6 +85,27 @@ describe("parseImproveSettings", () => {
       expect(
         parseImproveSettings(
           JSON.stringify({ improve: { reviewIntervalDays: bad } }),
+        ),
+      ).toEqual(DEFAULT_IMPROVE_SETTINGS);
+    }
+  });
+
+  it("reads a valid minimumPerCell (P5-N121, child 2, criterion 10)", () => {
+    const text = JSON.stringify({ improve: { minimumPerCell: 5 } });
+    expect(parseImproveSettings(text)).toEqual({
+      causeParent: null,
+      reviewParent: null,
+      reviewIntervalDays: DEFAULT_REVIEW_INTERVAL_DAYS,
+      orchestratorProject: null,
+      minimumPerCell: 5,
+    });
+  });
+
+  it("falls back to the 3-node default when minimumPerCell is not a positive number", () => {
+    for (const bad of [0, -3, "3", null]) {
+      expect(
+        parseImproveSettings(
+          JSON.stringify({ improve: { minimumPerCell: bad } }),
         ),
       ).toEqual(DEFAULT_IMPROVE_SETTINGS);
     }
@@ -106,6 +131,7 @@ describe("parseImproveSettings", () => {
       reviewParent: null,
       reviewIntervalDays: DEFAULT_REVIEW_INTERVAL_DAYS,
       orchestratorProject: "majodali/project-orchestrator",
+      minimumPerCell: DEFAULT_MINIMUM_PER_CELL,
     });
   });
 

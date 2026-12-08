@@ -35,6 +35,7 @@
  */
 
 import { GithubFetchError } from "../planRegister/registerFetcher.js";
+import { logServiceError } from "../model/writeLog.js";
 import type { CommitReader } from "../planRegister/registerFetcher.js";
 import type { GitWriter } from "../planRegister/gitWriter.js";
 import type { CommitComparer } from "../planRegister/commitCompare.js";
@@ -150,11 +151,24 @@ export async function processMirrorBatch(
     try {
       await mirrorOne(record, deps);
     } catch (err) {
-      console.error(
-        "mirror attempt failed:",
-        record.messageId,
-        err instanceof Error ? err.message : String(err),
-      );
+      // Logged only (node P2-N266, criterion 1): this consumer is the
+      // SQS event source, not a request behind `/mcp` or `/view`, so
+      // there is no request scope to read a project from and no
+      // `StateStore` at hand to journal through — only `deps.git`'s
+      // raw reader/writer, which `appendJournalLine` is not built on.
+      // The project is named when the body at least parses; the
+      // message's own backoff and, past the stated retries,
+      // `reportMirrorFailed`'s marker report below are this
+      // consumer's own record of a persistent failure.
+      let project: string | null = null;
+      try {
+        const body = JSON.parse(record.body) as Partial<MirrorMessageBody>;
+        project = body.owner && body.repo ? `${body.owner}/${body.repo}` : null;
+      } catch {
+        // The body itself does not parse; `mirrorOne` already failed
+        // for that same reason, with no project to name.
+      }
+      logServiceError("mirror-attempt", err, { project });
       // A divergent head already reported itself inside `mirrorOne`
       // (criterion 15); retrying never resolves it, so this attempt
       // is not a second cause to report. Any other failure, once the
@@ -288,10 +302,9 @@ async function reportHeadDivergence(
       at: (deps.now ?? (() => new Date()))().toISOString(),
     });
   } catch (err) {
-    console.error(
-      "divergence report failed:",
-      err instanceof Error ? err.message : String(err),
-    );
+    logServiceError("mirror-divergence-report", err, {
+      project: `${message.owner}/${message.repo}`,
+    });
   }
 }
 
@@ -323,10 +336,9 @@ async function writeDivergence(
       unexpected: divergence,
     });
   } catch (err) {
-    console.error(
-      "divergence report failed:",
-      err instanceof Error ? err.message : String(err),
-    );
+    logServiceError("mirror-divergence-report", err, {
+      project: `${message.owner}/${message.repo}`,
+    });
   }
 }
 

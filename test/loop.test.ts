@@ -1230,6 +1230,24 @@ describe("the claim and the close-out", () => {
     expect(scopeOf({ ...a, tools })).not.toBe(scopeOf(a));
     expect(scopeOf({ ...a, tools: null })).toBe(scopeOf(a));
   });
+
+  it("excludes a node's complexity and value from its scope, as budget and mergeRule are excluded (P5-N121, criterion 17)", () => {
+    const a = node({ id: "P1-N001", title: "A node", stage: "verifying" });
+    const complexity = {
+      level: 3 as const,
+      basis: "estimate" as const,
+      at: "2026-12-08T00:00:00Z",
+      by: "T001",
+    };
+    const value = {
+      level: 4 as const,
+      basis: "estimate" as const,
+      at: "2026-12-08T00:00:00Z",
+      by: "owner" as const,
+    };
+    expect(scopeOf({ ...a, complexity })).toBe(scopeOf(a));
+    expect(scopeOf({ ...a, value })).toBe(scopeOf(a));
+  });
 });
 
 describe("the way a task was taken (P5-N010)", () => {

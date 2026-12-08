@@ -147,6 +147,11 @@ describe("StateStore writes the version marker after a commit (criterion 7)", ()
   });
 
   it("never throws, and still returns the commit, when the marker write fails", async () => {
+    // Node P2-N266 (criteria 1 and 3) changed this failure's own
+    // record: a structured `service-error` line on `console.log`
+    // rather than free text on `console.error`, and one more commit
+    // — the journal line that error appends alongside it (never a
+    // second `state.json` write).
     const repo = repoWithState();
     const marker = new FakeVersionMarker();
     marker.failNextWrite = "S3 is unavailable";
@@ -156,7 +161,10 @@ describe("StateStore writes the version marker after a commit (criterion 7)", ()
       now: () => NOW,
       marker,
     });
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const logged: unknown[] = [];
+    const logSpy = vi.spyOn(console, "log").mockImplementation((line) => {
+      logged.push(JSON.parse(String(line)));
+    });
 
     const result = await store.write("a write", (state) => {
       state.nodes[0]!.note = "touched";
@@ -164,9 +172,11 @@ describe("StateStore writes the version marker after a commit (criterion 7)", ()
     });
 
     expect(result.sha).not.toBe("a".repeat(40));
-    expect(repo.commits).toHaveLength(1);
-    expect(errorSpy).toHaveBeenCalled();
-    errorSpy.mockRestore();
+    expect(repo.commits).toHaveLength(2);
+    expect(logged).toContainEqual(
+      expect.objectContaining({ event: "service-error", step: "marker" }),
+    );
+    logSpy.mockRestore();
   });
 
   it("writes nothing, and does not fail, when no marker is configured", async () => {

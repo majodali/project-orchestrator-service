@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../src/httpApp.js";
-import { StateStore } from "../src/model/store.js";
+import { journalPathFor, StateStore } from "../src/model/store.js";
 import type { State } from "../src/model/schema.js";
 import { WITHHELD } from "../src/review/settings.js";
-import { node, stateJson, task } from "./support/states.js";
+import { decision, node, stateJson, task } from "./support/states.js";
 import {
   FAKE_MCP_TOKEN,
   FakePullRequestDetails,
@@ -88,6 +88,7 @@ function repoWith(state: State): FakeRepository {
   repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
   repo.setFile(SHA_A, PLAN_DOC, "The plan's own criteria list.");
   repo.setFile(SHA_A, SPEC_DOC, "The specification's own criteria list.");
+  repo.setFile(SHA_A, journalPathFor(NOW), "");
   return repo;
 }
 
@@ -411,5 +412,92 @@ describe("a rework's claim keeps the previous reviewer's account (criterion 7)",
     expect(opened.isError).toBeFalsy();
     const rework = opened.structuredContent!.rework as { failed: string };
     expect(rework.failed).toBe("Criterion 3 is not met.");
+  });
+});
+
+/**
+ * The claim's decisions block withholds a worker-raised decision of
+ * the verified node (P6-N069, criteria 4 and 5): `question`,
+ * `options`, `default`, `chosen`, `rationale` and `ownerWords` marked
+ * withheld, keeping `id`, `node`, `decided`, `source` and `parked`.
+ * Every other decision — the planner's own ask, and an ancestor's —
+ * stays exactly as the claim answers it today.
+ */
+function planWithDecisions(): State {
+  const state = plan();
+  state.decisions = [
+    decision({
+      id: "D800",
+      node: "P1-N001",
+      question: "An ancestor's own decision, raised before the journal.",
+      chosen: "kept whole regardless",
+      decided: "2026-10-01",
+      source: "docs/x.md",
+    }),
+    decision({
+      id: "D900",
+      node: "P1-N002",
+      question: "The worker's own account of the implementation.",
+      options: ["mechanism A", "mechanism B"],
+      default: "mechanism A",
+      chosen: "mechanism B",
+      decided: "2026-10-15",
+      rationale: "Asked by T003 at close.",
+    }),
+    decision({
+      id: "D901",
+      node: "P1-N002",
+      question: "The planner's own ask, on the same node.",
+      chosen: "the planner's own answer",
+      decided: "2026-10-20",
+      rationale: "Asked by T001 at close.",
+    }),
+  ];
+  return state;
+}
+
+describe("off: decisions answer exactly as today, down to the last key (criterion 1)", () => {
+  it("keeps every decision's chosen text, cut not withheld", async () => {
+    const repo = repoWith(planWithDecisions());
+    const app = appOver(repo);
+    const opened = await openVerify(app);
+    const decisions = opened.structuredContent!.decisions as Array<
+      Record<string, unknown>
+    >;
+    const d900 = decisions.find((d) => d.id === "D900")!;
+    expect(d900.chosen).toBe("mechanism B");
+    expect(Object.hasOwn(d900, "options")).toBe(false);
+    expect(Object.hasOwn(d900, "originUnreadable")).toBe(false);
+  });
+});
+
+describe("on: the claim's decisions block (P6-N069, criteria 4 and 5)", () => {
+  it("withholds the verified node's own worker-raised decision, keeping the rest whole", async () => {
+    const repo = repoWith(planWithDecisions());
+    withReview(repo, { withholdWorkerAccount: true });
+    const app = appOver(repo);
+    const opened = await openVerify(app);
+    const decisions = opened.structuredContent!.decisions as Array<
+      Record<string, unknown>
+    >;
+    const byId = new Map(decisions.map((d) => [d.id, d]));
+
+    const d900 = byId.get("D900")!;
+    expect(d900).toMatchObject({
+      id: "D900",
+      node: "P1-N002",
+      decided: "2026-10-15",
+      question: WITHHELD,
+      options: WITHHELD,
+      default: WITHHELD,
+      chosen: WITHHELD,
+      rationale: WITHHELD,
+    });
+
+    const d901 = byId.get("D901")!;
+    expect(d901.chosen).toBe("the planner's own answer");
+
+    const d800 = byId.get("D800")!;
+    expect(d800.chosen).toBe("kept whole regardless");
   });
 });

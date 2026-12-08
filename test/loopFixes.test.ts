@@ -1987,7 +1987,7 @@ describe("review_due_check (P5-N101, child 6)", () => {
       stage: "specified",
       nextStep: "execute",
     });
-    expect(added.criteria).toHaveLength(4);
+    expect(added.criteria).toHaveLength(5);
     expect(checkState(s).findings).toEqual([]);
     expect(isCanonical(repo)).toBe(true);
   });

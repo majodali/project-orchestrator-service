@@ -53,6 +53,7 @@ import {
   holdSchema,
   improvementAboutSchema,
   improvementPlaceSchema,
+  levelInputSchema,
   lineOrderField,
   lineSchema,
   nodeSchema,
@@ -114,6 +115,15 @@ import {
   type EnvelopeTask,
 } from "./model/claimEnvelope.js";
 import { migrateCriteriaFromNotes } from "./model/criteriaMigration.js";
+import {
+  blindRead,
+  classifyDecisions,
+  classifyDecisionsOfNode,
+  verificationWindow,
+  withholdDecisionRecord,
+  withholdExecuteTaskAccount,
+  type DecisionWithholding,
+} from "./model/workerAccount.js";
 import { closeDecision, updateNode } from "./model/mutations.js";
 import {
   NotFoundError,
@@ -204,7 +214,13 @@ import { appendMergeRuleFinishedLine } from "./mergeRuleJournal.js";
 import { defaultFireRuntime } from "./fire/default.js";
 import { parseMeasureSettings } from "./measure/settings.js";
 import { parseImproveSettings } from "./improve/settings.js";
-import { reviewDue, reviewNodeInput } from "./model/improvementReview.js";
+import {
+  acceptedAndDoneSinceReviewBefore,
+  REVIEW_NODE_TITLE,
+  reviewBefore,
+  reviewDue,
+  reviewNodeInput,
+} from "./model/improvementReview.js";
 import { parseProjectId, projectId } from "./projects.js";
 import {
   groupImprovementEntries,
@@ -295,7 +311,11 @@ import {
   latestIdempotentResultLine,
   parseIdempotentResults,
 } from "./model/idempotency.js";
-import { logWriteStep } from "./model/writeLog.js";
+import {
+  logServiceError,
+  logWriteStep,
+  recordServiceError,
+} from "./model/writeLog.js";
 
 /** What every enlisted session is told when it connects: the loop's
  * protocol, since nothing else reaches a session that was simply
@@ -873,6 +893,21 @@ export function registerStateTools(
     }
   };
 
+  /** The journal at `sha`, for a blind read's own origin lookup
+   * (P6-N069, criterion 15): never fails the read it serves — a
+   * failed journal read answers `text: ""`, `error` naming why, read
+   * as no origin for every decision, so each one withholds fail
+   * closed (criterion 3) rather than the call failing outright. */
+  const readJournalSafely = async (
+    sha: string,
+  ): Promise<{ text: string; error?: string }> => {
+    try {
+      return { text: await store().readJournalAt(sha) };
+    } catch (err) {
+      return { text: "", error: describeError(err) };
+    }
+  };
+
   /** One of a withholding claim's two documents, `docs.plan` or
    * `docs.spec` (criterion 5): `null` when the node carries none,
    * `{ error }` when the App's read failed (criterion 8, never fatal
@@ -1030,7 +1065,12 @@ export function registerStateTools(
         },
       );
     } catch (err) {
-      console.error("after-merge tool dispatch failed:", describeError(err));
+      await recordServiceError(
+        (message, buildLine) => store().appendJournalLine(message, buildLine),
+        "after-merge-tool-dispatch",
+        err,
+        { node: node.id, task },
+      );
     }
   };
 
@@ -1081,8 +1121,12 @@ export function registerStateTools(
       // A misconfigured deployment (no project, no GitHub App) never
       // succeeds on a retry: nothing is deferred for it, the same as
       // `!runtime` just below — only the check's own execution, once a
-      // runtime exists, answers `false` (P2-N171, criterion 2).
-      console.error("watch check failed:", describeError(err));
+      // runtime exists, answers `false` (P2-N171, criterion 2). Logged
+      // only, never journalled: a standing configuration fact, not a
+      // transient fault, would otherwise add one commit to every
+      // single write this deployment ever makes (node P2-N266,
+      // criterion 1, "each one left, with why").
+      logServiceError("watch-check-runtime", err, { sha: sha.sha });
       return true;
     }
     if (!runtime) return true;
@@ -1094,7 +1138,12 @@ export function registerStateTools(
       await runWatchCheck(store(), runtime, diff);
       return true;
     } catch (err) {
-      console.error("watch check failed:", describeError(err));
+      await recordServiceError(
+        (message, buildLine) => store().appendJournalLine(message, buildLine),
+        "watch-check",
+        err,
+        { sha: sha.sha },
+      );
       return false;
     }
   };
@@ -1112,9 +1161,10 @@ export function registerStateTools(
     try {
       runtime = fireRuntime();
     } catch (err) {
-      // See checkWatches's own first catch above: a misconfigured
-      // deployment is never deferred, only an execution failure is.
-      console.error("run check failed:", describeError(err));
+      // See checkWatches's own first catch above: logged only, never
+      // journalled — a standing configuration fact, never a transient
+      // fault (node P2-N266, criterion 1).
+      logServiceError("run-done-check-runtime", err, { sha: sha.sha });
       return true;
     }
     if (!runtime) return true;
@@ -1135,7 +1185,12 @@ export function registerStateTools(
       });
       return true;
     } catch (err) {
-      console.error("run check failed:", describeError(err));
+      await recordServiceError(
+        (message, buildLine) => store().appendJournalLine(message, buildLine),
+        "run-done-check",
+        err,
+        { sha: sha.sha },
+      );
       return false;
     }
   };
@@ -1152,14 +1207,23 @@ export function registerStateTools(
     try {
       runtime = watchRuntime();
     } catch (err) {
-      console.error("watch check failed:", describeError(err));
+      // Logged only, never journalled: see checkWatches's own first
+      // catch above for why (node P2-N266, criterion 1).
+      logServiceError("pull-request-watch-check-runtime", err, {
+        node: nodeId,
+      });
       return;
     }
     if (!runtime) return;
     try {
       await runPullRequestWatchCheck(store(), runtime, nodeId, cause);
     } catch (err) {
-      console.error("watch check failed:", describeError(err));
+      await recordServiceError(
+        (message, buildLine) => store().appendJournalLine(message, buildLine),
+        "pull-request-watch-check",
+        err,
+        { node: nodeId },
+      );
     }
   };
 
@@ -1184,9 +1248,9 @@ export function registerStateTools(
     try {
       runtime = fireRuntime();
     } catch (err) {
-      // See checkWatches's own first catch above: a misconfigured
-      // deployment is never deferred, only an execution failure is.
-      console.error("fire check failed:", describeError(err));
+      // Logged only, never journalled: see checkWatches's own first
+      // catch above for why (node P2-N266, criterion 1).
+      logServiceError("fire-check-runtime", err);
       return true;
     }
     if (!runtime) return true;
@@ -1202,7 +1266,11 @@ export function registerStateTools(
         session: session ?? null,
       });
     } catch (err) {
-      console.error("fire check failed:", describeError(err));
+      await recordServiceError(
+        (message, buildLine) => store().appendJournalLine(message, buildLine),
+        "fire-check",
+        err,
+      );
       ok = false;
     }
     // The merge watch (P2-N080): its own export, run at this same
@@ -1223,7 +1291,11 @@ export function registerStateTools(
         preRead ?? undefined,
       );
     } catch (err) {
-      console.error("merge watch check failed:", describeError(err));
+      await recordServiceError(
+        (message, buildLine) => store().appendJournalLine(message, buildLine),
+        "merge-watch-check",
+        err,
+      );
       ok = false;
     }
     // The after-merge tool point's own lazy verdict read (P6-N007,
@@ -1238,7 +1310,11 @@ export function registerStateTools(
         preRead ?? undefined,
       );
     } catch (err) {
-      console.error("after-merge tool check failed:", describeError(err));
+      await recordServiceError(
+        (message, buildLine) => store().appendJournalLine(message, buildLine),
+        "after-merge-tool-check",
+        err,
+      );
       ok = false;
     }
     await recordBareFireSymptoms(preRead);
@@ -1299,7 +1375,11 @@ export function registerStateTools(
         );
       }
     } catch (err) {
-      console.error("bare fire symptom recording failed:", describeError(err));
+      await recordServiceError(
+        (message, buildLine) => store().appendJournalLine(message, buildLine),
+        "bare-fire-symptom-recording",
+        err,
+      );
     }
   };
 
@@ -1338,9 +1418,11 @@ export function registerStateTools(
           ).event,
       );
     } catch (err) {
-      console.error(
-        "refused task_close symptom recording failed:",
-        describeError(err),
+      await recordServiceError(
+        (message, buildLine) => store().appendJournalLine(message, buildLine),
+        "refused-task-close-symptom-recording",
+        err,
+        { task: taskId },
       );
     }
   };
@@ -1359,9 +1441,9 @@ export function registerStateTools(
     try {
       runtime = triagerRuntime();
     } catch (err) {
-      // See checkWatches's own first catch above: a misconfigured
-      // deployment is never deferred, only an execution failure is.
-      console.error("triager check failed:", describeError(err));
+      // Logged only, never journalled: see checkWatches's own first
+      // catch above for why (node P2-N266, criterion 1).
+      logServiceError("triager-check-runtime", err);
       return true;
     }
     if (!runtime) return true;
@@ -1374,7 +1456,11 @@ export function registerStateTools(
       await runTriagerCheck(store(), runtime, { session: session ?? null });
       return true;
     } catch (err) {
-      console.error("triager check failed:", describeError(err));
+      await recordServiceError(
+        (message, buildLine) => store().appendJournalLine(message, buildLine),
+        "triager-check",
+        err,
+      );
       return false;
     }
   };
@@ -1492,9 +1578,10 @@ export function registerStateTools(
       const headSha = await store().headSha();
       journalText = await store().readJournalAt(headSha);
     } catch (err) {
-      console.error(
-        "resuming deferred checks failed (journal unreadable):",
-        describeError(err),
+      await recordServiceError(
+        (message, buildLine) => store().appendJournalLine(message, buildLine),
+        "resume-deferred-checks",
+        err,
       );
       return;
     }
@@ -1523,7 +1610,13 @@ export function registerStateTools(
               }),
           );
         } catch (err) {
-          console.error("checks-resumed append failed:", describeError(err));
+          await recordServiceError(
+            (message, buildLine) =>
+              store().appendJournalLine(message, buildLine),
+            "checks-resumed-append",
+            err,
+            { sha: entry.sha },
+          );
         }
       }
       // Out of budget partway through this entry: later, older-still
@@ -1590,7 +1683,12 @@ export function registerStateTools(
             }),
         );
       } catch (err) {
-        console.error("checks-deferred append failed:", describeError(err));
+        await recordServiceError(
+          (message, buildLine) => store().appendJournalLine(message, buildLine),
+          "checks-deferred-append",
+          err,
+          { sha: result.sha },
+        );
       }
     }
     return final;
@@ -1670,9 +1768,10 @@ export function registerStateTools(
           }),
       );
     } catch (err) {
-      console.error(
-        `idempotency record failed for ${idempotency.tool} ${idempotency.key}:`,
-        describeError(err),
+      await recordServiceError(
+        (message, buildLine) => store().appendJournalLine(message, buildLine),
+        "idempotency-record",
+        err,
       );
     }
   };
@@ -1722,9 +1821,10 @@ export function registerStateTools(
         return ok(latest.result);
       }
     } catch (err) {
-      console.error(
-        `idempotency lookup failed for ${tool} ${key}:`,
-        describeError(err),
+      await recordServiceError(
+        (message, buildLine) => store().appendJournalLine(message, buildLine),
+        "idempotency-lookup",
+        err,
       );
     }
     return perform(argsHash);
@@ -1769,9 +1869,10 @@ export function registerStateTools(
             "Bare only: answer every node's ten fields (today's default before " +
               "P2-N081) instead of the four-field node index. Ignored with `node`.",
           ),
+        session: sessionField,
       },
     },
-    async ({ ref, node, fence, detail }) =>
+    async ({ ref, node, fence, detail, session }) =>
       run(async () => {
         const read = await store().read(ref);
         if (read.state === null) {
@@ -1821,8 +1922,13 @@ export function registerStateTools(
           // exactly as the claim itself was, so the two never disagree
           // (P6-N009, child A1).
           const verification = await verificationPullRequests(state, n, true);
+          // P6-N069, criteria 7 and 11: the window a blind read of `n`
+          // falls in, cheap and I/O-free — the settings file is read
+          // only when `n` could possibly be blind, so a node outside
+          // every verification answers exactly as before, no new read.
+          const window = verificationWindow(state, n.id);
           const reviewSettings =
-            n.kind === "check"
+            n.kind === "check" || window.length > 0
               ? await readReviewSettingsAt(read.sha)
               : undefined;
           const withholding = reviewSettings
@@ -1834,6 +1940,34 @@ export function registerStateTools(
                 read.sha,
               )
             : undefined;
+          const blind = blindRead(
+            state,
+            n.id,
+            session,
+            reviewSettings?.withholdWorkerAccount ?? false,
+          );
+          let decisions: unknown[] = state.decisions.filter(
+            (d) => d.node === n.id,
+          );
+          let tasks = state.tasks.filter((t) => t.node === n.id);
+          let journalUnreadable: string | undefined;
+          if (blind.blind) {
+            const journal = await readJournalSafely(read.sha);
+            journalUnreadable = journal.error;
+            const classified = classifyDecisionsOfNode(
+              state,
+              journal.text,
+              n.id,
+            );
+            decisions = decisions.map((d) => {
+              const decision = d as Decision;
+              const mark = classified.get(decision.id);
+              return mark?.withhold
+                ? withholdDecisionRecord(decision, mark.reason)
+                : decision;
+            });
+            tasks = tasks.map((t) => withholdExecuteTaskAccount(t));
+          }
           return ok({
             ...base,
             node: {
@@ -1846,14 +1980,18 @@ export function registerStateTools(
               neededBy: state.nodes
                 .filter((c) => c.after.includes(n.id))
                 .map((c) => c.id),
-              tasks: state.tasks.filter((t) => t.node === n.id),
-              decisions: state.decisions.filter((d) => d.node === n.id),
+              tasks,
+              decisions,
               ...(verification
                 ? { pullRequests: withholding?.pullRequests ?? verification }
                 : {}),
               ...(withholding?.criteria
                 ? { criteria: withholding.criteria }
                 : {}),
+              ...(blind.blind && blind.reason
+                ? { accountWithheld: blind.reason }
+                : {}),
+              ...(journalUnreadable !== undefined ? { journalUnreadable } : {}),
             },
           });
         }
@@ -1890,9 +2028,10 @@ export function registerStateTools(
         node: nodeId
           .optional()
           .describe("Answer only this node's own open decisions."),
+        session: sessionField,
       },
     },
-    async ({ ref, node }) =>
+    async ({ ref, node, session }) =>
       run(async () => {
         const read = await store().read(ref);
         if (read.state === null) {
@@ -1909,16 +2048,43 @@ export function registerStateTools(
         const open = state.decisions.filter(
           (d) => d.chosen === null && (node === undefined || d.node === node),
         );
-        const journalText = await store().readJournalAt(read.sha);
-        const origins = originsOfDecisions(journalText, open);
+        // P6-N069, criterion 12: the setting is read only when some
+        // open decision's own node could possibly be blind — a plan
+        // with no decision anywhere near a verification answers
+        // exactly as before, no new read.
+        const nodesInvolved = new Set(
+          open
+            .map((d) => d.node)
+            .filter((n): n is string => n !== null)
+            .filter((n) => verificationWindow(state, n).length > 0),
+        );
+        const reviewSettings =
+          nodesInvolved.size > 0
+            ? await readReviewSettingsAt(read.sha)
+            : undefined;
+        const settingOn = reviewSettings?.withholdWorkerAccount ?? false;
+        // Criterion 15: a failed journal read never fails this call —
+        // named below, and every decision classifies as unreadable,
+        // fail closed (criterion 3).
+        const journal = await readJournalSafely(read.sha);
+        const origins = originsOfDecisions(journal.text, open);
+        const classified = classifyDecisions(state, journal.text);
         const titleOf = new Map(state.nodes.map((n) => [n.id, n.title]));
         return ok({
           ref: read.ref,
           sha: read.sha,
           fetchedAt: read.fetchedAt,
+          ...(journal.error !== undefined
+            ? { journalUnreadable: journal.error }
+            : {}),
           decisions: open.map((d) => {
             const origin = origins.get(d.id) ?? { task: null, session: null };
-            return {
+            const blind =
+              d.node !== null
+                ? blindRead(state, d.node, session, settingOn)
+                : { blind: false };
+            const mark = classified.get(d.id);
+            const record: Record<string, unknown> = {
               id: d.id,
               node: d.node,
               nodeTitle: d.node === null ? null : (titleOf.get(d.node) ?? null),
@@ -1930,6 +2096,9 @@ export function registerStateTools(
               session: origin.session,
               ...(d.replaces ? { replaces: d.replaces } : {}),
             };
+            return blind.blind && mark?.withhold
+              ? withholdDecisionRecord(record, mark.reason)
+              : record;
           }),
         });
       }),
@@ -2314,6 +2483,24 @@ export function registerStateTools(
             "The node's criteria, by id and text, or null to clear them. " +
               "Counts as the node's scope, like title and outcome.",
           ),
+        complexity: levelInputSchema
+          .optional()
+          .describe(
+            "The node's complexity, by level (1 to 5) and basis. Refused " +
+              "under a task while the node's stage is past identified, " +
+              "planned or specified, naming the stage; the owner's own " +
+              "write (ownerInstruction, no task) is never refused. Not " +
+              "part of the node's scope.",
+          ),
+        value: levelInputSchema
+          .optional()
+          .describe(
+            "The node's delivered value, by level (1 to 5) and basis. " +
+              "Written only by the owner — ownerInstruction, with no " +
+              "task — and only while the node is verifying or done; a " +
+              "session's write under a task is refused, naming who may " +
+              "write it. Not part of the node's scope.",
+          ),
         questions: nodeSchema.shape.questions
           .nullable()
           .optional()
@@ -2444,6 +2631,7 @@ export function registerStateTools(
                     state,
                     input,
                     today(now),
+                    timestamp(now),
                     mergeRuleSetting,
                   );
                   changes = applied.changes;
@@ -2998,6 +3186,20 @@ export function registerStateTools(
       step === "verify"
         ? await applyWithholding(state, node, verification, reviewSettings, sha)
         : undefined;
+    // P6-N069, criterion 4: on, a blind verify claim withholds the
+    // verified node's own worker-raised decisions the same way A1
+    // withholds its tasks' summaries (`withholding.extraTasks` above)
+    // — read from the journal lazily, only for a blind claim, and
+    // never failing the claim itself (criterion 15).
+    let workerRaisedDecisions: Map<string, DecisionWithholding> | undefined;
+    let journalUnreadable: string | undefined;
+    if (withholding !== undefined && node.parent !== null) {
+      const journal = await readJournalSafely(sha);
+      journalUnreadable = journal.error;
+      workerRaisedDecisions = new Map(
+        classifyDecisionsOfNode(state, journal.text, node.parent),
+      );
+    }
     // The claim's envelope (P2-N081 §2-3): everything below but `node`
     // is leaned, then reduced in a stated order only as far as the
     // answer budget still requires (never the node's own record).
@@ -3053,6 +3255,10 @@ export function registerStateTools(
       // read here, in `fixedFields`, which the envelope's own reduction
       // (`buildEnvelope` below) never touches.
       ...(withholding?.criteria ? { criteria: withholding.criteria } : {}),
+      // Criterion 15: a failed journal read never fails the claim —
+      // named here, and every decision it would have classified
+      // withholds fail closed instead (criterion 3).
+      ...(journalUnreadable !== undefined ? { journalUnreadable } : {}),
       // The higher review (P6-N009, child A2, criteria 8 and 9): a
       // check node of a parent with work children, derived here as it
       // is at the fire (`src/fire/decide.ts`'s own `isHigherReview`),
@@ -3093,6 +3299,7 @@ export function registerStateTools(
         undefined,
         outerFields,
         withholding?.extraTasks ?? [],
+        workerRaisedDecisions,
       ),
     };
   }
@@ -3768,6 +3975,13 @@ export function registerStateTools(
             "status `closed`, as `title`, `outcome` and `docs` are. " +
             "Advisory, like budget and mergeRule: not part of the node's scope.",
         ),
+        complexity: levelInputSchema
+          .optional()
+          .describe(
+            "What a `plan` or `specify` step closing `closed` delivers " +
+              "as the node's complexity, by level (1 to 5) and basis, as " +
+              "it delivers `criteria`.",
+          ),
         questions: nodeSchema.shape.questions.describe(
           "What a `specify` step closing `closed` delivers as the " +
             "node's questions, 1 to 10 strings, as it delivers `criteria`. " +
@@ -5256,10 +5470,11 @@ export function registerStateTools(
     source: (typeof IMPROVEMENT_SOURCES)[number],
     session: string,
   ): Promise<void> => {
+    let target: ReturnType<typeof parseProjectId> = null;
     try {
       const settings = await improveSettings();
       if (settings.orchestratorProject === null) return;
-      const target = parseProjectId(settings.orchestratorProject);
+      target = parseProjectId(settings.orchestratorProject);
       if (!target) return;
       const here = requireProject();
       if (projectId(target) === projectId(here)) return;
@@ -5280,9 +5495,14 @@ export function registerStateTools(
           ).event,
       );
     } catch (err) {
-      console.error(
-        "improvement entry routing to the orchestrator failed:",
-        describeError(err),
+      await recordServiceError(
+        target
+          ? (message, buildLine) =>
+              otherProjectStore(target!).appendJournalLine(message, buildLine)
+          : undefined,
+        "improvement-entry-routing",
+        err,
+        target ? { project: projectId(target) } : {},
       );
     }
   };
@@ -5456,7 +5676,13 @@ export function registerStateTools(
                     }),
                 );
               } catch (err) {
-                console.error("review-due append failed:", describeError(err));
+                await recordServiceError(
+                  (message, buildLine) =>
+                    store().appendJournalLine(message, buildLine),
+                  "review-due-append",
+                  err,
+                  { node: groupResult!.node },
+                );
               }
             }
             return afterWrite(
@@ -6551,6 +6777,7 @@ export function registerStateTools(
           RUN_JOURNAL_MONTHS,
         );
         const { firedSession } = parseJournal(journalText);
+        const settings = await improveSettings();
         const windows = buildProjectMeasuresOverWindows(
           {
             state: read.state,
@@ -6561,6 +6788,7 @@ export function registerStateTools(
             firedSession,
             taskOpens: parseTaskOpens(journalText),
             viewSessionLabel: VIEW_SESSION,
+            minimumPerCell: settings.minimumPerCell,
           },
           until,
         );
@@ -6609,6 +6837,60 @@ export function registerStateTools(
           timestamp(now),
         );
         return ok({ flows });
+      }),
+  );
+
+  server.registerTool(
+    "review_confirm_read",
+    {
+      title: "Read the improvements the review before accepted",
+      description:
+        "Answers, for a review node (P5-N101, child 8; plan criterion " +
+        "15), the improvements accepted and done under the review " +
+        "before it: every done child of that earlier round's own " +
+        "review node, each with its outcome and note, where the " +
+        "figure it named and its value then are recorded in prose. " +
+        "The caller reads each against measures_read or flows_read " +
+        "now and records whether it moved, whichever way it falls " +
+        "(RU-019); one that moved a measure the right way while " +
+        "reducing a flow's adherence, or the reverse, opens one " +
+        "decision naming both figures, with amending the defined " +
+        "ideal among its options. Answers none with no review before: " +
+        "the first review confirms nothing. Read-only: needs no open " +
+        "task.",
+      inputSchema: {
+        reviewNode: nodeId.describe("The review node this task is executing."),
+      },
+    },
+    async (input) =>
+      run(async () => {
+        const read = await store().read();
+        if (read.state === null) {
+          return toolError(
+            `orchestration/state.json at ${read.sha} does not validate`,
+          );
+        }
+        const node = read.state.nodes.find((n) => n.id === input.reviewNode);
+        if (node === undefined) {
+          return toolError(`no node ${input.reviewNode}`);
+        }
+        if (node.title !== REVIEW_NODE_TITLE) {
+          return toolError(
+            `${input.reviewNode} is not a review node (title "${node.title}")`,
+          );
+        }
+        const before = reviewBefore(read.state, input.reviewNode);
+        const improvements = acceptedAndDoneSinceReviewBefore(
+          read.state,
+          input.reviewNode,
+        ).map((n) => ({
+          id: n.id,
+          title: n.title,
+          outcome: n.outcome,
+          note: n.note,
+          done: n.done,
+        }));
+        return ok({ reviewBefore: before?.id ?? null, improvements });
       }),
   );
 }

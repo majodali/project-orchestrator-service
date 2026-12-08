@@ -31,6 +31,7 @@ import type {
   AcceptanceCheck,
   Decision,
   Hold,
+  LevelInput,
   Node,
   Stage,
   State,
@@ -70,6 +71,16 @@ export interface NodeUpdateInput {
    * (docs/specs/p5-n092-criterion-status.md, The field). Counts as
    * the node's scope, like `fence` and `acceptanceCheck`. */
   criteria?: Node["criteria"] | null;
+  /** The node's complexity, by level and basis (P5-N121, criterion
+   * 4): `at` and `by` are the write's own. Under a task, refused
+   * while the node's stage is past `specified`, naming the stage; the
+   * owner's own write (no task) is never refused (D662). */
+  complexity?: LevelInput;
+  /** The node's delivered value, by level and basis (P5-N121,
+   * criterion 5): `at` is the write's own, `by` always `"owner"`.
+   * Refused under a task, naming who may write it, and refused
+   * unless the node's stage is `verifying` or `done`. */
+  value?: LevelInput;
   /** The node's questions, by string, or null to clear them (P6-N009,
    * child A2). Counts as the node's scope. Refused, naming the task,
    * while an open `execute` or `verify` task stands on this node: the
@@ -156,6 +167,7 @@ export function updateNode(
   state: State,
   input: NodeUpdateInput,
   today: string,
+  timestamp: string,
   setting?: MergeRule,
 ): NodeUpdateResult {
   const n = state.nodes.find((x) => x.id === input.nodeId);
@@ -307,6 +319,49 @@ export function updateNode(
       changes.push("criteria cleared");
       n.criteria = undefined;
     }
+  }
+  if (input.complexity !== undefined) {
+    // Frozen once the node leaves specified, for a write under a
+    // task; the owner's own write (no task) always lands (D662 on
+    // P5-N121).
+    if (
+      input.task !== undefined &&
+      n.stage !== "identified" &&
+      n.stage !== "planned" &&
+      n.stage !== "specified"
+    ) {
+      throw new NotFoundError(
+        `refused: ${n.id} is ${n.stage}; complexity is frozen once a node leaves identified, planned or specified for a write under a task. Nothing was committed.`,
+      );
+    }
+    changes.push(
+      `complexity ${input.complexity.level} (${input.complexity.basis})`,
+    );
+    n.complexity = {
+      level: input.complexity.level,
+      basis: input.complexity.basis,
+      at: timestamp,
+      by: input.task ?? "owner",
+    };
+  }
+  if (input.value !== undefined) {
+    if (input.task !== undefined) {
+      throw new NotFoundError(
+        `refused: value may be written only by the owner — the view's control, or node_update with ownerInstruction — not under ${input.task}. Nothing was committed.`,
+      );
+    }
+    if (n.stage !== "verifying" && n.stage !== "done") {
+      throw new NotFoundError(
+        `refused: ${n.id} is ${n.stage}; value may be written only while verifying or done. Nothing was committed.`,
+      );
+    }
+    changes.push(`value ${input.value.level} (${input.value.basis})`);
+    n.value = {
+      level: input.value.level,
+      basis: input.value.basis,
+      at: timestamp,
+      by: "owner",
+    };
   }
   if (
     input.questions !== undefined &&

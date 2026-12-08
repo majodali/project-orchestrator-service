@@ -4,7 +4,14 @@
  * shown as a trend across its five windows, oldest first.
  */
 
-import type { ProjectMeasuresWindowResult } from "../model/projectMeasures.js";
+import type {
+  LeadTimeDetail,
+  LevelCellKey,
+  LevelTable,
+  ProjectMeasuresWindowResult,
+} from "../model/projectMeasures.js";
+import { COMPLEXITY_LEVELS, VALUE_LEVELS } from "../model/levelScale.js";
+import { LEVEL_MAX, LEVEL_MIN, type LevelScaleEntry } from "../model/schema.js";
 import type { Project } from "../projects.js";
 import {
   escapeHtml,
@@ -39,6 +46,63 @@ function cell(value: number | null, reason: string | undefined): string {
   }
   const rounded = Number.isInteger(value) ? String(value) : value.toFixed(1);
   return `<span data-measure-value>${escapeHtml(rounded)}</span>`;
+}
+
+function levelTableRows(
+  table: LevelTable,
+  levels: readonly LevelScaleEntry[],
+): string {
+  const rows: string[] = [];
+  for (let level = LEVEL_MIN; level <= LEVEL_MAX; level += 1) {
+    const meaning = levels.find((l) => l.level === level)?.meaning ?? "";
+    const row = table[String(level) as LevelCellKey];
+    rows.push(
+      `<tr><th scope="row" title="${escapeHtml(meaning)}">Level ${level}</th>` +
+        `<td>${cell(row.median, row.reason)}</td><td>${escapeHtml(String(row.count))}</td></tr>`,
+    );
+  }
+  const unrated = table.unrated;
+  rows.push(
+    `<tr><th scope="row">Unrated</th>` +
+      `<td>${cell(unrated.median, unrated.reason)}</td><td>${escapeHtml(String(unrated.count))}</td></tr>`,
+  );
+  return rows.join("");
+}
+
+function leadTimeLevelTable(
+  by: "complexity" | "value",
+  table: LevelTable,
+  levels: readonly LevelScaleEntry[],
+): string {
+  return (
+    `<table data-lead-time-by="${by}"><caption>By ${escapeHtml(by)}</caption>` +
+    `<thead><tr><th scope="col"></th><th scope="col">Median days</th><th scope="col">Count</th></tr></thead>` +
+    `<tbody>${levelTableRows(table, levels)}</tbody></table>`
+  );
+}
+
+/** The lead-time panel (criterion 12): the nearest window's two
+ * tables, by complexity and by value, each with criterion 11's
+ * coverage counts beside it; absent when the window's `leadTime`
+ * carries no `byComplexity`/`byValue` (no node reached `done` in it,
+ * or none carried `added`). */
+function leadTimePanel(nearest: ProjectMeasuresWindowResult): string {
+  const detail = nearest.measures.leadTime.detail as
+    Partial<LeadTimeDetail> | undefined;
+  if (!detail?.byComplexity || !detail.byValue || !detail.coverage) return "";
+  const { byComplexity, byValue, coverage } = detail;
+  return [
+    `<h2>Lead time by complexity and by value</h2>`,
+    `<p class="note">Reading ${escapeHtml(nearest.label)} (${escapeHtml(nearest.from)} to ${escapeHtml(nearest.until)}).</p>`,
+    `<div data-lead-time-tables>`,
+    leadTimeLevelTable("complexity", byComplexity, COMPLEXITY_LEVELS),
+    `<p class="note">Coverage: ${coverage.complexity.estimate} estimate, ` +
+      `${coverage.complexity.model} model, ${coverage.complexity.none} none.</p>`,
+    leadTimeLevelTable("value", byValue, VALUE_LEVELS),
+    `<p class="note">Coverage: ${coverage.value.own} own, ` +
+      `${coverage.value.inherited} inherited, ${coverage.value.none} none.</p>`,
+    `</div>`,
+  ].join("\n");
 }
 
 export function renderMeasuresPage(
@@ -85,6 +149,7 @@ export function renderMeasuresPage(
     `<h1>${escapeHtml(title)}</h1>`,
     `<p class="note">The project's seven value measures, over its five windows (P5-N101). A dash is a window with no line to read, not a zero.</p>`,
     `<table data-measures><thead><tr><th scope="col"></th>${header}</tr></thead><tbody>${rows}</tbody></table>`,
+    leadTimePanel(windows[0]!),
     `<h2>Sources</h2>`,
     `<ul class="plain">${sources}</ul>`,
     "</main>",

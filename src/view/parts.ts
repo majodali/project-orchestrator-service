@@ -37,6 +37,12 @@ export function nodeAttentionPath(
   return `${projectPath(owner, repo)}/node/${encodeURIComponent(id)}/attention`;
 }
 
+/** The owner's one-click rating of a node's delivered value (P5-N121,
+ * criterion 6). */
+export function nodeValuePath(owner: string, repo: string, id: string): string {
+  return `${projectPath(owner, repo)}/node/${encodeURIComponent(id)}/value`;
+}
+
 export function nodeRevertedPath(
   owner: string,
   repo: string,
