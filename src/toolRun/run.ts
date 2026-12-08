@@ -36,7 +36,14 @@ export type ToolCheckOutcome =
       readonly runUrl: string | null;
       readonly conclusion: string;
     }
-  | { readonly kind: "pending"; readonly workflow: string };
+  /** `found`: whether a run was seen running, or none was found at
+   * all — the after-merge tool point's own distinction (P6-N007,
+   * child A4) between closing `unread` and closing `none`. */
+  | {
+      readonly kind: "pending";
+      readonly workflow: string;
+      readonly found: boolean;
+    };
 
 export interface EnsureToolRunInput {
   readonly owner: string;
@@ -49,8 +56,13 @@ export interface EnsureToolRunInput {
   readonly dispatchedRef: string;
   /** Everything `buildToolInputText` needs besides `point`, `toolRun`,
    * `subjectCommit` and `dispatchedRef`, which this function fills in
-   * itself. */
-  readonly attributes: Omit<
+   * itself. Left out when the caller already knows a run was opened
+   * for this key (the after-merge point's own lazy re-read, P6-N007
+   * child A4): no dispatch is then possible, so none is needed; given
+   * when it is, and the open line turns out to be missing after all,
+   * the call refuses rather than guessing a fresh dispatch's
+   * attributes. */
+  readonly attributes?: Omit<
     ToolAttributesInput,
     "point" | "toolRun" | "subjectCommit" | "dispatchedRef"
   >;
@@ -89,8 +101,11 @@ function outcomeFromClose(
   }
   // "none" or "unread" are A4's own closes (P6-N059): this point
   // never writes either, but a defensive reading treats them as no
-  // verdict yet rather than a pass or a fail it never saw.
-  return { kind: "pending", workflow };
+  // verdict yet rather than a pass or a fail it never saw. `found`
+  // true is the conservative guess: never seen by this path in
+  // practice (A4 only ever reaches a line already closed this way
+  // once it is no longer "open", so it never asks again).
+  return { kind: "pending", workflow, found: true };
 }
 
 export async function ensureToolRun(
@@ -111,6 +126,11 @@ export async function ensureToolRun(
 
   let open: ToolRunLine | null = existing.open;
   if (open === null) {
+    if (input.attributes === undefined) {
+      throw new Error(
+        `no tool run open for ${identifier} and no attributes given to dispatch one`,
+      );
+    }
     const dispatchedAt = deps.now();
     const { text } = buildToolInputText({
       ...input.attributes,
@@ -152,7 +172,11 @@ export async function ensureToolRun(
     identifier,
   });
   if (read.state === "pending") {
-    return { kind: "pending", workflow: input.workflowFile };
+    return {
+      kind: "pending",
+      workflow: input.workflowFile,
+      found: read.found,
+    };
   }
   const verdict: ToolRunVerdict = read.state === "passed" ? "passed" : "failed";
   await deps.appendJournalLine(`${input.node}: tool run closed`, () =>
