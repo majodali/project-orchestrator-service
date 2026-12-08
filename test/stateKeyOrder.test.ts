@@ -168,6 +168,12 @@ describe("a cost write drops no field the schema declares", () => {
       acceptanceAbsent: true,
       toolRuns: [{ workflow: "verify.yml", verdict: "passed" }],
       supersededBy: "majodali/project-orchestrator-service#2",
+      lastUpdate: {
+        at: "2026-12-08T00:00:00Z",
+        note: "Working on it.",
+        etaAt: null,
+      },
+      staleDeadline: "2026-12-08T06:00:00Z",
       undeclared: "kept, after the declared fields",
     } as Task;
     const declared = Object.keys(taskSchema.shape).filter(

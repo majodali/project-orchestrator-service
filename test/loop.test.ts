@@ -570,6 +570,18 @@ describe("task_next", () => {
         text: expect.stringContaining("T001 on P1-N003 (execute) closed stale"),
       },
     ]);
+    // With no settings file, taskLiveness is disabled and the
+    // deadline is the 24-hour cap alone (P2-N271, specification §7):
+    // the entry still names the deadline it passed.
+    const capAt = new Date(
+      new Date(opened).getTime() + TASK_TIME_LIMIT_HOURS * 3600 * 1000,
+    )
+      .toISOString()
+      .replace(/\.\d{3}Z$/, "Z");
+    expect(stateAtHead(repo).improvements[0]!.text).toBe(
+      `T001 on P1-N003 (execute) closed stale at 2026-10-30T12:00:00Z: ` +
+        `past its deadline ${capAt}, the 24-hour limit.`,
+    );
   });
 
   it("queues its fire and watch checks, rather than running either in the request, when a checks queue is configured (node P2-N276, specification §3)", async () => {
