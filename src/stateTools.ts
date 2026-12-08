@@ -6353,6 +6353,7 @@ export function registerStateTools(
           RUN_JOURNAL_MONTHS,
         );
         const { firedSession } = parseJournal(journalText);
+        const settings = await improveSettings();
         const windows = buildProjectMeasuresOverWindows(
           {
             state: read.state,
@@ -6363,6 +6364,7 @@ export function registerStateTools(
             firedSession,
             taskOpens: parseTaskOpens(journalText),
             viewSessionLabel: VIEW_SESSION,
+            minimumPerCell: settings.minimumPerCell,
           },
           until,
         );

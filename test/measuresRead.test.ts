@@ -6,7 +6,10 @@ import {
   stepOfferedLine,
 } from "../src/model/measuresLedger.js";
 import { journalPathFor, StateStore } from "../src/model/store.js";
-import type { ProjectMeasuresWindowResult } from "../src/model/projectMeasures.js";
+import type {
+  LeadTimeDetail,
+  ProjectMeasuresWindowResult,
+} from "../src/model/projectMeasures.js";
 import type { State } from "../src/model/schema.js";
 import { decision, node, stateJson, task } from "./support/states.js";
 import {
@@ -64,10 +67,20 @@ function sampleState(): State {
   };
 }
 
-function repoWith(state: State): FakeRepository {
+function repoWith(
+  state: State,
+  settings?: Record<string, unknown>,
+): FakeRepository {
   const repo = new FakeRepository();
   repo.heads.set("main", SHA_A);
   repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+  if (settings !== undefined) {
+    repo.setFile(
+      SHA_A,
+      "orchestration/orchestrator.json",
+      JSON.stringify(settings),
+    );
+  }
   const lines = [
     stepOfferedLine({
       ts: "2026-10-27T01:00:00Z",
@@ -204,5 +217,74 @@ describe("measures_read", () => {
     const result = await call(app, "measures_read", { until: "not a date" });
     expect(result.isError).toBe(true);
     expect(result.content[0]!.text).toContain("refused");
+  });
+
+  it("reads improve.minimumPerCell for leadTime's byComplexity and byValue (P5-N121, child 2)", async () => {
+    const state: State = {
+      schema: 0,
+      project: PROJECT,
+      nodes: [
+        node({
+          id: "P1-N001",
+          title: "A part rated by complexity",
+          stage: "done",
+          done: "2026-10-27",
+          added: "2026-10-25T00:00:00Z",
+          complexity: {
+            level: 3,
+            basis: "estimate",
+            at: "2026-10-20T00:00:00Z",
+            by: "owner",
+          },
+        }),
+      ],
+      tasks: [],
+      decisions: [],
+    };
+    const app = appOver(repoWith(state, { improve: { minimumPerCell: 1 } }));
+    const result = await call(app, "measures_read", {});
+    const windows = result.structuredContent!
+      .windows as ProjectMeasuresWindowResult[];
+    const detail = windows[0]!.measures.leadTime
+      .detail as unknown as LeadTimeDetail;
+    expect(detail.minimumPerCell).toBe(1);
+    expect(detail.byComplexity["3"]).toMatchObject({ median: 2, count: 1 });
+    expect(detail.coverage.complexity).toMatchObject({
+      estimate: 1,
+      model: 0,
+      none: 0,
+    });
+  });
+
+  it("falls back to the default minimumPerCell (3) when the setting is absent", async () => {
+    const state: State = {
+      schema: 0,
+      project: PROJECT,
+      nodes: [
+        node({
+          id: "P1-N001",
+          title: "A part rated by complexity",
+          stage: "done",
+          done: "2026-10-27",
+          added: "2026-10-25T00:00:00Z",
+          complexity: {
+            level: 3,
+            basis: "estimate",
+            at: "2026-10-20T00:00:00Z",
+            by: "owner",
+          },
+        }),
+      ],
+      tasks: [],
+      decisions: [],
+    };
+    const app = appOver(repoWith(state));
+    const result = await call(app, "measures_read", {});
+    const windows = result.structuredContent!
+      .windows as ProjectMeasuresWindowResult[];
+    const detail = windows[0]!.measures.leadTime
+      .detail as unknown as LeadTimeDetail;
+    expect(detail.minimumPerCell).toBe(3);
+    expect(detail.byComplexity["3"]).toMatchObject({ median: null, count: 1 });
   });
 });

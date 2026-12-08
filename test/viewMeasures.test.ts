@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../src/httpApp.js";
 import type { State } from "../src/model/schema.js";
-import { sampleState, stateJson } from "./support/states.js";
+import { node, sampleState, stateJson } from "./support/states.js";
 import {
   FakeRepository,
   NOW,
@@ -71,5 +71,54 @@ describe("the measures page", () => {
       `/view/${OWNER}/${REPO}/measures`,
     );
     expect(html).not.toContain("<script>");
+  });
+
+  it("omits the lead-time panel when the nearest window has no byComplexity", async () => {
+    const { html } = await get(
+      appOver(repoWith(sampleState())),
+      `/view/${OWNER}/${REPO}/measures`,
+    );
+    expect(html).not.toContain("data-lead-time-tables");
+  });
+
+  it("shows lead time by complexity and by value for the nearest window, with coverage (criterion 12)", async () => {
+    const state: State = {
+      schema: 0,
+      project: "majodali/project-orchestrator",
+      nodes: [
+        node({
+          id: "P1-N001",
+          title: "A part rated by complexity and value",
+          stage: "done",
+          done: "2026-10-27",
+          added: "2026-10-25T00:00:00Z",
+          complexity: {
+            level: 2,
+            basis: "estimate",
+            at: "2026-10-20T00:00:00Z",
+            by: "owner",
+          },
+          value: {
+            level: 4,
+            basis: "estimate",
+            at: "2026-10-20T00:00:00Z",
+            by: "owner",
+          },
+        }),
+      ],
+      tasks: [],
+      decisions: [],
+    };
+    const { html } = await get(
+      appOver(repoWith(state)),
+      `/view/${OWNER}/${REPO}/measures`,
+    );
+    expect(html).toContain('data-lead-time-by="complexity"');
+    expect(html).toContain('data-lead-time-by="value"');
+    expect(html).toContain("Level 2");
+    expect(html).toContain("Level 4");
+    expect(html).toContain("Reading the last 7 days");
+    expect(html).toContain("Coverage: 1 estimate, 0 model, 0 none.");
+    expect(html).toContain("Coverage: 1 own, 0 inherited, 0 none.");
   });
 });

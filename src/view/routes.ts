@@ -253,6 +253,7 @@ import { parseMergeRefusedLines } from "../planRegister/pullRequests.js";
 import { buildAllFlowFigures } from "../model/flows.js";
 import { buildProjectMeasuresOverWindows } from "../model/projectMeasures.js";
 import { parseMeasureSettings } from "../measure/settings.js";
+import { parseImproveSettings } from "../improve/settings.js";
 import { readSettingsText } from "../settingsFile.js";
 import {
   appendMergeWatchLines,
@@ -3277,6 +3278,9 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       month = previousMonth(month);
     }
     const { firedSession } = parseJournal(journalText);
+    const improveSettings = parseImproveSettings(
+      await readSettingsText(read.source, read.page.sha),
+    );
     const windows = buildProjectMeasuresOverWindows(
       {
         state,
@@ -3287,6 +3291,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         firedSession,
         taskOpens: parseTaskOpens(journalText),
         viewSessionLabel: VIEW_SESSION,
+        minimumPerCell: improveSettings.minimumPerCell,
       },
       now(),
     );

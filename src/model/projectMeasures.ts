@@ -10,9 +10,18 @@
  * (criterion 11).
  */
 
-import type { Decision, Node, State, Task } from "./schema.js";
+import {
+  LEVEL_MAX,
+  LEVEL_MIN,
+  type Decision,
+  type Node,
+  type State,
+  type Task,
+} from "./schema.js";
 import type { FiredSessionLine, TaskOpenLine } from "../fire/ledger.js";
 import { answeredFires } from "../fire/ledger.js";
+import { nodesById } from "./check.js";
+import { valueOf } from "./loop.js";
 import {
   ownerActionsByKind,
   type KindTotal,
@@ -476,15 +485,152 @@ export function handActions(
   return { value: null, unit, direction, source, reason: figure.reason };
 }
 
+/** One row of a lead-time-by-level table (P5-N121, child 2,
+ * refinement 2): the median days and the count it was taken over, or
+ * `median: null` with a reason when `count` is below
+ * `improve.minimumPerCell` (RU-019). */
+export interface LevelCell {
+  readonly median: number | null;
+  readonly count: number;
+  readonly reason?: string;
+}
+
+/** A lead-time-by-level table's row keys: the five levels
+ * `levelProblem` (schema.ts) fixes, as strings, plus `"unrated"` for
+ * a node with neither its own level nor, for value, a rated
+ * ancestor. */
+export type LevelCellKey = "1" | "2" | "3" | "4" | "5" | "unrated";
+
+export type LevelTable = Readonly<Record<LevelCellKey, LevelCell>>;
+
+/** How thin a window's complexity and value ratings are (criterion
+ * 11, RU-019): over the same work nodes done in the window as the two
+ * tables, how many carry a complexity, by basis, and how many carry a
+ * value of their own, an inherited one, or none. */
+export interface LeadTimeCoverage {
+  readonly complexity: {
+    readonly estimate: number;
+    readonly model: number;
+    readonly none: number;
+  };
+  readonly value: {
+    readonly own: number;
+    readonly inherited: number;
+    readonly none: number;
+  };
+}
+
+/** `leadTime`'s own `detail` keys (criterion 9), named here so a
+ * reader of `MeasureFigure.detail` — typed `Record<string, unknown>`
+ * so the model needs no schema change (refinement 2) — can cast to
+ * something narrower than `unknown`. */
+export interface LeadTimeDetail {
+  readonly count: number;
+  readonly excludedForNoAddedField: number;
+  readonly byComplexity: LevelTable;
+  readonly byValue: LevelTable;
+  readonly coverage: LeadTimeCoverage;
+  readonly minimumPerCell: number;
+  readonly excludedCheckNodes: number;
+}
+
+function levelCell(
+  days: readonly number[],
+  minimumPerCell: number,
+  label: string,
+): LevelCell {
+  if (days.length < minimumPerCell) {
+    return {
+      median: null,
+      count: days.length,
+      reason:
+        `${days.length} node(s) ${label}, fewer than improve.minimumPerCell ` +
+        `(${minimumPerCell})`,
+    };
+  }
+  return { median: median(days), count: days.length };
+}
+
+/** One lead-time-by-level table (criterion 9): `entries` pairs each
+ * work node's lead time in days with its level, `null` when the node
+ * carries none — counted in the `"unrated"` row instead. */
+function levelTable(
+  entries: ReadonlyArray<{ level: number | null; days: number }>,
+  minimumPerCell: number,
+): LevelTable {
+  const byLevel = new Map<number, number[]>();
+  const unrated: number[] = [];
+  for (const entry of entries) {
+    if (entry.level === null) {
+      unrated.push(entry.days);
+    } else {
+      const list = byLevel.get(entry.level);
+      if (list) list.push(entry.days);
+      else byLevel.set(entry.level, [entry.days]);
+    }
+  }
+  const table = {} as Record<LevelCellKey, LevelCell>;
+  for (let level = LEVEL_MIN; level <= LEVEL_MAX; level += 1) {
+    const days = byLevel.get(level) ?? [];
+    table[String(level) as LevelCellKey] = levelCell(
+      days,
+      minimumPerCell,
+      `at level ${level}`,
+    );
+  }
+  table.unrated = levelCell(unrated, minimumPerCell, "unrated");
+  return table;
+}
+
+function countComplexityBasis(
+  nodes: readonly Node[],
+): LeadTimeCoverage["complexity"] {
+  let estimate = 0;
+  let model = 0;
+  let none = 0;
+  for (const n of nodes) {
+    if (!n.complexity) none += 1;
+    else if (n.complexity.basis === "model") model += 1;
+    else estimate += 1;
+  }
+  return { estimate, model, none };
+}
+
+function countValueBasis(
+  nodes: readonly Node[],
+  byId: Map<string, Node>,
+): LeadTimeCoverage["value"] {
+  let own = 0;
+  let inherited = 0;
+  let none = 0;
+  for (const n of nodes) {
+    const reading = valueOf(n, byId);
+    if (!reading) none += 1;
+    else if (reading.source === "own") own += 1;
+    else inherited += 1;
+  }
+  return { own, inherited, none };
+}
+
 /**
  * How long a piece of work takes to land (criterion 11, D605): the
  * median days from a node's `added` field to it reaching `done`, for
  * nodes done in the window — the shape `opened` gives decision wait.
+ * `detail` also answers lead time by complexity level and by value
+ * level, over the window's work nodes only — a check node has no
+ * plan or specify step and so carries no complexity (refinement 3) —
+ * each cell with its count, the unrated in a cell of their own, and a
+ * cell below `minimumPerCell` null with its reason (criterion 9); and
+ * `excludedCheckNodes`, how many check nodes done in the window
+ * carried an `added` field, counted in the headline value but not in
+ * either table (D670's default: the headline stands as D605 defined
+ * it).
  */
 export function leadTime(
   state: State,
   from: string,
   until: string,
+  minimumPerCell: number,
 ): MeasureFigure {
   const source = "the node's `added` field against `done`";
   const unit = "days";
@@ -507,9 +653,35 @@ export function leadTime(
           : `${doneInWindow.length} node(s) done in this window, none carrying an added field`,
     };
   }
-  const days = withAdded.map((n) =>
-    Math.max(0, daysBetween(n.added, `${n.done}T00:00:00Z`)),
+  const withDays = withAdded.map((n) => ({
+    node: n,
+    days: Math.max(0, daysBetween(n.added, `${n.done}T00:00:00Z`)),
+  }));
+  const days = withDays.map((w) => w.days);
+  const excludedCheckNodes = withDays.filter(
+    (w) => w.node.kind === "check",
+  ).length;
+  const workWithDays = withDays.filter((w) => w.node.kind === "work");
+  const byId = nodesById(state);
+  const byComplexity = levelTable(
+    workWithDays.map((w) => ({
+      level: w.node.complexity ? w.node.complexity.level : null,
+      days: w.days,
+    })),
+    minimumPerCell,
   );
+  const byValue = levelTable(
+    workWithDays.map((w) => {
+      const reading = valueOf(w.node, byId);
+      return { level: reading ? reading.level : null, days: w.days };
+    }),
+    minimumPerCell,
+  );
+  const workDoneInWindow = doneInWindow.filter((n) => n.kind === "work");
+  const coverage: LeadTimeCoverage = {
+    complexity: countComplexityBasis(workDoneInWindow),
+    value: countValueBasis(workDoneInWindow, byId),
+  };
   return {
     value: median(days),
     unit,
@@ -518,6 +690,11 @@ export function leadTime(
     detail: {
       count: withAdded.length,
       excludedForNoAddedField: doneInWindow.length - withAdded.length,
+      byComplexity,
+      byValue,
+      coverage,
+      minimumPerCell,
+      excludedCheckNodes,
     },
   };
 }
@@ -539,6 +716,9 @@ export interface BuildProjectMeasuresInput {
   readonly firedSession: readonly FiredSessionLine[];
   readonly taskOpens: readonly TaskOpenLine[];
   readonly viewSessionLabel: string;
+  /** `improve.minimumPerCell` (P5-N121, child 2, criterion 10),
+   * parsed by the caller as `causeParent` is. */
+  readonly minimumPerCell: number;
 }
 
 /** Every measure for one window (criterion 10). */
@@ -571,7 +751,7 @@ export function buildProjectMeasures(
       from,
       until,
     ),
-    leadTime: leadTime(input.state, from, until),
+    leadTime: leadTime(input.state, from, until, input.minimumPerCell),
   };
 }
 
