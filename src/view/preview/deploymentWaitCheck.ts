@@ -284,13 +284,13 @@ async function main(): Promise<void> {
       ).test(html),
     );
     const rows = [
-      ...html.matchAll(/<li data-deployment-wait="[^"]*">(.*?)<\/li>/g),
+      ...html.matchAll(/<li data-deployment-wait="([^"]*)">(.*?)<\/li>/g),
     ];
     check("the page carries exactly two wait rows", rows.length === 2);
-    const unmatchedRow = rows.find((r) => r[1]!.includes("#2"));
+    const unmatchedRow = rows.find((r) => r[1]!.endsWith("#2"));
     check(
       "the unmatched wait's row names no node",
-      unmatchedRow !== undefined && !unmatchedRow[1]!.includes("node <a"),
+      unmatchedRow !== undefined && !unmatchedRow[2]!.includes("node <a"),
     );
     check(
       "each row links out to the run's own page",
