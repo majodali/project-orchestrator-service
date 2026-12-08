@@ -26,6 +26,7 @@ import { createApp } from "./httpApp.js";
 import { getDefaultMirrorDeps } from "./heldState/defaultMirror.js";
 import { processMirrorBatch } from "./heldState/mirror.js";
 import type { MirrorBatchResult, MirrorRecord } from "./heldState/mirror.js";
+import { logServiceError } from "./model/writeLog.js";
 
 const httpHandler = handle(createApp());
 
@@ -59,8 +60,14 @@ async function handleMirrorEvent(event: SqsEvent): Promise<MirrorBatchResult> {
   }));
   const deps = getDefaultMirrorDeps();
   if (!deps) {
-    console.error(
-      "mirror event received but the held state's table, bucket or queue is not configured",
+    // No project is nameable here: the deployment has no held state
+    // configured at all, so there is no project-specific journal to
+    // append to either (node P2-N266, criterion 1) — logged only.
+    logServiceError(
+      "mirror-event",
+      new Error(
+        "mirror event received but the held state's table, bucket or queue is not configured",
+      ),
     );
     return {
       batchItemFailures: records.map((r) => ({ itemIdentifier: r.messageId })),

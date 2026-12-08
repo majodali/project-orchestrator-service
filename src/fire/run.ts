@@ -36,6 +36,7 @@ import {
 import type { Decision, State, Step } from "../model/schema.js";
 import type { StateStore } from "../model/store.js";
 import type { RunEndedLine, RunStartedLine } from "../model/runLedger.js";
+import { recordServiceError } from "../model/writeLog.js";
 import type { CheckRunsReader } from "../planRegister/commitChecks.js";
 import {
   getDefaultCommitChecks,
@@ -240,8 +241,13 @@ async function appendFiredSessionWithRetry(
       return;
     } catch (err) {
       if (attemptNo === 1) {
-        const message = `fire: fired-session append failed twice for ${attempt.node.id} ${attempt.step} (session ${response.claudeCodeSessionId}, ${response.claudeCodeSessionUrl}): ${err instanceof Error ? err.message : String(err)}`;
-        console.error(message);
+        await recordServiceError(
+          (message, buildJournalLine) =>
+            store.appendJournalLine(message, buildJournalLine),
+          "fire-session-append",
+          err,
+          { node: attempt.node.id, task: attempt.ref.trig },
+        );
         try {
           await writeFireNoSessionLine(store, attempt, firedTs, {
             reason: "session-unconfirmed",
@@ -253,9 +259,12 @@ async function appendFiredSessionWithRetry(
             ),
           });
         } catch (writeErr) {
-          console.error(
-            `fire: fire-no-session fallback also failed for ${attempt.node.id} ${attempt.step}: ` +
-              `${writeErr instanceof Error ? writeErr.message : String(writeErr)}`,
+          await recordServiceError(
+            (message, buildJournalLine) =>
+              store.appendJournalLine(message, buildJournalLine),
+            "fire-no-session-fallback",
+            writeErr,
+            { node: attempt.node.id, task: attempt.ref.trig },
           );
         }
       }
@@ -1202,7 +1211,12 @@ export async function runAfterMergeToolCheck(
         },
       );
     } catch (err) {
-      console.error("after-merge tool check failed:", describeFireErr(err));
+      await recordServiceError(
+        (message, buildLine) => store.appendJournalLine(message, buildLine),
+        "after-merge-tool-check",
+        err,
+        { node: run.node, task: run.task },
+      );
       continue; // left open; the next check tries again
     }
     if (outcome.kind === "passed") continue; // ensureToolRun already closed it
@@ -1275,8 +1289,4 @@ export async function runAfterMergeToolCheck(
       trigger.session,
     );
   }
-}
-
-function describeFireErr(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }

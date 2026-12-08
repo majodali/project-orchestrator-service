@@ -59,6 +59,11 @@ import type { Project } from "./projects.js";
 import { defaultStoreForProject } from "./stateTools.js";
 import { addImprovementEntry } from "./model/loop.js";
 import { NODE_ID } from "./model/schema.js";
+import {
+  appendServiceErrorJournalLine,
+  logServiceError,
+} from "./model/writeLog.js";
+import { getRequestScope, runWithRequestScope } from "./model/requestScope.js";
 import { getServiceIdentity } from "./serviceInfo.js";
 import type { InvokedQualifierInfo } from "./serviceInfo.js";
 import { describeLastSeenGithubRateLimit } from "./planRegister/defaultFetcher.js";
@@ -69,6 +74,21 @@ import { registerWebhookRoutes } from "./webhook/route.js";
 import type { WebhookOptions } from "./webhook/route.js";
 import { remainingTimeMs } from "./lambdaRemainingTime.js";
 import type { LambdaEnvBindings } from "./lambdaRemainingTime.js";
+
+/** `/mcp/:owner/:repo` or `/view/:owner/:repo/...`'s own project
+ * segment, read straight off the path (node P2-N266, specification
+ * §3): cheaper than waiting for each route's own `resolveProject`,
+ * and every service error this request hits, caught anywhere in the
+ * call tree, wants the project named whether or not that call ever
+ * runs. `/github/webhook` names no project this way — it learns one,
+ * if at all, only once its own payload parses — so a service error
+ * there carries `project: null` unless its own catch names one. */
+const REQUEST_PROJECT = /^\/(?:mcp|view)\/([^/]+)\/([^/]+)(?:\/|$)/;
+
+function projectFromPath(path: string): string | null {
+  const match = REQUEST_PROJECT.exec(path);
+  return match ? `${match[1]}/${match[2]}` : null;
+}
 
 export interface CreateAppOptions {
   /** Test-only: the state tools' store and clock (src/stateTools.ts). */
@@ -107,7 +127,7 @@ export interface CreateAppOptions {
  * that reaches it. */
 export function mcpFaultResponse(c: Context, err: unknown): Response {
   const message = err instanceof Error ? err.message : String(err);
-  console.error("mcp request failed:", message);
+  logServiceError("mcp-dispatch", err);
   return c.json(
     {
       jsonrpc: "2.0",
@@ -205,6 +225,28 @@ function invokedQualifier(c: Context): InvokedQualifierInfo | undefined {
 export function createApp(options: CreateAppOptions = {}): Hono {
   const app = new Hono();
 
+  // The request scope every log line reads (node P2-N266,
+  // specification §3): the Lambda context's own request identifier,
+  // or null outside Lambda (every existing test, local dev), and the
+  // project named in the path, for `/mcp` and `/view` alike — read
+  // once here rather than at each of the many routes and checks that
+  // might catch a failure. `place` starts as the matched route's own
+  // pattern and is narrowed to the tool's name once `handleMcp` reads
+  // one.
+  app.use("*", (c, next) => {
+    const requestId =
+      (c.env as LambdaEnvBindings | undefined)?.lambdaContext?.awsRequestId ??
+      null;
+    return runWithRequestScope(
+      {
+        requestId,
+        project: projectFromPath(c.req.path),
+        place: c.req.routePath,
+      },
+      () => next(),
+    );
+  });
+
   const corsMiddleware = cors({
     origin: "*",
     allowMethods: ["GET", "POST", "DELETE", "OPTIONS"],
@@ -297,7 +339,9 @@ export function createApp(options: CreateAppOptions = {}): Hono {
           ).event,
       );
     } catch (recordErr) {
-      console.error("unhandled error symptom recording failed:", recordErr);
+      logServiceError("unhandled-error-symptom", recordErr, {
+        project: `${project.owner}/${project.repo}`,
+      });
     }
   }
 
@@ -322,12 +366,29 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       project: resolved,
     });
     const toolCallInfo = await peekToolCall(c.req.raw);
+    getRequestScope().place = toolCallInfo.tool ?? c.req.routePath;
     await server.connect(transport);
     try {
       return await transport.handleRequest(c.req.raw);
     } catch (err) {
+      // The log line (inside `mcpFaultResponse`) and the journal line
+      // land before the improvement entry `recordUnhandledError` adds
+      // (node P2-N266, specification §4): both are best-effort and
+      // cost no state write, so the record survives even a request
+      // killed during the heavier write that follows.
+      const response = mcpFaultResponse(c, err);
+      await appendServiceErrorJournalLine(
+        (message, buildLine) =>
+          defaultStoreForProject(resolved).appendJournalLine(
+            message,
+            buildLine,
+          ),
+        "mcp-dispatch",
+        err,
+        { project: `${resolved.owner}/${resolved.repo}` },
+      );
       await recordUnhandledError(resolved, toolCallInfo, err);
-      return mcpFaultResponse(c, err);
+      return response;
     } finally {
       await transport.close();
       await server.close();
