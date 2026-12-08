@@ -867,6 +867,17 @@ Resources:
       RouteKey: "GET /view/{owner}/{repo}/measures"
       Target: !Sub "integrations/${McpIntegration}"
 
+  # node P5-N116 — the flows page: every flow the state holds, its
+  # adherence and its median steps and minutes against its bounds, and
+  # any run still going. Same integration, same reasoning as
+  # ViewProjectMeasuresRoute above.
+  ViewProjectFlowsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "GET /view/{owner}/{repo}/flows"
+      Target: !Sub "integrations/${McpIntegration}"
+
   # node P5-N017 — the node panel beside the tree (X1), fetched by the
   # tree page's script in place of a navigation to ViewProjectNodeRoute.
   # Born under the full `/<surface>/<owner>/<repo>/<resource>/<id>`

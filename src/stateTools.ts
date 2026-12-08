@@ -25,6 +25,7 @@ import {
   resolveFence,
 } from "./model/fences.js";
 import { setLine, setLineOrder } from "./model/lines.js";
+import { buildAllFlowFigures, setFlow } from "./model/flows.js";
 import {
   COST_SOURCES,
   DECISION_SUMMARY_MAX_CHARS,
@@ -32,6 +33,7 @@ import {
   FENCE_NAME,
   FENCE_ROLES,
   FINDING_TEXT_MAX_CHARS,
+  FLOW_STEPS_MAX,
   HIGHLIGHTS_MAX_CHARS,
   IMPROVEMENT_CAUSE,
   IMPROVEMENT_CAUSE_REASON_MAX_CHARS,
@@ -45,6 +47,8 @@ import {
   TAKEN_VALUES,
   acceptanceRecordSchema,
   faultsSchema,
+  flowBoundsSchema,
+  flowIdField,
   holdSchema,
   improvementAboutSchema,
   improvementPlaceSchema,
@@ -4829,6 +4833,15 @@ export function registerStateTools(
               "improve.orchestratorProject's own list too; absent reads " +
               "as this project's own product.",
           ),
+        flow: flowIdField
+          .optional()
+          .describe(
+            "The flow this entry is a departure of, when it is one: a " +
+              "departure the service cannot see for itself (a session's " +
+              "reading, the owner's searching), counted against that " +
+              "flow's adherence. Refused, naming the id, when no such " +
+              "flow is set.",
+          ),
         idempotencyKey: idempotencyField,
       },
     },
@@ -4849,6 +4862,7 @@ export function registerStateTools(
                   source: input.source,
                   session: input.session,
                   ...(input.about !== undefined ? { about: input.about } : {}),
+                  ...(input.flow !== undefined ? { flow: input.flow } : {}),
                 },
                 timestamp(now),
               );
@@ -5382,6 +5396,79 @@ export function registerStateTools(
               { order },
               input.session,
               idempotencyFor("line_order_set", input.idempotencyKey, argsHash),
+            );
+          },
+        ),
+      ),
+  );
+
+  server.registerTool(
+    "flow_set",
+    {
+      title: "Set a flow's name, ordered steps and bounds",
+      description:
+        "Sets one flow's record, or replaces it: a name, ordered steps, and the " +
+        "bounds (maxSteps, maxMinutes, needsAtHand) a run of it is read against " +
+        "(P5-N101, child 7, criterion 14). The service's own run detection " +
+        "reads only a fixed, small set of flow ids; flows_read and the flows " +
+        "page answer any other id with a reason instead of a figure, never " +
+        "guessing from the steps' own text. Refused without the open task it " +
+        "names, unless it carries ownerInstruction. " +
+        WARNINGS_NOTE,
+      inputSchema: {
+        flowId: flowIdField.describe(
+          "The flow's own id, lowercase and hyphenated, such as decision-answered.",
+        ),
+        name: z
+          .string()
+          .min(1)
+          .max(80)
+          .describe(
+            "The flow's name in the owner's own words: at least two words, at " +
+              "most 80 characters.",
+          ),
+        steps: z
+          .array(z.string().min(1).max(80))
+          .min(1)
+          .max(FLOW_STEPS_MAX)
+          .describe("The flow's ordered steps, in the owner's own words."),
+        bounds: flowBoundsSchema.describe(
+          "maxSteps, maxMinutes, and needsAtHand: what the actor must have " +
+            "without searching for it.",
+        ),
+        reason: z
+          .string()
+          .min(1)
+          .describe(
+            "Why, in one sentence; goes in the commit and the journal.",
+          ),
+        ...authorityFields,
+        session: sessionField,
+        idempotencyKey: idempotencyField,
+      },
+    },
+    async (input) =>
+      run(() =>
+        withIdempotency(
+          "flow_set",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            let flow: unknown;
+            const result = await guardedWrite(
+              input,
+              `flow ${input.flowId} set`,
+              (state) => {
+                const set = setFlow(state, input);
+                flow = set.flow;
+                return set.event;
+              },
+            );
+            return afterWrite(
+              result,
+              { flowId: input.flowId, flow },
+              input.session,
+              idempotencyFor("flow_set", input.idempotencyKey, argsHash),
             );
           },
         ),
@@ -5974,6 +6061,50 @@ export function registerStateTools(
           until,
         );
         return ok({ windows });
+      }),
+  );
+
+  server.registerTool(
+    "flows_read",
+    {
+      title: "Read the project's flows",
+      description:
+        "Answers every flow the state holds (P5-N101, child 7, criterion " +
+        "14): the share of closed runs inside its bounds, the median steps " +
+        "and minutes against them, and any run still going. Counts only " +
+        "the steps the service can see — its own calls and the view's " +
+        "actions — named in every answer; a session's reading and the " +
+        "owner's searching are never counted, only recorded by hand as an " +
+        "improvement entry naming the flow (improvement_add's own flow), " +
+        "and counted against adherence here. A flow id outside the " +
+        "service's own known set answers with a reason, never a guess from " +
+        "its steps' own text.",
+      inputSchema: {},
+    },
+    async () =>
+      run(async () => {
+        const read = await store().read();
+        if (read.state === null) {
+          return toolError(
+            `orchestration/state.json at ${read.sha} does not validate`,
+          );
+        }
+        const journalText = await store().readJournalMonths(
+          read.sha,
+          RUN_JOURNAL_MONTHS,
+        );
+        const { firedSession } = parseJournal(journalText);
+        const flows = buildAllFlowFigures(
+          {
+            state: read.state,
+            journalText,
+            stepOffered: parseStepOfferedLines(journalText),
+            firedSession,
+            taskOpens: parseTaskOpens(journalText),
+          },
+          timestamp(now),
+        );
+        return ok({ flows });
       }),
   );
 }
