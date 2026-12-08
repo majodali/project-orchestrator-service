@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   DEFAULT_IMPROVE_SETTINGS,
+  DEFAULT_REVIEW_INTERVAL_DAYS,
   parseImproveSettings,
 } from "../src/improve/settings.js";
 
@@ -38,8 +39,51 @@ describe("parseImproveSettings", () => {
     const text = JSON.stringify({ improve: { causeParent: "P5-N101" } });
     expect(parseImproveSettings(text)).toEqual({
       causeParent: "P5-N101",
+      reviewParent: null,
+      reviewIntervalDays: DEFAULT_REVIEW_INTERVAL_DAYS,
       orchestratorProject: null,
     });
+  });
+
+  it("reads a valid reviewParent (P5-N101, child 6)", () => {
+    const text = JSON.stringify({ improve: { reviewParent: "P5-N101" } });
+    expect(parseImproveSettings(text)).toEqual({
+      causeParent: null,
+      reviewParent: "P5-N101",
+      reviewIntervalDays: DEFAULT_REVIEW_INTERVAL_DAYS,
+      orchestratorProject: null,
+    });
+  });
+
+  it("falls back to null when reviewParent is not a node identifier", () => {
+    expect(
+      parseImproveSettings(
+        JSON.stringify({ improve: { reviewParent: "not-a-node" } }),
+      ),
+    ).toEqual(DEFAULT_IMPROVE_SETTINGS);
+    expect(
+      parseImproveSettings(JSON.stringify({ improve: { reviewParent: 5 } })),
+    ).toEqual(DEFAULT_IMPROVE_SETTINGS);
+  });
+
+  it("reads a valid reviewIntervalDays", () => {
+    const text = JSON.stringify({ improve: { reviewIntervalDays: 14 } });
+    expect(parseImproveSettings(text)).toEqual({
+      causeParent: null,
+      reviewParent: null,
+      reviewIntervalDays: 14,
+      orchestratorProject: null,
+    });
+  });
+
+  it("falls back to the 7-day default when reviewIntervalDays is not a positive number", () => {
+    for (const bad of [0, -3, "7", null]) {
+      expect(
+        parseImproveSettings(
+          JSON.stringify({ improve: { reviewIntervalDays: bad } }),
+        ),
+      ).toEqual(DEFAULT_IMPROVE_SETTINGS);
+    }
   });
 
   it("falls back to null when causeParent is not a node identifier", () => {
@@ -59,6 +103,8 @@ describe("parseImproveSettings", () => {
     });
     expect(parseImproveSettings(text)).toEqual({
       causeParent: null,
+      reviewParent: null,
+      reviewIntervalDays: DEFAULT_REVIEW_INTERVAL_DAYS,
       orchestratorProject: "majodali/project-orchestrator",
     });
   });

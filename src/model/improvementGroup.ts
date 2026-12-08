@@ -30,8 +30,14 @@ const TASK_STOPPED_STATUSES = new Set(["blocked", "stale", "needs-judgment"]);
 /** Whether `entry`'s own place — a task, when it names one — stopped
  * that task (criterion 9's "one entry whose place stopped a task").
  * An entry whose place is a node, a decision, a page or a tool names
- * no task, so it never stops one by this test alone. */
-function entryStoppedATask(state: State, entry: ImprovementEntry): boolean {
+ * no task, so it never stops one by this test alone. Exported for
+ * `./improvementReview.ts`'s own `reviewDue` (P5-N101, child 6),
+ * which recomputes the same test directly from the open list rather
+ * than trusting whichever `improvement_group` call last saw it. */
+export function entryStoppedATask(
+  state: State,
+  entry: ImprovementEntry,
+): boolean {
   const taskId = entry.place.task;
   if (taskId === undefined) return false;
   const task = state.tasks.find((t) => t.id === taskId);
