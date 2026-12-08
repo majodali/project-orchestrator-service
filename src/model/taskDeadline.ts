@@ -7,6 +7,7 @@
  * disagree about what the rule is.
  */
 
+import { lastStateWriteTimestampsByTask } from "../fire/ledger.js";
 import type { Node, State, Task } from "./schema.js";
 import type { TaskLivenessSettings } from "./taskLiveness.js";
 
@@ -154,6 +155,31 @@ export function tasksPastDeadline(
     if (deadline !== null && new Date(deadline.at).getTime() <= nowMs) {
       out.push(deadline);
     }
+  }
+  return out;
+}
+
+/** Every open task of `tasks`'s own `Deadline`, by task id — for a
+ * node's page and panel (P2-N272, specification §9), which show one
+ * row per open task and need the same number `task_next`'s own
+ * close reads, never recomputed. `tasks` are a node's own, so `node`
+ * is the one node whose `estimateMinutes` every `execute` task among
+ * them reads. Absent when `journalText` is null (the page skipped
+ * the read) or a task carries no clock (`taskDeadline`'s own `opened`
+ * null). */
+export function openTaskDeadlines(
+  tasks: readonly Task[],
+  node: Node,
+  journalText: string | null,
+  settings: TaskLivenessSettings,
+): Map<string, Deadline> {
+  const out = new Map<string, Deadline>();
+  if (journalText === null) return out;
+  const lastWriteByTask = lastStateWriteTimestampsByTask(journalText);
+  for (const t of tasks) {
+    if (t.status !== "open") continue;
+    const deadline = taskDeadline(t, node, lastWriteByTask, settings);
+    if (deadline !== null) out.set(t.id, deadline);
   }
   return out;
 }

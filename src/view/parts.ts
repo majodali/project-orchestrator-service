@@ -490,6 +490,25 @@ export function liveWatchesSection(watches: readonly LiveWatch[]): string {
   ].join("\n");
 }
 
+const MINUTE_MS = 60_000;
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
+
+/** How long ago `sinceIso` was, as of `nowIso`, in the coarsest unit
+ * that reads as at least one: minutes under an hour, hours under a
+ * day, days otherwise (nodePanel.ts's own criterion 3, now shared
+ * with nodePage.ts's deadline row, P2-N272). */
+export function elapsedSince(sinceIso: string, nowIso: string): string {
+  const ms = Math.max(0, Date.parse(nowIso) - Date.parse(sinceIso));
+  const [n, unit] =
+    ms < HOUR_MS
+      ? [Math.max(1, Math.round(ms / MINUTE_MS)), "minute"]
+      : ms < DAY_MS
+        ? [Math.max(1, Math.round(ms / HOUR_MS)), "hour"]
+        : [Math.max(1, Math.round(ms / DAY_MS)), "day"];
+  return `${n} ${unit}${n === 1 ? "" : "s"}`;
+}
+
 /** One of a node's pull requests, as the panel shows it and the
  * `accept-review` action warns from it (P5-N036): built in
  * ./routes.ts from the App's own read (../planRegister/pullRequestDetails.ts),
