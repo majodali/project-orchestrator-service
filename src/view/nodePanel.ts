@@ -81,11 +81,17 @@ import {
   openFailedWatches,
   type FailedWatch,
 } from "./mergeWatchFailures.js";
+import {
+  openWaitsFromJournal,
+  waitsForNode,
+  type DeploymentWait,
+} from "./deploymentWaits.js";
 import type { PageCommit } from "./html.js";
 import { criteriaOf } from "../model/criteriaFromNote.js";
 import { blobUrl, escapeHtml, richText } from "./html.js";
 import {
   classBadge,
+  deploymentWaitsSection,
   nodeAttentionPath,
   nodeFireAgainPath,
   nodeHref,
@@ -1277,9 +1283,22 @@ export function renderNodePanel(
           node.id,
         )
       : [];
+  // The deployment wait this node's own commit matches, while it
+  // stands (P5-N096 child B, criterion 2): from the same journal text
+  // already read for this panel, never a GitHub call of its own.
+  const nodeDeploymentWaits =
+    journalText != null
+      ? waitsForNode(openWaitsFromJournal(journalText), node.id)
+      : [];
   return [
     `<div class="panel" data-node-panel-content data-node-panel-for="${escapeHtml(node.id)}">`,
     panelHeader(node, cls, commit),
+    deploymentWaitsSection(
+      nodeDeploymentWaits,
+      commit,
+      Date.parse(commit.fetchedAt),
+      false,
+    ),
     needsSection(
       node,
       state,
@@ -1342,7 +1361,10 @@ export function renderNodePanel(
  * (gated, left to the node it verifies, which is itself not held) or
  * a failed verification handed back for automatic rework (blocked),
  * neither of which is this queue's business. */
-export function renderOwnerQueue(state: State): string {
+export function renderOwnerQueue(
+  state: State,
+  deploymentWaits: readonly DeploymentWait[] = [],
+): string {
   const byId = nodesById(state);
   const classes = classifyAll(state);
 
@@ -1363,6 +1385,17 @@ export function renderOwnerQueue(state: State): string {
     .filter((n) => n.kind !== "check" && n.hold !== null)
     .map((n) => nodeSelectLink(n, classes.get(n.id)!));
 
+  // One row per wait, naming and linking the node a `merge-watch` line
+  // matches its head commit to, open or closed; a plain row, not a
+  // node link, where none matches (P5-N096 child B, criteria 1 and 2).
+  const deploymentRows = deploymentWaits.map((w) => {
+    const matched = w.node !== null ? byId.get(w.node) : undefined;
+    if (matched !== undefined) {
+      return nodeSelectLink(matched, classes.get(matched.id)!);
+    }
+    return `<li><span class="note">${escapeHtml(w.repository)} workflow ${escapeHtml(w.workflow)}, environment ${escapeHtml(w.environment)}</span></li>`;
+  });
+
   const group = (label: string, key: string, rows: string[]): string =>
     [
       `<section data-queue-group="${key}">`,
@@ -1379,6 +1412,11 @@ export function renderOwnerQueue(state: State): string {
     group("Open decisions", "decisions", decisionRows),
     group("Starts waiting on approval", "approval", approvalRows),
     group("Held", "held", heldRows),
+    group(
+      "Deployments waiting for your approval",
+      "deployments",
+      deploymentRows,
+    ),
     "</div>",
   ].join("\n");
 }

@@ -46,6 +46,7 @@ import {
 } from "./html.js";
 import {
   classBadge,
+  deploymentWaitsSection,
   failedWatchesSection,
   liveWatchesSection,
   nodeHref,
@@ -56,6 +57,7 @@ import {
   taskSessionCell,
 } from "./parts.js";
 import type { FailedWatch } from "./mergeWatchFailures.js";
+import { openWaitsFromJournal, waitsForNode } from "./deploymentWaits.js";
 import type { LiveWatch } from "../watch/ledger.js";
 
 function field(name: string, heading: string, body: string): string {
@@ -414,10 +416,23 @@ export function renderNodePage(
   setting?: MergeRule,
   journalText?: string | null,
 ): string {
+  // The deployment wait this node's own commit matches, while it
+  // stands (P5-N096 child B, criterion 2): from the same journal text
+  // already read for this page, never a GitHub call of its own.
+  const deploymentWaits =
+    journalText != null
+      ? waitsForNode(openWaitsFromJournal(journalText), node.id)
+      : [];
   const body = [
     pageHeader(commit, nodePagePath(commit.owner, commit.repo, node.id), true),
     projectSelect(projects, commit),
     failedWatchesSection(failedWatches, commit, true),
+    deploymentWaitsSection(
+      deploymentWaits,
+      commit,
+      Date.parse(commit.fetchedAt),
+      true,
+    ),
     sourceLine(commit, commit.sha, true),
     `<main data-node-main="${escapeHtml(node.id)}">`,
     renderNodeMain(
