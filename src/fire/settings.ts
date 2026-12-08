@@ -12,7 +12,18 @@
 
 export type FireRole = "planner" | "implementer" | "reviewer";
 
+/** A repository's fire targets: the three roles, plus
+ * `reviewer-higher` (P6-N009, child A2) — a higher review's own
+ * trigger, on a stronger model, read exactly as the three roles are:
+ * absent, malformed or wrongly typed reads as whatever fallback the
+ * caller uses, and throws nothing. */
+export type FireTargetKey = FireRole | "reviewer-higher";
+
 const FIRE_ROLES: readonly FireRole[] = ["planner", "implementer", "reviewer"];
+const FIRE_TARGET_KEYS: readonly FireTargetKey[] = [
+  ...FIRE_ROLES,
+  "reviewer-higher",
+];
 
 export interface FireTaskRef {
   /** The scheduled task's identifier, prefixed `trig_` despite the
@@ -41,13 +52,16 @@ export interface FireSettings {
    * documents no daily limit, so this is the service's own ceiling,
    * not a clamp against a documented maximum. */
   readonly perAccountDailyCap: number;
-  /** repository -> role -> the scheduled task firing that role's work
-   * in that repository. A repository or role missing here has no
-   * scheduled task configured; an offer that needs one is reported to
-   * the owner, not fired (design 2). */
+  /** repository -> target -> the scheduled task firing that target's
+   * work in that repository: the three roles, and `reviewer-higher`
+   * for a higher review's own trigger (P6-N009, child A2). A
+   * repository or target missing here has no scheduled task
+   * configured; an offer that needs one is reported to the owner, not
+   * fired (design 2) — `reviewer-higher` instead falls back to
+   * `reviewer`, read at the fire (`src/fire/decide.ts`). */
   readonly repositories: ReadonlyMap<
     string,
-    Partial<Record<FireRole, FireTaskRef>>
+    Partial<Record<FireTargetKey, FireTaskRef>>
   >;
 }
 
@@ -138,13 +152,13 @@ export function parseFireSettings(text: string | null): FireSettings {
 
   const repositories = new Map<
     string,
-    Partial<Record<FireRole, FireTaskRef>>
+    Partial<Record<FireTargetKey, FireTaskRef>>
   >();
   if (isRecord(fire.repositories)) {
     for (const [repository, rolesRaw] of Object.entries(fire.repositories)) {
       if (!isRecord(rolesRaw)) continue;
-      const roles: Partial<Record<FireRole, FireTaskRef>> = {};
-      for (const role of FIRE_ROLES) {
+      const roles: Partial<Record<FireTargetKey, FireTaskRef>> = {};
+      for (const role of FIRE_TARGET_KEYS) {
         const entry = rolesRaw[role];
         if (!isRecord(entry)) continue;
         const { trig, secret } = entry;

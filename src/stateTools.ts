@@ -73,6 +73,7 @@ import {
   parseToolsSettings,
   expectedHeads,
   failedCheckNode,
+  isHigherReview,
   mergesAtClose,
   mergeSetOf,
   nextDecisionId,
@@ -2200,6 +2201,16 @@ export function registerStateTools(
             "The node's criteria, by id and text, or null to clear them. " +
               "Counts as the node's scope, like title and outcome.",
           ),
+        questions: nodeSchema.shape.questions
+          .nullable()
+          .optional()
+          .describe(
+            "The node's questions, 1 to 10 strings, or null to clear " +
+              "them. Counts as the node's scope. Refused, naming the " +
+              "task, while an open execute or verify task stands on " +
+              "this node: the questions are no more the worker's or " +
+              "the reviewer's to edit than the oracle is.",
+          ),
         tools: nodeSchema.shape.tools.describe(
           "The node's custom tools, by the three points (beforeClose, " +
             "atVerify, afterMerge), or null to clear them. Counts as the " +
@@ -2912,6 +2923,24 @@ export function registerStateTools(
       // read here, in `fixedFields`, which the envelope's own reduction
       // (`buildEnvelope` below) never touches.
       ...(withholding?.criteria ? { criteria: withholding.criteria } : {}),
+      // The higher review (P6-N009, child A2, criteria 8 and 9): a
+      // check node of a parent with work children, derived here as it
+      // is at the fire (`src/fire/decide.ts`'s own `isHigherReview`),
+      // carrying no field of its own. Its claim answers the parent's
+      // `questions`; where the parent carries none, `questions` is
+      // null and the existing `documents.spec` above already names
+      // it — the check node's own `docs` is a copy of the parent's,
+      // taken when it was added (`enterVerifying`).
+      ...(step === "verify" &&
+      node.kind === "check" &&
+      isHigherReview(node, state)
+        ? {
+            higherReview: true,
+            questions:
+              (node.parent ? byId.get(node.parent)?.questions : undefined) ??
+              null,
+          }
+        : {}),
     };
     return {
       node: {
@@ -3190,6 +3219,9 @@ export function registerStateTools(
               {
                 taskId: done.task.id,
                 moved: done.moved,
+                ...(done.verifyRefusalCheck !== undefined
+                  ? { verifyRefusalCheck: done.verifyRefusalCheck }
+                  : {}),
                 ...(await brief(
                   state,
                   node,
@@ -3576,6 +3608,14 @@ export function registerStateTools(
           "What a `plan` or `specify` step closing `closed` delivers as " +
             "the node's criteria, by id and text, as it delivers `docs`, " +
             "`title` and `outcome`.",
+        ),
+        questions: nodeSchema.shape.questions.describe(
+          "What a `specify` step closing `closed` delivers as the " +
+            "node's questions, 1 to 10 strings, as it delivers `criteria`. " +
+            'A close with `next: "break down"` is refused unless the ' +
+            "node carries questions once this close's own fields are " +
+            "applied: an interior node's check node has criteria to read " +
+            "nowhere else.",
         ),
         tools: nodeSchema.shape.tools.describe(
           "What a `specify` step closing `closed` delivers as the node's " +
@@ -4991,6 +5031,10 @@ export function registerStateTools(
         criteria: nodeSchema.shape.criteria.describe(
           "The node's criteria, by id and text, for a break down step " +
             "entering a child with its criteria already set.",
+        ),
+        questions: nodeSchema.shape.questions.describe(
+          "The node's questions, 1 to 10 strings, for a break down step " +
+            "entering a child with its questions already set.",
         ),
         tools: nodeSchema.shape.tools.describe(
           "The node's custom tools, by the three points (beforeClose, " +

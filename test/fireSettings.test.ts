@@ -68,6 +68,60 @@ describe("parseFireSettings", () => {
     ).toEqual({ trig: "trig_impl_svc", secret: "fire/impl-svc" });
   });
 
+  it("parses a reviewer-higher target the same way as the three roles (P6-N009, child A2, criterion 11)", () => {
+    const settings = parseFireSettings(
+      JSON.stringify({
+        fire: {
+          enabled: true,
+          repositories: {
+            "majodali/project-orchestrator-service": {
+              reviewer: { trig: "trig_rev", secret: "fire/rev" },
+              "reviewer-higher": {
+                trig: "trig_rev_higher",
+                secret: "fire/rev-higher",
+              },
+            },
+          },
+        },
+      }),
+    );
+    expect(
+      settings.repositories.get("majodali/project-orchestrator-service")?.[
+        "reviewer-higher"
+      ],
+    ).toEqual({ trig: "trig_rev_higher", secret: "fire/rev-higher" });
+  });
+
+  it("reads an absent, malformed or wrongly typed reviewer-higher as absent, throwing nothing", () => {
+    for (const reviewerHigher of [
+      undefined,
+      "not an object",
+      { trig: "only-a-trig" },
+      42,
+    ]) {
+      const settings = parseFireSettings(
+        JSON.stringify({
+          fire: {
+            enabled: true,
+            repositories: {
+              "majodali/project-orchestrator-service": {
+                reviewer: { trig: "trig_rev", secret: "fire/rev" },
+                ...(reviewerHigher !== undefined
+                  ? { "reviewer-higher": reviewerHigher }
+                  : {}),
+              },
+            },
+          },
+        }),
+      );
+      expect(
+        settings.repositories.get("majodali/project-orchestrator-service")?.[
+          "reviewer-higher"
+        ],
+      ).toBeUndefined();
+    }
+  });
+
   it("never lets the settings file raise the caps past the documented maximum", () => {
     const settings = parseFireSettings(
       JSON.stringify({
