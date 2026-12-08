@@ -1987,6 +1987,12 @@ message this node's code writes ever carries a token (criterion 8) —
 only the dispatch call itself, over HTTPS, ever sees the App's
 installation token.
 
+**A node's own custom tools (P6-N007) need no further grant.** The
+three tool points — before an execute close, at verification, after
+the merge — dispatch a workflow the same way, through the same App
+and the same `Actions: Read and write` permission above; no new
+owner action this section's O-prev-6 does not already cover.
+
 **O-prev-6 — the owner action this node cannot finish without
 (D152).** Grant the production App `Actions: Read and write` on
 `majodali/project-orchestrator-service` as above, and set the

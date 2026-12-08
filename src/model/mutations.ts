@@ -34,6 +34,8 @@ import type {
   Node,
   Stage,
   State,
+  Task,
+  Tools,
 } from "./schema.js";
 
 export interface NodeUpdateInput {
@@ -64,6 +66,16 @@ export interface NodeUpdateInput {
    * edit. Refused, naming the path and the fence entry, unless every
    * path is provably disjoint from the node's fence. */
   acceptanceCheck?: AcceptanceCheck | null;
+  /** The node's criteria, by id and text, or null to clear them
+   * (docs/specs/p5-n092-criterion-status.md, The field). Counts as
+   * the node's scope, like `fence` and `acceptanceCheck`. */
+  criteria?: Node["criteria"] | null;
+  /** The node's custom tools, by the three points, or null to clear
+   * them (P6-N007, child A1). Counts as the node's scope. Refused,
+   * naming the task, while an open `execute` or `verify` task stands
+   * on this node: the tool a node is judged by is neither the
+   * worker's nor the reviewer's to change. */
+  tools?: Tools | null;
   note?: string | null;
   /** The full list of nodes this one waits for. */
   after?: string[];
@@ -104,6 +116,27 @@ export interface NodeUpdateResult {
   event: WriteEvent;
   /** One phrase per field changed, for the caller's result. */
   changes: string[];
+}
+
+/** The open `execute` task on `nodeId`, or the open `verify` task on
+ * its check child — found by parentage, since a `verify` task runs on
+ * the check node, never the node itself (the rebuild plan, "The
+ * check node"): what an `acceptanceCheck` or `tools` write is refused
+ * for while it stands, the oracle and the tool a node is judged by
+ * being neither the worker's nor the reviewer's to change. */
+function openExecuteOrVerifyTask(
+  state: State,
+  nodeId: string,
+): Task | undefined {
+  return state.tasks.find((t) => {
+    if (t.status !== "open") return false;
+    if (t.step === "execute") return t.node === nodeId;
+    if (t.step === "verify") {
+      const checkNode = state.nodes.find((c) => c.id === t.node);
+      return checkNode?.parent === nodeId;
+    }
+    return false;
+  });
 }
 
 /** Applies a `node_update`: the fields given that differ, and `done`
@@ -243,21 +276,10 @@ export function updateNode(
     JSON.stringify(input.acceptanceCheck) !==
       JSON.stringify(n.acceptanceCheck ?? null)
   ) {
-    // A `verify` task runs on the node's check child, never the node
-    // itself (the rebuild plan, "The check node"); the reviewer's own
-    // open task is found there, by parentage, not by `t.node === n.id`.
-    const openWorkerTask = state.tasks.find((t) => {
-      if (t.status !== "open") return false;
-      if (t.step === "execute") return t.node === n.id;
-      if (t.step === "verify") {
-        const checkNode = state.nodes.find((c) => c.id === t.node);
-        return checkNode?.parent === n.id;
-      }
-      return false;
-    });
-    if (openWorkerTask) {
+    const openTask = openExecuteOrVerifyTask(state, n.id);
+    if (openTask) {
       throw new NotFoundError(
-        `refused: ${openWorkerTask.id} is an open ${openWorkerTask.step} task on ${n.id}; its acceptance check is not the worker's or the reviewer's to edit. Nothing was committed.`,
+        `refused: ${openTask.id} is an open ${openTask.step} task on ${n.id}; its acceptance check is not the worker's or the reviewer's to edit. Nothing was committed.`,
       );
     }
     changes.push(`acceptanceCheck ${input.acceptanceCheck ? "set" : "none"}`);
@@ -265,6 +287,28 @@ export function updateNode(
   }
   if (input.fence !== undefined || input.acceptanceCheck !== undefined) {
     assertAcceptanceCheckDisjoint(state, n);
+  }
+  if (input.criteria !== undefined) {
+    if (input.criteria !== null) {
+      changes.push(`criteria ${input.criteria.length} item(s)`);
+      n.criteria = input.criteria;
+    } else if (n.criteria !== undefined) {
+      changes.push("criteria cleared");
+      n.criteria = undefined;
+    }
+  }
+  if (
+    input.tools !== undefined &&
+    JSON.stringify(input.tools) !== JSON.stringify(n.tools ?? null)
+  ) {
+    const openTask = openExecuteOrVerifyTask(state, n.id);
+    if (openTask) {
+      throw new NotFoundError(
+        `refused: ${openTask.id} is an open ${openTask.step} task on ${n.id}; its tools are not the worker's or the reviewer's to change. Nothing was committed.`,
+      );
+    }
+    changes.push(`tools ${input.tools ? "set" : "none"}`);
+    n.tools = input.tools;
   }
   if (input.note !== undefined) {
     changes.push("note");

@@ -283,6 +283,64 @@ describe("GET /view/<owner>/<repo>/api/node/<id>", () => {
     expect(docAt).toBeGreaterThan(tableAt);
   });
 
+  it('shows the criteria field as a table, data-criteria-source="field", above the note\'s own branches (node P5-N126, child A)', async () => {
+    const state = sampleState();
+    const n = state.nodes.find((x) => x.id === "P1-N004")!;
+    n.note = "Criteria.\n1. From the note, never read now.";
+    n.criteria = [
+      { id: "1", text: "First, from the field." },
+      { id: "2", text: "Second, from the field." },
+    ];
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), panelPath("P1-N004"));
+    expect(html).toContain('data-criteria-source="field"');
+    expect(html).toContain(
+      '<div class="table-wrap"><table class="criteria" data-criteria-table>',
+    );
+    expect(html).toContain('<tr data-criterion="1">');
+    expect(html).toContain("First, from the field.");
+    const criteriaAt = html.indexOf("<section data-panel-criteria>");
+    const criteriaEnd = html.indexOf("</section>", criteriaAt);
+    expect(html.slice(criteriaAt, criteriaEnd)).not.toContain(
+      "From the note, never read now.",
+    );
+  });
+
+  it("shows the field's table, then the document's link line after it, when the node also names one", async () => {
+    const state = sampleState();
+    const n = state.nodes.find((x) => x.id === "P1-N003")!;
+    n.criteria = [{ id: "1", text: "From the field." }];
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), panelPath("P1-N003"));
+    expect(html).toContain('data-criteria-source="field"');
+    const tableAt = html.indexOf("data-criteria-table");
+    const docAt = html.indexOf("plan: docs/plans/third.md");
+    expect(tableAt).toBeGreaterThanOrEqual(0);
+    expect(docAt).toBeGreaterThan(tableAt);
+  });
+
+  it("falls back to the note's own branches when the field is absent, today's assertions standing", async () => {
+    const { html } = await get(appOver(sampleRepo()), panelPath("P1-N003"));
+    expect(html).not.toContain('data-criteria-source="field"');
+    expect(html).toContain('data-criteria-source="document"');
+  });
+
+  it("falls back to the note's own branches when the field is present but empty", async () => {
+    const state = sampleState();
+    const n = state.nodes.find((x) => x.id === "P1-N003")!;
+    n.criteria = [];
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), panelPath("P1-N003"));
+    expect(html).not.toContain('data-criteria-source="field"');
+    expect(html).toContain('data-criteria-source="document"');
+  });
+
   it("carries the one met-or-not judgement from the check child's last verify task", async () => {
     // Met: the node and its check child both reached `done`.
     const met = sampleState();

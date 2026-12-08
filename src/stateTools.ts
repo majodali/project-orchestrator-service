@@ -46,6 +46,7 @@ import {
   acceptanceRecordSchema,
   faultsSchema,
   holdSchema,
+  improvementAboutSchema,
   improvementPlaceSchema,
   lineOrderField,
   lineSchema,
@@ -56,6 +57,7 @@ import {
   type Decision,
   type Node,
   type State,
+  type ToolRunResult,
 } from "./model/schema.js";
 import {
   addImprovementEntry,
@@ -67,6 +69,8 @@ import {
   completeNode,
   describeUnavailable,
   effectiveMergeRule,
+  effectiveTools,
+  parseToolsSettings,
   expectedHeads,
   failedCheckNode,
   mergesAtClose,
@@ -94,12 +98,14 @@ import {
   type MergeRule,
   type OpenResult,
   type RemoveResult,
+  type ToolsSettings,
 } from "./model/loop.js";
 import {
   allTasks,
   buildEnvelope,
   type EnvelopeTask,
 } from "./model/claimEnvelope.js";
+import { migrateCriteriaFromNotes } from "./model/criteriaMigration.js";
 import { closeDecision, updateNode } from "./model/mutations.js";
 import {
   NotFoundError,
@@ -120,8 +126,18 @@ import {
   getDefaultPullRequestDetails,
   getDefaultPullRequests,
   getDefaultShowcaseFiles,
+  getDefaultToolRun,
   isGithubAllowanceLow,
 } from "./planRegister/defaultFetcher.js";
+import type {
+  ToolDispatch,
+  ToolRunReader,
+} from "./planRegister/toolRunClient.js";
+import {
+  ensureToolRun,
+  readToolRunStatus,
+  type ToolCheckOutcome,
+} from "./toolRun/run.js";
 import { getDefaultVersionMarker } from "./marker/default.js";
 import { getDefaultHeldStateWriter } from "./heldState/default.js";
 import { readHeldStateMode } from "./heldState/settings.js";
@@ -178,6 +194,7 @@ import { appendMergeRuleFinishedLine } from "./mergeRuleJournal.js";
 import { defaultFireRuntime } from "./fire/default.js";
 import { parseMeasureSettings } from "./measure/settings.js";
 import { parseImproveSettings } from "./improve/settings.js";
+import { parseProjectId, projectId } from "./projects.js";
 import {
   groupImprovementEntries,
   type ImprovementGroupResult,
@@ -282,6 +299,12 @@ export interface StateToolsOptions {
   /** Test-only: the store over a fake repository. Production builds
    * one over the GitHub App. */
   store?: StateStore;
+  /** Test-only: the store an entry `about: "orchestrator"` is copied
+   * into (P5-N101, child 10, criterion 16), keyed by the target
+   * project `improve.orchestratorProject` names. Production builds
+   * one over the GitHub App the same way `defaultStoreForProject`
+   * already does for the service's own symptoms. */
+  otherProjectStore?: (project: { owner: string; repo: string }) => StateStore;
   /** Test-only: the pull request client. Production uses the App. */
   pullRequests?: PullRequests;
   /** Test-only: the pull request detail reader (P2-N087), for a
@@ -291,6 +314,11 @@ export interface StateToolsOptions {
    * step's claim on a node with a preview configured. Production uses
    * the App. */
   previewDispatch?: PreviewDispatch;
+  /** Test-only: the tool-run client (P6-N007, child A2) — dispatches a
+   * node's custom tool and reads its verdict. Production uses the
+   * App, the same `Actions: Read and write` permission the preview
+   * dispatcher already needs. */
+  toolRun?: ToolDispatch & ToolRunReader;
   /** Test-only: the preview reading's runtime (P2-N127) — the token
    * read and the clock `preview_read` and a verify claim's own
    * reading use. Production reads the token from Secrets Manager
@@ -697,6 +725,18 @@ export function registerStateTools(
       });
     })();
 
+  /** The store an entry `about: "orchestrator"` is copied into
+   * (P5-N101, child 10, criterion 16): a fresh, best-effort store over
+   * whatever project `improve.orchestratorProject` names, never this
+   * request's own `store()` — a different project's commit, with no
+   * post-commit check of this one's. */
+  const otherProjectStore = (project: {
+    owner: string;
+    repo: string;
+  }): StateStore =>
+    options.otherProjectStore?.(project) ??
+    defaultStoreForProject(project, now);
+
   const pullRequests = (): PullRequests =>
     options.pullRequests ??
     (() => {
@@ -747,6 +787,22 @@ export function registerStateTools(
       return parseMeasureSettings(text);
     } catch {
       return parseMeasureSettings(null);
+    }
+  };
+
+  /** The `tools` section of `orchestration/orchestrator.json` at the
+   * project's current head (P6-N007, child A1): the project's own
+   * default list per point, read the same way `measureSettings`
+   * reads its own section. Read before an execute close's fifth
+   * check, to resolve a node's effective `beforeClose` list. */
+  const toolsSettings = async (): Promise<ToolsSettings> => {
+    try {
+      const text = await store().readOrchestratorSettingsAt(
+        await store().headSha(),
+      );
+      return parseToolsSettings(text);
+    } catch {
+      return parseToolsSettings(null);
     }
   };
 
@@ -874,6 +930,13 @@ export function registerStateTools(
       const { owner, repo } = requireProject();
       return getDefaultPreviewDispatch(owner, repo);
     })();
+
+  /** The tool-run client for `repo` (P6-N007, child A2): one App
+   * token per repository, like `previewDispatch` above, but keyed by
+   * the node's own repository rather than the project's — a node's
+   * tools dispatch in the repository its work is claimed from. */
+  const toolRun = (owner: string, repo: string): ToolDispatch & ToolRunReader =>
+    options.toolRun ?? getDefaultToolRun(owner, repo);
 
   const previewReadRuntime = (): PreviewReadRuntime =>
     options.previewRead ?? {
@@ -1986,6 +2049,79 @@ export function registerStateTools(
   );
 
   server.registerTool(
+    "criteria_from_notes",
+    {
+      title: "Backfill criteria from notes",
+      description:
+        "A maintenance tool beside `project_reset` (docs/specs/" +
+        "p5-n092-criterion-status.md, The note migration): in one commit, " +
+        "writes the `criteria` field on every work node whose note answers " +
+        "a list by the rule src/model/criteriaFromNote.ts states, unless " +
+        "the node already carries the field or another session's task is " +
+        "open on it — that node is skipped and named, with the reason. " +
+        "Takes no criteria data: it reads the notes itself, and edits no " +
+        "note and no other field. Answers, and journals, the count " +
+        "written, the count already carrying the field, and every skipped " +
+        "node with its reason; run a second time, it writes nothing and " +
+        "says so.",
+      inputSchema: {
+        task: z
+          .string()
+          .regex(/^T\d{3,}$/)
+          .describe(
+            "The open task this write is part of: claim a node with task_open first.",
+          ),
+        reason: z
+          .string()
+          .min(1)
+          .describe(
+            "Why, in one sentence; goes in the commit and the journal.",
+          ),
+        session: sessionField,
+        idempotencyKey: idempotencyField,
+      },
+    },
+    async (input) =>
+      run(() =>
+        withIdempotency(
+          "criteria_from_notes",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            let written: string[] = [];
+            let alreadyHadField: string[] = [];
+            let skipped: Array<{ node: string; reason: string }> = [];
+            const result = await guardedWrite(
+              { task: input.task },
+              "criteria_from_notes",
+              (state) => {
+                const applied = migrateCriteriaFromNotes(state, {
+                  task: input.task,
+                  reason: input.reason,
+                  session: input.session,
+                });
+                written = applied.written;
+                alreadyHadField = applied.alreadyHadField;
+                skipped = applied.skipped;
+                return applied.event;
+              },
+            );
+            return afterWrite(
+              result,
+              { written, alreadyHadField, skipped },
+              input.session,
+              idempotencyFor(
+                "criteria_from_notes",
+                input.idempotencyKey,
+                argsHash,
+              ),
+            );
+          },
+        ),
+      ),
+  );
+
+  server.registerTool(
     "node_update",
     {
       title: "Update a node",
@@ -2049,6 +2185,20 @@ export function registerStateTools(
             "oracle is not the worker's or the reviewer's to edit. Refused, " +
             "naming the path and the fence entry, unless every path is " +
             "provably disjoint from the node's fence.",
+        ),
+        criteria: nodeSchema.shape.criteria
+          .nullable()
+          .optional()
+          .describe(
+            "The node's criteria, by id and text, or null to clear them. " +
+              "Counts as the node's scope, like title and outcome.",
+          ),
+        tools: nodeSchema.shape.tools.describe(
+          "The node's custom tools, by the three points (beforeClose, " +
+            "atVerify, afterMerge), or null to clear them. Counts as the " +
+            "node's scope. Refused, naming the task, while an open execute " +
+            "or verify task stands on this node: the tool a node is judged " +
+            "by is neither the worker's nor the reviewer's to change.",
         ),
         note: z.string().nullable().optional(),
         after: z
@@ -2457,6 +2607,131 @@ export function registerStateTools(
             }),
       },
     };
+  };
+
+  /** The verified node's `atVerify` tools, started at a `verify` claim
+   * (P6-N007, child A3, criteria 1 to 3): one dispatch per effective
+   * tool and pull request, through A2's own module (`ensureToolRun`)
+   * — no new dispatch or lookup code is added — the subject commit
+   * being that pull request's head commit, read the same way the
+   * `verify` close reads it below (`pullRequests().get`), so the two
+   * never disagree on the identifier a retried call must find.
+   * `undefined` when the verified node's effective `atVerify` list is
+   * empty (criterion 7: no GitHub call) or it carries no pull request
+   * yet. A tool that cannot be started is named in the answer with
+   * what was required and what was found (criterion 8, RU-013); the
+   * claim itself is never refused for it. */
+  const toolRunsForVerify = async (
+    state: State,
+    node: Node,
+    taskId: string,
+  ): Promise<{ toolRuns: Record<string, unknown>[] } | undefined> => {
+    if (node.kind !== "check" || node.parent === null) return undefined;
+    const verified = state.nodes.find((n) => n.id === node.parent);
+    if (!verified) return undefined;
+    const settings = await toolsSettings();
+    const workflows = effectiveTools(verified, "atVerify", settings);
+    if (workflows.length === 0) return undefined;
+    const refs = pullRequestsOf(state, verified.id);
+    if (refs.length === 0) return undefined;
+    const repo = repositoryOf(verified, state);
+    const [toolOwner, toolRepoName] = repo.split("/") as [string, string];
+    const { owner: projectOwner, repo: projectRepo } = requireProject();
+    let defaultBranch: string;
+    try {
+      defaultBranch = await pullRequests().defaultBranch(repo);
+    } catch (err) {
+      return {
+        toolRuns: workflows.map((workflow) => ({
+          workflow,
+          dispatched: false,
+          error: `could not read ${repo}'s default branch to dispatch ${workflow}: ${describeError(err)}`,
+        })),
+      };
+    }
+    const resolvedToolFence = verified.fence
+      ? resolveFence(state, verified.fence)
+      : null;
+    const toolRunClient = toolRun(toolOwner, toolRepoName);
+    const toolRunDeps = {
+      dispatch: toolRunClient,
+      read: toolRunClient,
+      readJournal: async () => store().readJournalAt(await store().headSha()),
+      appendJournalLine: (message: string, buildLine: () => string) =>
+        store().appendJournalLine(message, buildLine),
+      now,
+    };
+    const entries: Record<string, unknown>[] = [];
+    for (const ref of refs) {
+      let subjectCommit: string;
+      try {
+        subjectCommit = (await pullRequests().get(ref)).headSha;
+      } catch (err) {
+        for (const workflow of workflows) {
+          entries.push({
+            workflow,
+            pullRequest: ref,
+            dispatched: false,
+            error: `could not read ${ref}'s head commit: ${describeError(err)}`,
+          });
+        }
+        continue;
+      }
+      const parsedPr = parsePullRequestRef(ref);
+      for (const workflow of workflows) {
+        const runsUrl = `https://github.com/${toolOwner}/${toolRepoName}/actions/workflows/${workflow}`;
+        try {
+          await ensureToolRun(toolRunDeps, {
+            owner: toolOwner,
+            repo: toolRepoName,
+            workflowFile: workflow,
+            node: verified.id,
+            task: taskId,
+            point: "atVerify",
+            subjectCommit,
+            dispatchedRef: defaultBranch,
+            attributes: {
+              project: `${projectOwner}/${projectRepo}`,
+              node: verified.id,
+              title: verified.title,
+              stage: verified.stage,
+              repository: repo,
+              task: taskId,
+              step: "verify",
+              pullRequest: ref,
+              pullRequestNumber: parsedPr?.number ?? null,
+              fence: resolvedToolFence
+                ? {
+                    name: verified.fence!,
+                    include: resolvedToolFence.include,
+                    exclude: resolvedToolFence.exclude,
+                  }
+                : null,
+              acceptanceCheck: verified.acceptanceCheck
+                ? { paths: verified.acceptanceCheck.paths }
+                : null,
+            },
+          });
+          entries.push({
+            workflow,
+            pullRequest: ref,
+            dispatchedRef: defaultBranch,
+            dispatched: true,
+            runsUrl,
+          });
+        } catch (err) {
+          entries.push({
+            workflow,
+            pullRequest: ref,
+            dispatchedRef: defaultBranch,
+            dispatched: false,
+            error: `could not start or read ${verified.id}'s verification tool ${workflow}: ${describeError(err)}`,
+            runsUrl,
+          });
+        }
+      }
+    }
+    return { toolRuns: entries };
   };
 
   /** `task_next`'s `firedFor` (P2-N122, design 1): the node and step a
@@ -2941,6 +3216,9 @@ export function registerStateTools(
                       preRead.sha,
                     )) ?? {})
                   : {}),
+                ...(input.step === "verify"
+                  ? ((await toolRunsForVerify(state, node, done.task.id)) ?? {})
+                  : {}),
               },
               input.session,
               idempotencyFor("task_open", input.idempotencyKey, argsHash),
@@ -3287,6 +3565,16 @@ export function registerStateTools(
             "fence entry, unless every path is provably disjoint from the " +
             "node's fence.",
         ),
+        criteria: nodeSchema.shape.criteria.describe(
+          "What a `plan` or `specify` step closing `closed` delivers as " +
+            "the node's criteria, by id and text, as it delivers `docs`, " +
+            "`title` and `outcome`.",
+        ),
+        tools: nodeSchema.shape.tools.describe(
+          "What a `specify` step closing `closed` delivers as the node's " +
+            "tools, by the three points (beforeClose, atVerify, " +
+            "afterMerge), as it delivers `fence`, `docs` and `next`.",
+        ),
         branch: z
           .string()
           .min(1)
@@ -3448,6 +3736,25 @@ export function registerStateTools(
             // (P6-N006, child A2, criterion 5): named in the answer at
             // a blocked or needs-judgment close, never refusing it.
             let filesInsideAcceptanceCheck: string[] | undefined;
+            // The fifth check's own informational reading (P6-N007,
+            // child A2, criterion 11): each effective `beforeClose`
+            // tool's recorded verdict, or its absence, named in the
+            // answer at a blocked or needs-judgment close — read-only,
+            // never dispatching, and best effort like the two above.
+            let toolRunStatuses:
+              | Array<{
+                  workflow: string;
+                  verdict: string;
+                  runUrl?: string;
+                  conclusion?: string;
+                }>
+              | undefined;
+            // The verified node's effective `atVerify` tools, read at
+            // this `verify` close (P6-N007, child A3, criteria 4 to
+            // 6): recorded on the task and named in the answer
+            // whichever way a verdict falls (D610) — never refuses
+            // this close, on any status.
+            let verifyToolRuns: ToolRunResult[] | undefined;
             // The supersession (P2-N255): the earlier task this close's
             // own pull request replaces, its pull request, and what
             // GitHub's comment-and-close call answered, when it ran.
@@ -3500,6 +3807,207 @@ export function registerStateTools(
                   } catch {
                     // Best effort: omitted from the answer rather than
                     // blocking a close this check does not gate.
+                  }
+                }
+              }
+              if (
+                !accepted &&
+                task !== undefined &&
+                headNode !== undefined &&
+                task.step === "execute"
+              ) {
+                const settings = await toolsSettings();
+                const workflows = effectiveTools(
+                  headNode,
+                  "beforeClose",
+                  settings,
+                );
+                const prRef = pr ?? task.pr;
+                if (workflows.length > 0 && prRef !== null) {
+                  try {
+                    const prState = await pullRequests().get(prRef);
+                    const journalText = await store().readJournalAt(
+                      await store().headSha(),
+                    );
+                    toolRunStatuses = workflows.map((workflow) => {
+                      const status = readToolRunStatus(
+                        journalText,
+                        headNode.id,
+                        "beforeClose",
+                        workflow,
+                        prState.headSha,
+                      );
+                      return {
+                        workflow: status.workflow,
+                        verdict: status.verdict,
+                        ...(status.runUrl !== undefined
+                          ? { runUrl: status.runUrl }
+                          : {}),
+                        ...(status.conclusion !== undefined
+                          ? { conclusion: status.conclusion }
+                          : {}),
+                      };
+                    });
+                  } catch {
+                    // Best effort, as the fence and acceptance-check
+                    // readings above are.
+                  }
+                }
+              }
+              // The verification point (P6-N007, child A3, criteria 4
+              // to 6): on every status, never gated by `accepted` —
+              // D610 refuses no close for a tool run, whichever way it
+              // falls, so this always runs on a `verify` close of a
+              // check node, through A2's own module.
+              if (
+                task !== undefined &&
+                headNode !== undefined &&
+                task.step === "verify" &&
+                headNode.kind === "check" &&
+                headNode.parent !== null
+              ) {
+                const verifiedForTools = state.nodes.find(
+                  (n) => n.id === headNode.parent,
+                );
+                if (verifiedForTools !== undefined) {
+                  const atVerifySettings = await toolsSettings();
+                  const atVerifyWorkflows = effectiveTools(
+                    verifiedForTools,
+                    "atVerify",
+                    atVerifySettings,
+                  );
+                  const atVerifyRefs = pullRequestsOf(
+                    state,
+                    verifiedForTools.id,
+                  );
+                  if (atVerifyWorkflows.length > 0 && atVerifyRefs.length > 0) {
+                    const toolRepo = repositoryOf(verifiedForTools, state);
+                    const [atVerifyOwner, atVerifyRepoName] = toolRepo.split(
+                      "/",
+                    ) as [string, string];
+                    const { owner: projectOwner, repo: projectRepo } =
+                      requireProject();
+                    const resolvedToolFence = verifiedForTools.fence
+                      ? resolveFence(state, verifiedForTools.fence)
+                      : null;
+                    const atVerifyClient = toolRun(
+                      atVerifyOwner,
+                      atVerifyRepoName,
+                    );
+                    const atVerifyDeps = {
+                      dispatch: atVerifyClient,
+                      read: atVerifyClient,
+                      readJournal: async () =>
+                        store().readJournalAt(await store().headSha()),
+                      appendJournalLine: (
+                        message: string,
+                        buildLine: () => string,
+                      ) => store().appendJournalLine(message, buildLine),
+                      now,
+                    };
+                    let atVerifyDefaultBranch: string | undefined;
+                    try {
+                      atVerifyDefaultBranch =
+                        await pullRequests().defaultBranch(toolRepo);
+                    } catch {
+                      atVerifyDefaultBranch = undefined;
+                    }
+                    const results: ToolRunResult[] = [];
+                    for (const ref of atVerifyRefs) {
+                      const parsedPr = parsePullRequestRef(ref);
+                      let subjectCommit: string | undefined;
+                      try {
+                        subjectCommit = (await pullRequests().get(ref)).headSha;
+                      } catch (err) {
+                        for (const workflow of atVerifyWorkflows) {
+                          results.push({
+                            workflow,
+                            pullRequest: ref,
+                            verdict: "unread",
+                            error: `could not read ${ref}'s head commit: ${describeError(err)}`,
+                          });
+                        }
+                        continue;
+                      }
+                      for (const workflow of atVerifyWorkflows) {
+                        if (atVerifyDefaultBranch === undefined) {
+                          results.push({
+                            workflow,
+                            pullRequest: ref,
+                            verdict: "unread",
+                            error: `could not read ${toolRepo}'s default branch`,
+                          });
+                          continue;
+                        }
+                        try {
+                          const outcome = await ensureToolRun(atVerifyDeps, {
+                            owner: atVerifyOwner,
+                            repo: atVerifyRepoName,
+                            workflowFile: workflow,
+                            node: verifiedForTools.id,
+                            task: task.id,
+                            point: "atVerify",
+                            subjectCommit,
+                            dispatchedRef: atVerifyDefaultBranch,
+                            attributes: {
+                              project: `${projectOwner}/${projectRepo}`,
+                              node: verifiedForTools.id,
+                              title: verifiedForTools.title,
+                              stage: verifiedForTools.stage,
+                              repository: toolRepo,
+                              task: task.id,
+                              step: "verify",
+                              pullRequest: ref,
+                              pullRequestNumber: parsedPr?.number ?? null,
+                              fence: resolvedToolFence
+                                ? {
+                                    name: verifiedForTools.fence!,
+                                    include: resolvedToolFence.include,
+                                    exclude: resolvedToolFence.exclude,
+                                  }
+                                : null,
+                              acceptanceCheck: verifiedForTools.acceptanceCheck
+                                ? {
+                                    paths:
+                                      verifiedForTools.acceptanceCheck.paths,
+                                  }
+                                : null,
+                            },
+                          });
+                          if (outcome.kind === "pending") {
+                            results.push({
+                              workflow,
+                              pullRequest: ref,
+                              verdict: "unread",
+                            });
+                          } else if (outcome.kind === "passed") {
+                            results.push({
+                              workflow,
+                              pullRequest: ref,
+                              verdict: "passed",
+                            });
+                          } else {
+                            results.push({
+                              workflow,
+                              pullRequest: ref,
+                              verdict: "failed",
+                              conclusion: outcome.conclusion,
+                              ...(outcome.runUrl !== null
+                                ? { runUrl: outcome.runUrl }
+                                : {}),
+                            });
+                          }
+                        } catch (err) {
+                          results.push({
+                            workflow,
+                            pullRequest: ref,
+                            verdict: "unread",
+                            error: `could not start or read ${verifiedForTools.id}'s verification tool ${workflow}: ${describeError(err)}`,
+                          });
+                        }
+                      }
+                    }
+                    verifyToolRuns = results;
                   }
                 }
               }
@@ -3577,6 +4085,96 @@ export function registerStateTools(
                         const more = outside.length - shown.length;
                         throw new NotFoundError(
                           `refused: ${prRef} touches ${outside.length} file(s) outside ${headNode.id}'s fence ${headNode.fence}: ${shown.join(", ")}${more > 0 ? `, and ${more} more` : ""}. Nothing was committed.`,
+                        );
+                      }
+                    }
+                  }
+                  // The fifth check (P6-N007, child A2, criterion 9):
+                  // last, after the fence check, and the only one of
+                  // the five that starts work. For each tool of the
+                  // effective `beforeClose` list, in order: a pass
+                  // lets the close through to the next one; a failure
+                  // or no verdict yet refuses the close, naming the
+                  // workflow and, for a failure, the run's URL and
+                  // conclusion, or, for no verdict yet, that the close
+                  // is to be called again. An empty effective list
+                  // makes no GitHub call (A1, criterion 7).
+                  const beforeCloseSettings = await toolsSettings();
+                  const beforeCloseTools = effectiveTools(
+                    headNode,
+                    "beforeClose",
+                    beforeCloseSettings,
+                  );
+                  if (beforeCloseTools.length > 0) {
+                    const { owner: projectOwner, repo: projectRepo } =
+                      requireProject();
+                    const [toolOwner, toolRepoName] = repo.split("/") as [
+                      string,
+                      string,
+                    ];
+                    const parsedPr = parsePullRequestRef(prRef);
+                    const resolvedToolFence = headNode.fence
+                      ? resolveFence(state, headNode.fence)
+                      : null;
+                    const toolRunClient = toolRun(toolOwner, toolRepoName);
+                    const toolRunDeps = {
+                      dispatch: toolRunClient,
+                      read: toolRunClient,
+                      readJournal: async () =>
+                        store().readJournalAt(await store().headSha()),
+                      appendJournalLine: (
+                        message: string,
+                        buildLine: () => string,
+                      ) => store().appendJournalLine(message, buildLine),
+                      now,
+                    };
+                    for (const workflow of beforeCloseTools) {
+                      let outcome: ToolCheckOutcome;
+                      try {
+                        outcome = await ensureToolRun(toolRunDeps, {
+                          owner: toolOwner,
+                          repo: toolRepoName,
+                          workflowFile: workflow,
+                          node: headNode.id,
+                          task: task.id,
+                          point: "beforeClose",
+                          subjectCommit: prState.headSha,
+                          dispatchedRef: defaultBranch,
+                          attributes: {
+                            project: `${projectOwner}/${projectRepo}`,
+                            node: headNode.id,
+                            title: headNode.title,
+                            stage: headNode.stage,
+                            repository: repo,
+                            task: task.id,
+                            step: task.step,
+                            pullRequest: prRef,
+                            pullRequestNumber: parsedPr?.number ?? null,
+                            fence: resolvedToolFence
+                              ? {
+                                  name: headNode.fence!,
+                                  include: resolvedToolFence.include,
+                                  exclude: resolvedToolFence.exclude,
+                                }
+                              : null,
+                            acceptanceCheck: headNode.acceptanceCheck
+                              ? { paths: headNode.acceptanceCheck.paths }
+                              : null,
+                          },
+                        });
+                      } catch (err) {
+                        throw new NotFoundError(
+                          `refused: could not start or read ${headNode.id}'s before-close tool ${workflow}: ${describeError(err)}. Nothing was committed.`,
+                        );
+                      }
+                      if (outcome.kind === "failed") {
+                        throw new NotFoundError(
+                          `refused: ${headNode.id}'s before-close tool ${workflow} failed (${outcome.conclusion}): ${outcome.runUrl ?? "no run URL"}. Nothing was committed.`,
+                        );
+                      }
+                      if (outcome.kind === "pending") {
+                        throw new NotFoundError(
+                          `refused: ${headNode.id}'s before-close tool ${workflow} is still running; call task_close again once it finishes. Nothing was committed.`,
                         );
                       }
                     }
@@ -3757,6 +4355,9 @@ export function registerStateTools(
                       ...(supersedeTaskId === undefined
                         ? {}
                         : { supersedes: supersedeTaskId }),
+                      ...(verifyToolRuns === undefined
+                        ? {}
+                        : { toolRuns: verifyToolRuns }),
                       status: input.status as CloseInput["status"],
                     },
                     scopeAtBase,
@@ -3832,6 +4433,10 @@ export function registerStateTools(
                   : {}),
                 ...(filesInsideAcceptanceCheck !== undefined
                   ? { filesInsideAcceptanceCheck }
+                  : {}),
+                ...(toolRunStatuses !== undefined ? { toolRunStatuses } : {}),
+                ...(done.task.toolRuns !== undefined
+                  ? { toolRuns: done.task.toolRuns }
                   : {}),
                 ...(supersedePrRef !== undefined
                   ? { supersededPullRequest: supersedePrRef }
@@ -4067,6 +4672,53 @@ export function registerStateTools(
       }),
   );
 
+  /** Copies an entry marked `about: "orchestrator"` into
+   * `improve.orchestratorProject`'s own list (P5-N101, child 10,
+   * criterion 16): a second, best-effort commit in a different
+   * project's repository, after `improvement_add`'s own write already
+   * committed this project's own entry. Never lets a failure here turn
+   * a successful `improvement_add` into a tool error — the same
+   * guarantee `recordBareFireSymptoms` and `recordRefusedTaskClose`
+   * give the write they follow. A no-op when `orchestratorProject` is
+   * absent or malformed, or names this project itself: there is
+   * nowhere else to copy to. */
+  const routeAboutOrchestrator = async (
+    entryId: string,
+    text: string,
+    source: (typeof IMPROVEMENT_SOURCES)[number],
+    session: string,
+  ): Promise<void> => {
+    try {
+      const settings = await improveSettings();
+      if (settings.orchestratorProject === null) return;
+      const target = parseProjectId(settings.orchestratorProject);
+      if (!target) return;
+      const here = requireProject();
+      if (projectId(target) === projectId(here)) return;
+      await otherProjectStore(target).write(
+        `improvement entry routed from ${projectId(here)} (${entryId})`,
+        (state) =>
+          addImprovementEntry(
+            state,
+            {
+              place: { tool: projectId(here) },
+              text,
+              source,
+              session,
+              about: "orchestrator",
+              from: { project: projectId(here), entry: entryId },
+            },
+            timestamp(now),
+          ).event,
+      );
+    } catch (err) {
+      console.error(
+        "improvement entry routing to the orchestrator failed:",
+        describeError(err),
+      );
+    }
+  };
+
   server.registerTool(
     "improvement_add",
     {
@@ -4077,7 +4729,10 @@ export function registerStateTools(
         "a session's own account at task_close (faults), or the service's " +
         "own symptom. Declared as highlights_set is: needs no open task " +
         "and no ownerInstruction, and changes nothing else — it adds and " +
-        "changes no node, task or decision.",
+        'changes no node, task or decision. Marked about: "orchestrator", ' +
+        "the entry is also copied into improve.orchestratorProject's own " +
+        "list, naming this project and the entry it came from; absent, it " +
+        "reads as this project's own and stays only here.",
       inputSchema: {
         place: improvementPlaceSchema.describe(
           "Where the friction was seen: exactly one of node, decision, " +
@@ -4091,6 +4746,13 @@ export function registerStateTools(
           .describe(
             "Who is writing: the session's own name, recorded in the " +
               "journal and stored as the entry's by.",
+          ),
+        about: improvementAboutSchema
+          .optional()
+          .describe(
+            'What the entry concerns. "orchestrator" copies it into ' +
+              "improve.orchestratorProject's own list too; absent reads " +
+              "as this project's own product.",
           ),
         idempotencyKey: idempotencyField,
       },
@@ -4111,12 +4773,21 @@ export function registerStateTools(
                   text: input.text,
                   source: input.source,
                   session: input.session,
+                  ...(input.about !== undefined ? { about: input.about } : {}),
                 },
                 timestamp(now),
               );
               entryId = added.entry.id;
               return added.event;
             });
+            if (entryId !== undefined && input.about === "orchestrator") {
+              await routeAboutOrchestrator(
+                entryId,
+                input.text,
+                input.source,
+                input.session,
+              );
+            }
             return afterWrite(
               result,
               { entry: entryId },
@@ -4280,6 +4951,15 @@ export function registerStateTools(
             "down step entering a child with one already set. Refused, " +
             "naming the path and the fence entry, unless every path is " +
             "provably disjoint from `fence`.",
+        ),
+        criteria: nodeSchema.shape.criteria.describe(
+          "The node's criteria, by id and text, for a break down step " +
+            "entering a child with its criteria already set.",
+        ),
+        tools: nodeSchema.shape.tools.describe(
+          "The node's custom tools, by the three points (beforeClose, " +
+            "atVerify, afterMerge), for a break down step entering a child " +
+            "with its tools already set.",
         ),
         budget: nodeSchema.shape.budget.describe(
           "The run's stop condition. Refused with a budgeted ancestor, naming it.",

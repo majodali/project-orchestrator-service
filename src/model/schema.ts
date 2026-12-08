@@ -155,6 +155,85 @@ export const acceptanceCheckSchema = z.object({
 });
 export type AcceptanceCheck = z.infer<typeof acceptanceCheckSchema>;
 
+/** A node's criterion id: at most this many characters (longest
+ * today 2), as `src/model/criteriaFromNote.ts`'s rule reads it. */
+export const CRITERION_ID_MAX_CHARS = 8;
+/** A criterion's text: at most this many characters (longest today
+ * 560, P2-N218). */
+export const CRITERION_TEXT_MAX_CHARS = 2000;
+/** A node's `criteria`: at most this many entries. */
+export const CRITERIA_MAX_ENTRIES = 20;
+
+/** One entry of a node's `criteria` (docs/specs/
+ * p5-n092-criterion-status.md, The field): `id`, the number as
+ * written, unique within the node (invariant 19); `text`, the
+ * criterion. No status lives here: a verdict belongs to a
+ * verification and a test result to a run. */
+export const criterionSchema = z.object({
+  id: z.string().min(1).max(CRITERION_ID_MAX_CHARS),
+  text: z.string().min(1).max(CRITERION_TEXT_MAX_CHARS),
+});
+export type Criterion = z.infer<typeof criterionSchema>;
+
+/** The three points a node names custom tools at (docs/plans/
+ * p6-n007-tool-points-on-a-node.md, The three points). */
+export const TOOL_POINTS = ["beforeClose", "atVerify", "afterMerge"] as const;
+export type ToolPoint = (typeof TOOL_POINTS)[number];
+
+/** A tool run's verdict (P6-N007, child A2; docs/specs/
+ * p6-n007-tool-points-in-the-service.md, Criteria of child A2,
+ * criterion 7): `passed` or `failed` from a completed workflow run's
+ * `conclusion`; `none` or `unread`, A4's own closes (P6-N059) for a
+ * run never found or still running past its bound. Canonical here, as
+ * `ToolPoint` is: `src/toolRun/ledger.ts` imports it rather than
+ * defining its own. */
+export const TOOL_RUN_VERDICTS = [
+  "passed",
+  "failed",
+  "none",
+  "unread",
+] as const;
+export type ToolRunVerdict = (typeof TOOL_RUN_VERDICTS)[number];
+
+/** A workflow file name a tool point names, no path separator: the
+ * service composes `.github/workflows/<name>` (the plan, The field).
+ * A name carrying a path separator, or otherwise off the pattern, is
+ * refused naming the name and the pattern. */
+export const TOOL_WORKFLOW_NAME = /^[A-Za-z0-9._-]+\.ya?ml$/;
+
+export function toolNameProblem(name: string): string | null {
+  if (!TOOL_WORKFLOW_NAME.test(name)) {
+    return `a workflow file name must match ${TOOL_WORKFLOW_NAME}, carrying no path separator (${name})`;
+  }
+  return null;
+}
+
+const toolWorkflowName = z
+  .string()
+  .min(1)
+  .max(100)
+  .superRefine((value, ctx) => {
+    const problem = toolNameProblem(value);
+    if (problem !== null) ctx.addIssue({ code: "custom", message: problem });
+  });
+
+/** One tool point's own list: 0 to 5 workflow file names. Absent (not
+ * given) takes the project's default for that point; given, even
+ * empty, takes none (the plan, The field). */
+const toolPointList = z.array(toolWorkflowName).max(5).optional();
+
+/** A node's `tools` (the plan, The field): an object of the three
+ * points, each absent or a list of workflow file names. `.strict()`
+ * so a key outside the three is refused rather than silently kept. */
+export const toolsSchema = z
+  .object({
+    beforeClose: toolPointList,
+    atVerify: toolPointList,
+    afterMerge: toolPointList,
+  })
+  .strict();
+export type Tools = z.infer<typeof toolsSchema>;
+
 export const nodeSchema = z.object({
   id: nodeId,
   kind: z.enum(NODE_KINDS).default("work"),
@@ -186,6 +265,27 @@ export const nodeSchema = z.object({
    * as the node's scope, like `fence`. Absent reads as null, and
    * nothing migrates the file (`.optional()` with no default). */
   acceptanceCheck: acceptanceCheckSchema.nullable().optional(),
+  /** A node's criteria (docs/specs/p5-n092-criterion-status.md, The
+   * field): absent, or 0 to `CRITERIA_MAX_ENTRIES` entries, each an
+   * `id` unique within the node (invariant 19, not a schema
+   * refinement, so the finding can name the node) and a `text`.
+   * Written by `task_close` on a `plan` or `specify` step, beside
+   * `docs`, `title`, `outcome`, `fence` and `next`, and by `node_add`
+   * and `node_update` under an open task; counts as the node's scope.
+   * `.optional()` with no default, so no existing record migrates and
+   * a file without the key validates. */
+  criteria: z.array(criterionSchema).max(CRITERIA_MAX_ENTRIES).optional(),
+  /** A node's custom tools (docs/plans/p6-n007-tool-points-on-a-node.md,
+   * The field; P6-N007, child A1): null, or an object of the three
+   * tool points, each absent or a list of workflow file names. A
+   * point absent takes the project's own default for it, read from
+   * `orchestration/orchestrator.json`'s `tools` section; a point
+   * given empty takes none. Written at the specify close, and by
+   * `node_add` and `node_update`, as for `fence` and
+   * `acceptanceCheck`; counts as the node's scope. Absent reads as
+   * null, and nothing migrates the file (`.optional()` with no
+   * default). */
+  tools: toolsSchema.nullable().optional(),
   /** Nodes this one waits for. Sibling order implies nothing. */
   after: z.array(nodeId),
   hold: holdSchema.nullable(),
@@ -320,6 +420,15 @@ export const taskSchema = z.object({
    * child A2, criterion 11): the absence is noted rather than missed,
    * without refusing the close. Absent on any other task. */
   acceptanceAbsent: z.literal(true).optional(),
+  /** Each effective `atVerify` tool's result, read at a `verify`
+   * close (P6-N007, child A3, criteria 4, 5 and 9): recorded and
+   * named in the close's answer whichever way a verdict falls (D610),
+   * and read back here by `plan_read`, `task_open` and `task_next`.
+   * Written only by `task_close` on a `verify` step; absent on a task
+   * with none, or on any other step. Never refuses the close. */
+  toolRuns: z
+    .lazy(() => z.array(toolRunResultSchema).max(TOOL_RUN_RESULT_MAX_ENTRIES))
+    .optional(),
   /** The pull request that replaced this task's own (P2-N255): the
    * `owner/repo#number` of a later execute close's pull request on
    * the same node, in the same repository, once the service has
@@ -448,6 +557,28 @@ export const acceptanceRecordSchema = z.object({
   output: z.string().min(1),
 });
 export type AcceptanceRecord = z.infer<typeof acceptanceRecordSchema>;
+
+/** At most this many entries a verify close's `toolRuns` carries
+ * (P6-N007, child A3): one per effective `atVerify` tool dispatched
+ * for the verified node's pull request. */
+export const TOOL_RUN_RESULT_MAX_ENTRIES = 5;
+
+/** One `atVerify` tool's result, read at a `verify` close (P6-N007,
+ * child A3, criteria 4 and 5): `workflow`, the file name; `verdict`,
+ * `passed` or `failed` from a completed run, or `unread` when no
+ * verdict was found by the close (never `none`, which is A4's own,
+ * P6-N059); `runUrl` and `conclusion` on a completed run only; `error`
+ * when the tool could not be started or read, naming what was
+ * required and what was found (RU-013). */
+export const toolRunResultSchema = z.object({
+  workflow: z.string().min(1),
+  pullRequest: z.string().regex(PULL_REQUEST, "owner/repo#number").optional(),
+  verdict: z.enum(TOOL_RUN_VERDICTS),
+  runUrl: z.string().min(1).optional(),
+  conclusion: z.string().min(1).optional(),
+  error: z.string().min(1).optional(),
+});
+export type ToolRunResult = z.infer<typeof toolRunResultSchema>;
 
 export const decisionSchema = z.object({
   id: decisionId,
@@ -690,6 +821,30 @@ const improvementCauseField = z
  * line. */
 export const IMPROVEMENT_CAUSE_REASON_MAX_CHARS = 200;
 
+/** Whether an entry is about the orchestrator itself rather than the
+ * hosted project's own product (P5-N101, child 10, criterion 16):
+ * absent reads as the project's own, so no entry written before this
+ * field existed is re-routed. The only value today — every other case
+ * is "a hosted project's own product", which takes no value at all. */
+export const IMPROVEMENT_ABOUT = ["orchestrator"] as const;
+export const improvementAboutSchema = z.enum(IMPROVEMENT_ABOUT);
+export type ImprovementAbout = (typeof IMPROVEMENT_ABOUT)[number];
+
+/** Where a copied entry (criterion 16) came from: the project whose
+ * own list first carried it, and that entry's own `id` there — never
+ * this project's own `node`, `decision` or `task` ids, which belong to
+ * a different project's namespace and would mislink if reused as this
+ * entry's `place`. */
+export const improvementFromSchema = z
+  .object({
+    project: z.string().regex(/^[\w.-]+\/[\w.-]+$/, "owner/name"),
+    entry: z
+      .string()
+      .regex(/^IE-\d+$/, "an improvement entry identifier, IE-<n>"),
+  })
+  .strict();
+export type ImprovementFrom = z.infer<typeof improvementFromSchema>;
+
 /** One entry on the project's improvement list (P5-N111, criterion
  * 1): `id` minted by the service, upward from `IE-1`; `at`, the
  * service's clock; `source` and `by`, who saw the friction and wrote
@@ -698,8 +853,11 @@ export const IMPROVEMENT_CAUSE_REASON_MAX_CHARS = 200;
  * written only by `improvement_group`, grouping this entry with every
  * other open one the triager read the same way; `node`, written the
  * same call, the one proposed node this cause's entries all name once
- * the cause repeats or one of them stopped a task. The flow a
- * departure belongs to and `about` are later children's own fields. */
+ * the cause repeats or one of them stopped a task. `about` and `from`
+ * (P5-N101, child 10, criterion 16): `about` names what the entry
+ * concerns; `from`, present only on a copy routed here from another
+ * project, names where it came from. The flow a departure belongs to
+ * is a later child's own field. */
 export const improvementEntrySchema = z
   .object({
     id: z.string().regex(/^IE-\d+$/, "an improvement entry identifier, IE-<n>"),
@@ -715,6 +873,8 @@ export const improvementEntrySchema = z
       .max(IMPROVEMENT_CAUSE_REASON_MAX_CHARS)
       .optional(),
     node: nodeId.optional(),
+    about: improvementAboutSchema.optional(),
+    from: improvementFromSchema.optional(),
   })
   .strict();
 export type ImprovementEntry = z.infer<typeof improvementEntrySchema>;
