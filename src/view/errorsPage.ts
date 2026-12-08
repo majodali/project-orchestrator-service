@@ -11,6 +11,7 @@
 import type { State } from "../model/schema.js";
 import type { ServiceErrorLine } from "../model/serviceErrorLedger.js";
 import { newestFirst } from "../model/serviceErrorLedger.js";
+import type { KilledRequestsResult } from "../model/killedRequests.js";
 import type { Project } from "../projects.js";
 import { pageNoticeSection } from "./actions.js";
 import {
@@ -67,12 +68,77 @@ function entryLine(
   ].join("");
 }
 
+/** The reason the read could not be made (criterion 2), named in the
+ * same words the three outcomes carry. */
+const KILLED_REQUESTS_REASON_TEXT: Record<
+  "no-permission" | "refused" | "out-of-budget",
+  string
+> = {
+  "no-permission": "the execution role does not have permission to read it",
+  refused: "the read was refused",
+  "out-of-budget": "the request ran out of its own time budget first",
+};
+
+function killedRequestLine(entry: {
+  readonly ts: string;
+  readonly requestId: string | null;
+  readonly durationMs: number | null;
+  readonly memoryUsedMb: number | null;
+  readonly logStream: string | null;
+}): string {
+  return [
+    "<li>",
+    `<span class="note">${escapeHtml(entry.ts)}</span> `,
+    entry.requestId
+      ? `<code>${escapeHtml(entry.requestId)}</code>`
+      : "<code>(unknown request)</code>",
+    " — ",
+    entry.durationMs === null
+      ? "duration unknown"
+      : `${escapeHtml(String(Math.round(entry.durationMs)))} ms`,
+    ", ",
+    entry.memoryUsedMb === null
+      ? "memory used unknown"
+      : `${escapeHtml(String(entry.memoryUsedMb))} MB used`,
+    entry.logStream
+      ? ` <span class="note">(<code>${escapeHtml(entry.logStream)}</code>)</span>`
+      : "",
+    "</li>",
+  ].join("");
+}
+
+/** The errors page's second section (specification §6): the function's
+ * own log group, filtered for a request killed at its limit, since
+ * such a request writes no line of its own. */
+function killedRequestsSection(killed: KilledRequestsResult): string {
+  if (!killed.ok) {
+    return [
+      "<h2>Requests killed at their limit</h2>",
+      `<p class="note" data-killed-requests-unreadable>This could not be read: ${escapeHtml(
+        KILLED_REQUESTS_REASON_TEXT[killed.reason],
+      )}.</p>`,
+    ].join("\n");
+  }
+  return [
+    "<h2>Requests killed at their limit (last 24 hours)</h2>",
+    `<p class="note">${killed.entries.length} killed request${
+      killed.entries.length === 1 ? "" : "s"
+    }.</p>`,
+    killed.entries.length === 0
+      ? ""
+      : `<ul class="plain" data-killed-requests>${killed.entries
+          .map(killedRequestLine)
+          .join("")}</ul>`,
+  ].join("\n");
+}
+
 export function renderErrorsPage(
   state: State | null,
   entries: readonly ServiceErrorLine[],
   journalUnreadable: boolean,
   commit: PageCommit,
   projects: readonly Project[],
+  killed: KilledRequestsResult,
 ): string {
   const title = `Errors: ${state?.project ?? `${commit.owner}/${commit.repo}`}`;
   const selfPath = errorsPagePath(commit.owner, commit.repo);
@@ -92,6 +158,7 @@ export function renderErrorsPage(
       : `<ul class="plain" data-errors>${sorted
           .map((e) => entryLine(e, state, commit.owner, commit.repo, commit))
           .join("")}</ul>`,
+    killedRequestsSection(killed),
     pageNoticeSection(selfPath),
     "</main>",
   ];

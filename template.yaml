@@ -551,6 +551,37 @@ Resources:
                 - sqs:GetQueueAttributes
                 - sqs:ChangeMessageVisibility
               Resource: !GetAtt HeldStateMirrorQueue.Arn
+            # The errors page's own read of a request killed at its
+            # limit (node P2-N262, the plan's §3; this node, P2-N267):
+            # the function reads its own log group for the platform's
+            # `Status: timeout` / `Task timed out` lines, since a
+            # killed request writes no line of its own
+            # (src/model/killedRequests.ts). `FilterLogEvents` is a
+            # read against `logs:` resource type `log-group`
+            # (IAM's actions table), scoped to this function's own log
+            # group ARN — the auto-created `/aws/lambda/<name>` group,
+            # named from `!Ref McpFunction` (which, for
+            # `AWS::Serverless::Function`, answers the function's name,
+            # not its ARN; `FunctionName:` on the aliases above relies
+            # on the same reading). D656 amends D544's "never holds AWS
+            # power for an operation" to admit exactly this: a named,
+            # read-only, resource-scoped read of the service's own log.
+            # No `ops/iam` document and no boundary change either: this
+            # statement lands in the generated execution role's own
+            # inline policy, which CloudFormation writes with
+            # `iam:PutRolePolicy` on `role/project-orchestrator-service-*`
+            # — already granted to the deploy role by
+            # `IamExecutionRoleManagement`
+            # (docs/deploy-role-permissions.md) — so an ordinary deploy
+            # is all this statement needs. The log group itself stays
+            # undeclared (no `AWS::Logs::LogGroup` here): declaring one
+            # to set a retention period would need a new `logs:`
+            # statement on the deploy role and a boundary change, which
+            # this node's own criterion 4 prices before asking for it.
+            - Sid: ReadFunctionLogs
+              Effect: Allow
+              Action: logs:FilterLogEvents
+              Resource: !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${McpFunction}:*"
       # No Events: here (node P2-N015) — SAM's `HttpApi` event-source
       # sugar always binds to the function's own unqualified ARN
       # ($LATEST), which is exactly the untested-code-served-on-every-

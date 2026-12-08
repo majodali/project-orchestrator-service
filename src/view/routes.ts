@@ -309,6 +309,8 @@ import {
   countWithinWindow,
   parseServiceErrorLines,
 } from "../model/serviceErrorLedger.js";
+import { readKilledRequests } from "../model/killedRequests.js";
+import type { LogEventsClient } from "../model/killedRequests.js";
 import { flowsPagePath, renderFlowsPage } from "./flowsPage.js";
 import { measuresPagePath, renderMeasuresPage } from "./measuresPage.js";
 import { renderNodeMain, renderNodePage } from "./nodePage.js";
@@ -443,8 +445,19 @@ export interface ViewOptions {
   /** Test-only: the store's own remaining-time budget (P2-N176,
    * criterion 1/3). Production reads the Lambda context off each
    * request instead (`remainingTimeMs`, src/lambdaRemainingTime.ts);
-   * absent outside Lambda, same as the state tools' own. */
+   * absent outside Lambda, same as the state tools' own. Also bounds
+   * the killed-request read below (P2-N267), the same signal. */
   getRemainingTimeMs?: () => number;
+  /** The killed-request read's own log client (node P2-N267,
+   * specification §6): `undefined` outside Lambda is handled inside
+   * `readKilledRequests` itself (no log group to read), so this field
+   * exists only for a test's fake. Production builds
+   * `getDefaultLogEventsClient()` (src/model/killedRequestsDefault.ts)
+   * in `src/httpApp.ts`, never here: that module reaches
+   * `@aws-sdk/client-cloudwatch-logs`, which the view's module graph
+   * must not (test/viewSource.test.ts, V6/V17). Not per-project: it
+   * always reads this one deployment's own function and log group. */
+  killedRequestsClient?: LogEventsClient;
 }
 
 const SIGN_IN_PATH = "/view/sign-in";
@@ -3289,6 +3302,17 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     const journalText = await readJournalTextOf(read.source, read.page);
     const entries =
       journalText === null ? [] : parseServiceErrorLines(journalText);
+    const killedRequestsClient = options.killedRequestsClient;
+    const killed = killedRequestsClient
+      ? await readKilledRequests(
+          killedRequestsClient,
+          process.env.AWS_LAMBDA_LOG_GROUP_NAME,
+          () => now().getTime(),
+          options.getRemainingTimeMs ??
+            remainingTimeMs(c) ??
+            (() => Number.POSITIVE_INFINITY),
+        )
+      : ({ ok: false, reason: "refused" } as const);
     return htmlResponse(
       c,
       renderErrorsPage(
@@ -3297,6 +3321,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         journalText === null,
         read.commit,
         resolved.projects,
+        killed,
       ),
       200,
     );

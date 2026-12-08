@@ -1602,6 +1602,67 @@ D243 and D204 contemplated, and in line with the plan's own
 expectation of "cents per month at this volume" above: almost all of
 it is the state file's own size held for 30 days, not request volume.
 
+### Monthly cost of the killed-request read and its log group (node P2-N267)
+
+**Measured 2026-12-08.** Criterion 4 asks what this node adds against
+the stack's own $0.64/month above: the error and write-step lines'
+own ingestion and storage (node P2-N266), the never-expiring
+retention's standing share, and this node's own `FilterLogEvents`
+reads. As above, no AWS Cost Explorer figure was reachable from this
+session; what follows is computed from measured usage and AWS's own
+published behaviour, not guessed (RU-019), each figure's source
+named.
+
+- **`FilterLogEvents` itself costs nothing metered.** AWS bills
+  CloudWatch Logs for ingestion, storage and Logs Insights' own data
+  scanned — never for a plain `FilterLogEvents` or `GetLogEvents`
+  call (<https://aws.amazon.com/cloudwatch/pricing/>, read
+  2026-12-08). This node's own read is `FilterLogEvents`, never Logs
+  Insights (the plan's §3: "Logs Insights is deliberately unused"),
+  so "the log reads" line of criterion 4 is **$0/month**, whichever
+  way the rest falls.
+- **Ingestion and storage, the figures this session could read.**
+  $0.50/GB ingested, $0.03/GB-month stored: AWS's own published rate
+  for CloudWatch Logs' standard ingestion and archival storage
+  (<https://aws.amazon.com/cloudwatch/pricing/>, read 2026-12-08,
+  quoted for US East (N. Virginia); this deployment is `us-west-2`,
+  and this session could not confirm the two regions bill the same —
+  named here rather than silently assumed).
+- **Volume: the write-step and service-error lines, the measured
+  floor.** 11,345 writes/month (the figure above, "Write rate"); node
+  P2-N258's own steps (`read`, `commit`, and each best-effort
+  post-commit check) put 4 to 6 `write-step` lines on an ordinary
+  write, each the specification's §2 envelope — at most ten keys, most
+  `null` — measured at 180 to 260 bytes as `JSON.stringify`ed.
+  Call it 5 lines × 220 bytes = 1,100 bytes/write: **12.5 MB/month**.
+  `service-error` lines are rarer — P2-N258's own note names six in
+  one hour as the worst incident on record, not a monthly rate this
+  session can cite — so they add nothing this estimate can put a
+  number on beyond that same per-line size. This is a **floor**: the
+  function's total invocation count (every read, not only a write) is
+  higher and unmeasured from this session, so the true ingestion
+  volume is higher than 12.5 MB/month, understating this line rather
+  than overstating it, unlike the deliberately-overstating figures
+  elsewhere in this document.
+- **The never-expiring retention's standing share.** At 12.5 MB/month
+  ingested and never expiring, month _n_ holds roughly 12.5×*n* MB.
+  Twelve months in: 150 MB ≈ 0.15 GB × $0.03/GB-month ≈ **$0.0045/month**,
+  rising by about $0.0004/month every month that passes with no
+  retention period set — against $0.50/GB × 0.0125 GB ≈ **$0.006/month**
+  for that same month's own ingestion. Both are small fractions of a
+  cent next to the stack's own $0.64.
+
+**Total, this node's own addition: on the order of a cent a month**,
+dominated by ingestion (which existed once P2-N266 merged, not from
+this node) rather than by anything P2-N267 itself adds — this node's
+own marginal cost is the $0 `FilterLogEvents` line above. **Whichever
+way it falls (RU-019): not worth the owner's console action yet.**
+Declaring the log group to set a retention period would need a new
+`logs:` statement on the deploy role and an operations-boundary change
+(the plan's §3, "One finding") for a saving measured in thousandths of
+a cent a month; revisit if ingestion grows by orders of magnitude, or
+if the owner wants the group tidied regardless of its dollar cost.
+
 **What `plan_read` at a `ref` means, under C4.** Git stays **the
 record**: the durable, readable copy of the held state, no longer its
 authority (D244). Rule 5 of the plan
