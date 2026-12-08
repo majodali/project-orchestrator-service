@@ -37,7 +37,7 @@ import {
   raceWithTimeout,
   remainingBudgetMs,
 } from "./checkBudget.js";
-import { logWriteStep } from "./writeLog.js";
+import { logWriteStep, recordServiceError } from "./writeLog.js";
 
 export const STATE_PATH = "orchestration/state.json";
 export const SETTINGS_PATH = "orchestration/orchestrator.json";
@@ -521,10 +521,7 @@ export class StateStore {
           ...(version !== undefined ? { version } : {}),
         });
       } catch (err) {
-        console.error(
-          "version marker write failed:",
-          err instanceof Error ? err.message : String(err),
-        );
+        await this.recordStoreError("marker", err);
       }
     });
   }
@@ -568,10 +565,7 @@ export class StateStore {
       try {
         result = await this.held!.status!(this.reader.owner, this.reader.repo);
       } catch (err) {
-        console.error(
-          "held state status read failed:",
-          err instanceof Error ? err.message : String(err),
-        );
+        await this.recordStoreError("held-status", err);
       }
     });
     return result;
@@ -606,11 +600,48 @@ export class StateStore {
           sha,
         });
       } catch (err) {
-        console.error(
-          "held state record failed:",
-          err instanceof Error ? err.message : String(err),
-        );
+        await this.recordStoreError("held-state", err);
       }
+    });
+  }
+
+  /** Logs and journals a failure inside one of this store's own
+   * best-effort post-commit steps (node P2-N266, criteria 1 and 3):
+   * `project` names `this.reader.owner`/`repo` directly, never the
+   * ambient request scope, since a step here always belongs to this
+   * store's own project whichever request is answering. Appends
+   * through `appendBareJournalLine`, never the public
+   * `appendJournalLine`: that method's own post-commit steps (the
+   * marker, the held state) would call straight back into the very
+   * step that just failed, on every retry of a persistent fault. */
+  private async recordStoreError(step: string, err: unknown): Promise<void> {
+    await recordServiceError(
+      (message, buildLine) => this.appendBareJournalLine(message, buildLine),
+      step,
+      err,
+      { project: `${this.reader.owner}/${this.reader.repo}` },
+      this.now,
+    );
+  }
+
+  /** `appendJournalLine`'s own commit, with neither the marker nor
+   * the held-state follow-up it otherwise makes: see
+   * `recordStoreError` above for why. */
+  private async appendBareJournalLine(
+    message: string,
+    buildLine: () => string,
+  ): Promise<void> {
+    await this.retryOnConflict(async () => {
+      const resolved = await this.reader.resolveRef();
+      const baseSha = resolved.sha;
+      const journalPath = journalPathFor(this.now());
+      const journal = await this.readOptional(baseSha, journalPath);
+      await this.writer.commitFiles({
+        branch: resolved.ref,
+        expectedHeadSha: baseSha,
+        message,
+        files: new Map([[journalPath, appendLine(journal, buildLine())]]),
+      });
     });
   }
 

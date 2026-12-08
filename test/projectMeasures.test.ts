@@ -9,9 +9,10 @@ import {
   offeredStepWait,
   projectMeasureWindows,
   reworkAndRefusals,
+  type LeadTimeDetail,
 } from "../src/model/projectMeasures.js";
 import { decision, node, task } from "./support/states.js";
-import type { State } from "../src/model/schema.js";
+import type { Node, State } from "../src/model/schema.js";
 
 /**
  * The project's seven value measures (P5-N101, child 4), each tested
@@ -344,8 +345,10 @@ describe("handActions (criterion 11, refinement 4)", () => {
 });
 
 describe("leadTime (criterion 11, D605)", () => {
+  const MIN = 3;
+
   it("answers null with a reason when no node reached done in the window", () => {
-    expect(leadTime(baseState(), FROM, UNTIL)).toMatchObject({
+    expect(leadTime(baseState(), FROM, UNTIL, MIN)).toMatchObject({
       value: null,
       unit: "days",
       reason: "no node reached done in this window",
@@ -364,7 +367,7 @@ describe("leadTime (criterion 11, D605)", () => {
         }),
       ],
     };
-    const figure = leadTime(state, FROM, UNTIL);
+    const figure = leadTime(state, FROM, UNTIL, MIN);
     expect(figure.value).toBeNull();
     expect(figure.reason).toContain("none carrying an added field");
   });
@@ -382,11 +385,130 @@ describe("leadTime (criterion 11, D605)", () => {
         }),
       ],
     };
-    const figure = leadTime(state, FROM, UNTIL);
+    const figure = leadTime(state, FROM, UNTIL, MIN);
     expect(figure.value).toBe(2);
     expect(figure.detail).toMatchObject({
       count: 1,
       excludedForNoAddedField: 0,
     });
+  });
+});
+
+describe("leadTime's byComplexity and byValue (P5-N121, child 2, criteria 9, 11)", () => {
+  const MIN = 2;
+
+  function workNode(id: string, days: number, extra: Partial<Node> = {}): Node {
+    return node({
+      id,
+      title: `Work ${id}`,
+      stage: "done",
+      done: "2026-10-27",
+      added: `2026-10-${27 - days}T00:00:00Z`,
+      ...extra,
+    });
+  }
+
+  it("counts only work nodes, by level, with the unrated in their own cell", () => {
+    const state: State = {
+      ...baseState(),
+      nodes: [
+        workNode("P1-N001", 2, {
+          complexity: { level: 3, basis: "estimate", at: FROM, by: "owner" },
+        }),
+        workNode("P1-N002", 4, {
+          complexity: { level: 3, basis: "estimate", at: FROM, by: "owner" },
+        }),
+        workNode("P1-N003", 6),
+        node({
+          id: "P1-N900",
+          kind: "check",
+          title: "Verification of a part",
+          stage: "done",
+          done: "2026-10-27",
+          added: "2026-10-26T00:00:00Z",
+          complexity: { level: 5, basis: "estimate", at: FROM, by: "owner" },
+        }),
+      ],
+    };
+    const figure = leadTime(state, FROM, UNTIL, MIN);
+    const detail = figure.detail as unknown as LeadTimeDetail;
+    expect(detail.byComplexity["3"]).toMatchObject({ median: 3, count: 2 });
+    expect(detail.byComplexity["1"]).toMatchObject({ count: 0, median: null });
+    expect(detail.byComplexity.unrated).toMatchObject({
+      median: null,
+      count: 1,
+    });
+    expect(detail.byComplexity.unrated.reason).toContain(
+      "improve.minimumPerCell (2)",
+    );
+    expect(detail.excludedCheckNodes).toBe(1);
+    // The headline value still counts the check node (D670's default):
+    // days [2, 4, 6, 1] sorted [1, 2, 4, 6], median 3.
+    expect(figure.value).toBe(3);
+  });
+
+  it("reads value through the inheritance walk, own before ancestor, unrated with neither", () => {
+    const state: State = {
+      ...baseState(),
+      nodes: [
+        node({
+          id: "P1-N000",
+          title: "Parent",
+          stage: "done",
+          value: { level: 4, basis: "estimate", at: FROM, by: "owner" },
+        }),
+        workNode("P1-N001", 2, { parent: "P1-N000" }),
+        workNode("P1-N002", 2, { parent: "P1-N000" }),
+        workNode("P1-N003", 10, {
+          value: { level: 2, basis: "estimate", at: FROM, by: "owner" },
+        }),
+      ],
+    };
+    const figure = leadTime(state, FROM, UNTIL, MIN);
+    const detail = figure.detail as unknown as LeadTimeDetail;
+    expect(detail.byValue["4"]).toMatchObject({ median: 2, count: 2 });
+    expect(detail.byValue["2"]).toMatchObject({ count: 1 });
+    expect(detail.coverage.value).toMatchObject({
+      own: 1,
+      inherited: 2,
+      none: 0,
+    });
+  });
+
+  it("names the complexity basis and the value basis in coverage over done work nodes, regardless of added", () => {
+    const state: State = {
+      ...baseState(),
+      nodes: [
+        node({
+          id: "P1-N001",
+          title: "Rated by estimate",
+          stage: "done",
+          done: "2026-10-27",
+          complexity: { level: 2, basis: "estimate", at: FROM, by: "owner" },
+        }),
+        node({
+          id: "P1-N002",
+          title: "Rated by model",
+          stage: "done",
+          done: "2026-10-27",
+          complexity: { level: 2, basis: "model", at: FROM, by: "owner" },
+        }),
+        node({
+          id: "P1-N003",
+          title: "Unrated",
+          stage: "done",
+          done: "2026-10-27",
+          added: "2026-10-25T00:00:00Z",
+        }),
+      ],
+    };
+    const figure = leadTime(state, FROM, UNTIL, MIN);
+    const detail = figure.detail as unknown as LeadTimeDetail;
+    expect(detail.coverage.complexity).toMatchObject({
+      estimate: 1,
+      model: 1,
+      none: 1,
+    });
+    expect(detail.minimumPerCell).toBe(MIN);
   });
 });

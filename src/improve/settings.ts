@@ -15,6 +15,9 @@
  * has no default either (P5-N101, child 10, criterion 16): absent,
  * an entry `about: "orchestrator"` stays only in this project's own
  * list, naming the gap the same way `causeParent` does.
+ * `minimumPerCell` defaults to 3 (P5-N121, child 2, criterion 10):
+ * the fewest work nodes a lead-time-by-level cell needs before it
+ * answers a median rather than null with a reason (RU-019).
  */
 
 import { NODE_ID } from "../model/schema.js";
@@ -27,6 +30,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** The weekly review's own default interval, days (the specification's
  * refinement 6). */
 export const DEFAULT_REVIEW_INTERVAL_DAYS = 7;
+
+/** The lead-time-by-level cells' own default minimum (P5-N121, child
+ * 2, criterion 10). */
+export const DEFAULT_MINIMUM_PER_CELL = 3;
 
 export interface ImproveSettings {
   readonly causeParent: string | null;
@@ -41,6 +48,11 @@ export interface ImproveSettings {
   /** The project an entry `about: "orchestrator"` is copied into,
    * `owner/repo`; null absent or malformed. */
   readonly orchestratorProject: string | null;
+  /** The fewest work nodes a lead-time-by-level cell needs before
+   * `measures_read`'s `leadTime` answers a median rather than null
+   * with a reason (P5-N121, child 2, criterion 9); defaults to
+   * `DEFAULT_MINIMUM_PER_CELL`. */
+  readonly minimumPerCell: number;
 }
 
 export const DEFAULT_IMPROVE_SETTINGS: ImproveSettings = {
@@ -48,6 +60,7 @@ export const DEFAULT_IMPROVE_SETTINGS: ImproveSettings = {
   reviewParent: null,
   reviewIntervalDays: DEFAULT_REVIEW_INTERVAL_DAYS,
   orchestratorProject: null,
+  minimumPerCell: DEFAULT_MINIMUM_PER_CELL,
 };
 
 export function parseImproveSettings(text: string | null): ImproveSettings {
@@ -81,5 +94,17 @@ export function parseImproveSettings(text: string | null): ImproveSettings {
     parseProjectId(improve.orchestratorProject)
       ? improve.orchestratorProject
       : null;
-  return { causeParent, reviewParent, reviewIntervalDays, orchestratorProject };
+  const minimumPerCell =
+    typeof improve.minimumPerCell === "number" &&
+    Number.isFinite(improve.minimumPerCell) &&
+    improve.minimumPerCell > 0
+      ? improve.minimumPerCell
+      : DEFAULT_MINIMUM_PER_CELL;
+  return {
+    causeParent,
+    reviewParent,
+    reviewIntervalDays,
+    orchestratorProject,
+    minimumPerCell,
+  };
 }

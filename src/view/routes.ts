@@ -209,6 +209,7 @@ import {
 } from "../planRegister/showcaseFiles.js";
 import {
   IMPROVEMENT_TEXT_MAX_CHARS,
+  levelProblem,
   showcasePathProblem,
   STEPS,
   type ImprovementPlace,
@@ -252,6 +253,7 @@ import { parseMergeRefusedLines } from "../planRegister/pullRequests.js";
 import { buildAllFlowFigures } from "../model/flows.js";
 import { buildProjectMeasuresOverWindows } from "../model/projectMeasures.js";
 import { parseMeasureSettings } from "../measure/settings.js";
+import { parseImproveSettings } from "../improve/settings.js";
 import { readSettingsText } from "../settingsFile.js";
 import {
   appendMergeWatchLines,
@@ -302,6 +304,11 @@ import {
   improvementsPagePath,
   renderImprovementsPage,
 } from "./improvementsPage.js";
+import { errorsPagePath, renderErrorsPage } from "./errorsPage.js";
+import {
+  countWithinWindow,
+  parseServiceErrorLines,
+} from "../model/serviceErrorLedger.js";
 import { flowsPagePath, renderFlowsPage } from "./flowsPage.js";
 import { measuresPagePath, renderMeasuresPage } from "./measuresPage.js";
 import { renderNodeMain, renderNodePage } from "./nodePage.js";
@@ -331,6 +338,7 @@ import {
   viewCookieHeader,
   viewTokenMatches,
 } from "./viewAuth.js";
+import { recordServiceError } from "../model/writeLog.js";
 
 /** A test's override for one project (P2-N057): a project this does
  * not name falls back to `ViewOptions`' own singular fields (below),
@@ -454,6 +462,7 @@ const IMPROVEMENTS_NOTICE = /^\/view\/[^/]+\/[^/]+\/improvements\/notice$/;
  * forms' script. */
 const FOCUS_POST = /^\/view\/[^/]+\/[^/]+\/focus$/;
 const NODE_ATTENTION = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/attention$/;
+const NODE_VALUE = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/value$/;
 const NODE_REVERTED = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/reverted$/;
 const NODE_FIRE_AGAIN = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/fire-again$/;
 const SHA = /^[0-9a-f]{40}$/;
@@ -480,6 +489,7 @@ function acceptsPost(path: string): boolean {
     PROJECT_NOTICE.test(path) ||
     FOCUS_POST.test(path) ||
     NODE_ATTENTION.test(path) ||
+    NODE_VALUE.test(path) ||
     NODE_REVERTED.test(path) ||
     NODE_FIRE_AGAIN.test(path)
   );
@@ -907,9 +917,12 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     try {
       return await marker.presignedUrl(owner, repo);
     } catch (err) {
-      console.error(
-        "version marker presign failed:",
-        err instanceof Error ? err.message : String(err),
+      await recordServiceError(
+        (message, buildLine) =>
+          projectStoreFn(owner, repo).appendJournalLine(message, buildLine),
+        "marker-presign",
+        err,
+        { project: `${owner}/${repo}` },
       );
       return undefined;
     }
@@ -1087,9 +1100,11 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     try {
       preRead = await runFireCheck(store, runtime, { session: VIEW_SESSION });
     } catch (err) {
-      console.error(
-        "fire check failed:",
-        err instanceof Error ? err.message : String(err),
+      await recordServiceError(
+        (message, buildLine) => store.appendJournalLine(message, buildLine),
+        "fire-check",
+        err,
+        { project: `${owner}/${repo}` },
       );
     }
     // The merge watch (P2-N080): its own export, run at this same
@@ -1106,9 +1121,11 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         preRead ?? undefined,
       );
     } catch (err) {
-      console.error(
-        "merge watch check failed:",
-        err instanceof Error ? err.message : String(err),
+      await recordServiceError(
+        (message, buildLine) => store.appendJournalLine(message, buildLine),
+        "merge-watch-check",
+        err,
+        { project: `${owner}/${repo}` },
       );
     }
     // The after-merge tool point's own lazy verdict read (P6-N007,
@@ -1121,9 +1138,11 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         preRead ?? undefined,
       );
     } catch (err) {
-      console.error(
-        "after-merge tool check failed:",
-        err instanceof Error ? err.message : String(err),
+      await recordServiceError(
+        (message, buildLine) => store.appendJournalLine(message, buildLine),
+        "after-merge-tool-check",
+        err,
+        { project: `${owner}/${repo}` },
       );
     }
   };
@@ -1207,7 +1226,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   }
 
   /** A node's own live watches (P5-N043, criterion 11), from the same
-   * journal text `failedWatchesOf` already read for this page (one
+   * journal text `failedWatchesFrom` already read for this page (one
    * read, not two, since `readJournalTextOf`'s own cache does not
    * cover a 404'd previous-month file): nothing when `journalText` is
    * null (the journal could not be read) or empty. */
@@ -1405,9 +1424,12 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     try {
       return (await marker.read(owner, repo))?.unexpected ?? null;
     } catch (err) {
-      console.error(
-        "version marker read failed:",
-        err instanceof Error ? err.message : String(err),
+      await recordServiceError(
+        (message, buildLine) =>
+          projectStoreFn(owner, repo).appendJournalLine(message, buildLine),
+        "marker-read",
+        err,
+        { project: `${owner}/${repo}` },
       );
       return undefined;
     }
@@ -1647,8 +1669,21 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     if (!read.ok) return read.response;
     const state = stateAtPage(read.page.files.get(STATE_PATH)!);
     const mode = openMode(c.req.query("open") || undefined);
+    // One journal read for the failed-watches banner, the landing
+    // page's own 24-hour error count (node P2-N266, specification
+    // §5) and the open deployment waits: `null` when the journal
+    // could not be read, so the error count shows nothing rather than
+    // a wrong zero.
     const journalText = await readJournalTextOf(read.source, read.page);
     const failedWatches = failedWatchesFrom(journalText, state.state);
+    const errorCount24h =
+      journalText === null
+        ? null
+        : countWithinWindow(
+            parseServiceErrorLines(journalText),
+            Date.parse(read.commit.fetchedAt),
+            24 * 3600_000,
+          );
     const deploymentWaits =
       journalText === null ? [] : openWaitsFromJournal(journalText);
     return htmlResponse(
@@ -1660,6 +1695,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         mode,
         committedQuery(c),
         failedWatches,
+        errorCount24h,
         deploymentWaits,
       ),
       200,
@@ -2410,6 +2446,9 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
               state,
               input,
               now().toISOString().slice(0, 10),
+              now()
+                .toISOString()
+                .replace(/\.\d{3}Z$/, "Z"),
               mergeRuleSetting,
             ).event;
           },
@@ -2494,9 +2533,12 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
               );
             }
           } catch (err) {
-            console.error(
-              "after-merge tool dispatch failed:",
-              err instanceof Error ? err.message : String(err),
+            await recordServiceError(
+              (message, buildLine) =>
+                store.appendJournalLine(message, buildLine),
+              "after-merge-tool-dispatch",
+              err,
+              { node: mergedNode.id },
             );
           }
         }
@@ -2519,6 +2561,73 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         id,
         null,
         mergeRuleSetting,
+      );
+    } catch (err) {
+      return writeFailed(c, err, back);
+    }
+  });
+
+  // The owner's one-click rating of a node's delivered value
+  // (P5-N121, criteria 2, 5, 6): a `node_update` of its own, as the
+  // node action route is, but for a field only the owner may write
+  // and that sets no `WriteEventKind` — a rating is not one of the
+  // four kinds the node action route's own writes are, the same
+  // reason `handleNotice` below sets none.
+  app.post("/view/:owner/:repo/node/:id/value", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) {
+      return simplePage(
+        c,
+        resolved.status === 500 ? "The view is not configured" : "Not found",
+        resolved.message,
+        resolved.status,
+      );
+    }
+    const id = c.req.param("id");
+    const back = nodePagePath(owner, repo, id);
+    const form = await postedForm(c);
+    const level = Number(formField(form, "level"));
+    const problem = levelProblem(level);
+    if (problem !== null) {
+      return simplePage(
+        c,
+        "Not a valid level",
+        `${problem}. Nothing was committed.`,
+        400,
+        back,
+      );
+    }
+    const store = projectStoreFn(owner, repo, c);
+    try {
+      let written: State | null = null;
+      const result = await store.write(
+        `${id}: rate delivered value ${level}`,
+        (state) => {
+          written = state;
+          return updateNode(
+            state,
+            {
+              nodeId: id,
+              reason: "Rate delivered value",
+              value: { level, basis: "estimate" },
+              session: VIEW_SESSION,
+            },
+            now().toISOString().slice(0, 10),
+            now()
+              .toISOString()
+              .replace(/\.\d{3}Z$/, "Z"),
+          ).event;
+        },
+      );
+      return writeAnswer(
+        c,
+        projectReader(owner, repo),
+        result,
+        written!,
+        id,
+        null,
       );
     } catch (err) {
       return writeFailed(c, err, back);
@@ -3196,6 +3305,48 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     );
   });
 
+  // The errors page (node P2-N266, specification §5): every
+  // service-error journal line, newest first.
+  app.get("/view/:owner/:repo/errors", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) {
+      return simplePage(
+        c,
+        resolved.status === 500 ? "The view is not configured" : "Not found",
+        resolved.message,
+        resolved.status,
+      );
+    }
+    const requestedRef = c.req.query("ref") || undefined;
+    const selfPath = errorsPagePath(owner, repo);
+    const read = await statePage(
+      c,
+      owner,
+      repo,
+      requestedRef,
+      selfPath,
+      resolved.projects,
+    );
+    if (!read.ok) return read.response;
+    const { state } = stateAtPage(read.page.files.get(STATE_PATH)!);
+    const journalText = await readJournalTextOf(read.source, read.page);
+    const entries =
+      journalText === null ? [] : parseServiceErrorLines(journalText);
+    return htmlResponse(
+      c,
+      renderErrorsPage(
+        state,
+        entries,
+        journalText === null,
+        read.commit,
+        resolved.projects,
+      ),
+      200,
+    );
+  });
+
   // The measures page (P5-N101, child 4, criterion 10): the project's
   // seven value measures, each as a trend over its five windows.
   app.get("/view/:owner/:repo/measures", async (c) => {
@@ -3249,6 +3400,9 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       month = previousMonth(month);
     }
     const { firedSession } = parseJournal(journalText);
+    const improveSettings = parseImproveSettings(
+      await readSettingsText(read.source, read.page.sha),
+    );
     const windows = buildProjectMeasuresOverWindows(
       {
         state,
@@ -3259,6 +3413,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         firedSession,
         taskOpens: parseTaskOpens(journalText),
         viewSessionLabel: VIEW_SESSION,
+        minimumPerCell: improveSettings.minimumPerCell,
       },
       now(),
     );

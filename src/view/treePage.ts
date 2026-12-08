@@ -122,6 +122,7 @@ import {
   pageNoticeForm,
 } from "./actions.js";
 import { renderHighlightsPanel } from "./highlightsPanel.js";
+import { errorsPagePath } from "./errorsPage.js";
 import { flowsPagePath } from "./flowsPage.js";
 import { improvementsPagePath } from "./improvementsPage.js";
 import { measuresPagePath } from "./measuresPage.js";
@@ -796,10 +797,15 @@ function bandTwo(
   classes: Map<string, NodeClass>,
   nowMs: number,
   commit: PageCommit,
+  errorCount24h: number | null,
 ): string {
   const open = state.improvements?.length ?? 0;
   const improvementsHref = viewLink(
     improvementsPagePath(commit.owner, commit.repo),
+    commit.requestedRef,
+  );
+  const errorsHref = viewLink(
+    errorsPagePath(commit.owner, commit.repo),
     commit.requestedRef,
   );
   const measuresHref = viewLink(
@@ -815,7 +821,7 @@ function bandTwo(
     renderProgressStrip(state, classes, nowMs),
     '<div class="progress-right">',
     renderHighlightsPanel(state, classes, nowMs),
-    `<p class="note"><a href="${escapeHtml(improvementsHref)}" data-improvements-link>Improvements${open > 0 ? ` (${open})` : ""}</a> · <a href="${escapeHtml(measuresHref)}" data-measures-link>Measures</a> · <a href="${escapeHtml(flowsHref)}" data-flows-link>Flows</a></p>`,
+    `<p class="note"><a href="${escapeHtml(improvementsHref)}" data-improvements-link>Improvements${open > 0 ? ` (${open})` : ""}</a> · <a href="${escapeHtml(errorsHref)}" data-errors-link>Errors${errorCount24h ? ` (${errorCount24h})` : ""}</a> · <a href="${escapeHtml(measuresHref)}" data-measures-link>Measures</a> · <a href="${escapeHtml(flowsHref)}" data-flows-link>Flows</a></p>`,
     "</div>",
     "</div>",
   ].join("");
@@ -904,6 +910,7 @@ export function renderTreePage(
   mode: OpenMode = "owner",
   committed?: string,
   failedWatches: readonly FailedWatch[] = [],
+  errorCount24h: number | null = null,
   deploymentWaits: readonly DeploymentWait[] = [],
 ): string {
   const title = read.state ? `Plan: ${read.state.project}` : "Plan";
@@ -963,7 +970,7 @@ export function renderTreePage(
   );
   const body: string[] = [
     bandOne(state, classes, commit, projects, selfPath, waitingNodeIds),
-    bandTwo(state, classes, nowMs, commit),
+    bandTwo(state, classes, nowMs, commit, errorCount24h),
     failedWatchesSection(failedWatches, commit),
     deploymentWaitsSection(deploymentWaits, commit, nowMs, true),
     '<main class="band3" data-band="work">',
