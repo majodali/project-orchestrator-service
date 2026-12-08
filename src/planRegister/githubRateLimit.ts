@@ -15,6 +15,11 @@
  * reach the limit stops calling GitHub instead of retrying into it.
  */
 
+import {
+  recordGithubCall,
+  type GithubCallFamily,
+} from "../model/requestScope.js";
+
 const REMAINING_HEADER = "x-ratelimit-remaining";
 const LIMIT_HEADER = "x-ratelimit-limit";
 const RESET_HEADER = "x-ratelimit-reset";
@@ -131,14 +136,67 @@ export class GithubRateLimitTracker {
   }
 }
 
+/** The state file's own path (`src/model/store.ts`'s `STATE_PATH`):
+ * named here, not imported, to keep this module free of `src/model/`
+ * (which already imports from `src/planRegister/`) — the two literals
+ * move together only because both are effectively frozen (a change to
+ * either is a plan change the rulings require naming, RU-012's own
+ * discipline for a shared literal with no package to hold it once). */
+const STATE_PATH_LITERAL = "orchestration/state.json";
+
+/** A calendar-month journal file, or the frozen pre-rotation journal
+ * (`src/model/store.ts`'s `JOURNAL_DIR`/`FROZEN_JOURNAL_PATH`): same
+ * reason as `STATE_PATH_LITERAL` above for not importing it. */
+const JOURNAL_PATH_PATTERN =
+  /^orchestration\/journal(\.jsonl|\/\d{4}-\d{2}\.jsonl)$/;
+
+/** Sorts one GitHub call into its family (node P2-N289, criterion 1),
+ * read from the URL and the method alone — the one classification
+ * every `instrumentedFetch` call passes through, so a family newly
+ * read here never drifts from the request scope's own log line. */
+export function classifyGithubCall(
+  url: string,
+  method: string,
+): GithubCallFamily {
+  let pathname: string;
+  try {
+    pathname = new URL(url).pathname;
+  } catch {
+    return "other";
+  }
+  const m = method.toUpperCase();
+  if (/\/contents\//.test(pathname)) {
+    const path = decodeURIComponent(pathname.split("/contents/")[1] ?? "");
+    if (path === STATE_PATH_LITERAL) return "stateRead";
+    if (JOURNAL_PATH_PATTERN.test(path)) return "journalRead";
+    return "otherRead";
+  }
+  if (/\/git\/trees$/.test(pathname) && m === "POST") return "tree";
+  if (/\/git\/commits$/.test(pathname) && m === "POST") return "commit";
+  if (/\/git\/refs?\/heads\//.test(pathname) && m === "PATCH") {
+    return "refUpdate";
+  }
+  if (/\/git\/refs?\/heads\//.test(pathname) && m === "GET") return "ref";
+  if (/\/commits\/[^/]+$/.test(pathname) && m === "GET") return "ref";
+  if (/^\/repos\/[^/]+\/[^/]+$/.test(pathname) && m === "GET") return "ref";
+  if (/\/check-runs/.test(pathname)) return "checkRuns";
+  if (/\/(pulls|issues|rules\/branches|rulesets)(\/|$)/.test(pathname)) {
+    return "pullRequest";
+  }
+  return "other";
+}
+
 /**
  * Wraps `fetchImpl` so every call: refuses outright (no network call)
  * while a previous answer's exceeded limit has not yet reset
  * (criterion 4); otherwise calls through, records the answer's
- * `x-ratelimit-*` headers (criterion 3); and, when GitHub itself
- * answers the primary limit exceeded (HTTP 403, `remaining: 0`),
- * throws the same clear error instead of handing the 403 up as an
- * ordinary `GithubFetchError`/`GitWriteError`/etc.
+ * `x-ratelimit-*` headers (criterion 3) and, by family, the ambient
+ * request scope's own call count (node P2-N289, criterion 1 — never
+ * the App-JWT calls, which reach the network through their own bare
+ * `fetch` and never pass through here, specification §3); and, when
+ * GitHub itself answers the primary limit exceeded (HTTP 403,
+ * `remaining: 0`), throws the same clear error instead of handing the
+ * 403 up as an ordinary `GithubFetchError`/`GitWriteError`/etc.
  */
 export function wrapFetchWithRateLimit(
   fetchImpl: typeof fetch,
@@ -149,8 +207,13 @@ export function wrapFetchWithRateLimit(
     ...args: Parameters<typeof fetch>
   ): Promise<Response> {
     tracker.refuseIfExhausted(now());
+    const [input, init] = args;
     const res = await fetchImpl(...args);
     tracker.record(res, now);
+    recordGithubCall(
+      classifyGithubCall(String(input), init?.method ?? "GET"),
+      res.status !== 304,
+    );
     const remaining = parseIntHeader(safeHeader(res, REMAINING_HEADER));
     if (res.status === 403 && remaining === 0) {
       const resetRaw = parseIntHeader(safeHeader(res, RESET_HEADER));

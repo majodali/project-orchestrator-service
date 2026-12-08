@@ -115,7 +115,11 @@ export class FakeRepository implements CommitReader, GitWriter {
       );
     }
     this.afterResolve?.();
-    return { ref: name, sha };
+    // A deterministic stand-in tree SHA (node P2-N289, criterion 5):
+    // this fake never actually builds a tree, so nothing reads it back
+    // for its own content — only `GitWriter.commitFiles` callers that
+    // pass it straight through need it to be *some* 40-character SHA.
+    return { ref: name, sha, treeSha: `tree${sha}`.slice(0, 40) };
   }
 
   /** Every commit made through `commitFiles`, oldest first. */

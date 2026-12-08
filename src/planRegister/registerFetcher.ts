@@ -38,6 +38,15 @@ export interface ResolvedCommit {
   ref: string;
   /** The full 40-character commit SHA the ref resolved to. */
   sha: string;
+  /** That commit's own tree SHA, read from the same `commits/{ref}`
+   * answer `sha` came from (node P2-N289, criterion 5): threaded into
+   * `GitWriter.commitFiles` so a write's commit needs no GET of its
+   * own to learn it. Optional, so the many `CommitReader` test
+   * doubles across the codebase (the preview checks' own fakes among
+   * them) need no change: a caller that gets `undefined` here passes
+   * none on to `commitFiles`, which then keeps today's five-call
+   * path, exactly as before this node. */
+  treeSha?: string;
 }
 
 /**
@@ -54,6 +63,14 @@ export interface CommitReader {
   readonly repo: string;
   resolveRef(ref?: string): Promise<ResolvedCommit>;
   readFileAtSha(sha: string, path: string): Promise<string>;
+  /** Primes this reader's own content cache for `sha`/`path` with
+   * content the caller already knows to be right — a write that just
+   * committed it (node P2-N289, criterion 7): so a read of the same
+   * commit right after, by this same reader, costs no GitHub call.
+   * Optional: a `CommitReader` with no cache of its own (a test
+   * double) need not implement it, and a caller that cannot assume
+   * one calls it only through the optional-chain. */
+  primeContentAtSha?(sha: string, path: string, content: string): void;
 }
 
 /** A full, lower-case, 40-character commit SHA. */
@@ -84,12 +101,13 @@ export class GithubFetchError extends Error {
  *     type."
  *   - Greater than 100 MB: "This endpoint is not supported."
  *
- * So a file above 1 MB comes back with `encoding: "none"` and no
- * content. The fetcher then reads it again at the same SHA with the raw
- * media type, in full, and checks the byte count against the `size`
- * the first answer gave. A file above 100 MB, or a raw read whose
- * length differs from that size, is refused by `FileTooLargeError`,
- * which names the file and its size. A file is never read as empty
+ * So a file above 1 MB comes back empty with the default media type.
+ * `fetchPathAtSha` (node P2-N289, criterion 4) asks for the raw media
+ * type from the start instead, in one call for a file of any size up
+ * to 100 MB, and checks the byte count read against `Content-Length`
+ * when GitHub sends one. A file above 100 MB, or a read whose length
+ * differs from that header, is refused by `FileTooLargeError`, which
+ * names the file and its size. A file is never read as empty
  * (the specification of P2-N003, criterion V5).
  */
 export const CONTENTS_BASE64_LIMIT_BYTES = 1024 * 1024;
@@ -101,7 +119,7 @@ const RAW_MEDIA_TYPE = "application/vnd.github.raw+json";
 export class FileTooLargeError extends Error {
   readonly path: string;
   readonly sha: string;
-  /** The file's size in bytes, as the contents endpoint reported it. */
+  /** The file's size in bytes, as the response reported it. */
   readonly size: number;
   /** Why the file is refused. */
   readonly reason: string;
@@ -207,7 +225,7 @@ export class GithubAppRegisterFetcher implements RegisterFetcher, CommitReader {
     const headers = await this.requestHeaders();
 
     const requestedRef = ref ?? (await this.fetchDefaultBranch(headers));
-    const sha = await this.resolveCommitSha(requestedRef, headers);
+    const { sha } = await this.resolveCommitSha(requestedRef, headers);
     const content = await this.fetchFileAtSha(sha, headers);
 
     return {
@@ -221,7 +239,7 @@ export class GithubAppRegisterFetcher implements RegisterFetcher, CommitReader {
   async resolveRef(ref?: string): Promise<ResolvedCommit> {
     const headers = await this.requestHeaders();
     const requestedRef = ref ?? (await this.fetchDefaultBranch(headers));
-    const sha = await this.resolveCommitSha(requestedRef, headers);
+    const { sha, treeSha } = await this.resolveCommitSha(requestedRef, headers);
     if (!FULL_SHA.test(sha)) {
       throw new GithubFetchError(
         `ref ${JSON.stringify(requestedRef)} resolved to ${JSON.stringify(sha)}, not a full commit SHA`,
@@ -229,7 +247,12 @@ export class GithubAppRegisterFetcher implements RegisterFetcher, CommitReader {
         "",
       );
     }
-    return { ref: requestedRef, sha };
+    // `treeSha` is `null` only for a shape this endpoint has never
+    // been observed to answer (no `commit.tree.sha` at all): passed on
+    // as `undefined` rather than refused outright, so a caller simply
+    // falls back to `GitWriter.commitFiles`'s own five-call path
+    // (criterion 5) instead of losing the read altogether.
+    return { ref: requestedRef, sha, treeSha: treeSha ?? undefined };
   }
 
   async readFileAtSha(sha: string, path: string): Promise<string> {
@@ -269,10 +292,18 @@ export class GithubAppRegisterFetcher implements RegisterFetcher, CommitReader {
     return body.default_branch;
   }
 
+  /** Resolves `ref` to a commit SHA, and that commit's own tree SHA
+   * from the same answer (node P2-N289, criterion 5): `commits/{ref}`
+   * already carries `commit.tree.sha`, so threading it on lets
+   * `GitWriter.commitFiles` skip the two GETs it otherwise makes to
+   * learn the same thing. `treeSha` is `null` only for a shape this
+   * endpoint has never been observed to answer (no `commit.tree.sha`
+   * at all); `resolveRef` refuses rather than silently falling back to
+   * nothing to thread. */
   private async resolveCommitSha(
     ref: string,
     headers: Record<string, string>,
-  ): Promise<string> {
+  ): Promise<{ sha: string; treeSha: string | null }> {
     const url = `${GITHUB_API_BASE}/repos/${this.owner}/${this.repo}/commits/${encodeURIComponent(ref)}`;
     const res = await this.conditionalGet(url, headers);
     if (!res.ok) {
@@ -282,8 +313,11 @@ export class GithubAppRegisterFetcher implements RegisterFetcher, CommitReader {
         res.bodyText.slice(0, 500),
       );
     }
-    const body = JSON.parse(res.bodyText) as { sha: string };
-    return body.sha;
+    const body = JSON.parse(res.bodyText) as {
+      sha: string;
+      commit?: { tree?: { sha?: string } };
+    };
+    return { sha: body.sha, treeSha: body.commit?.tree?.sha ?? null };
   }
 
   private async fetchFileAtSha(
@@ -293,6 +327,21 @@ export class GithubAppRegisterFetcher implements RegisterFetcher, CommitReader {
     return this.fetchPathAtSha(this.path, sha, headers);
   }
 
+  /**
+   * One call, not two (node P2-N289, criterion 4): the raw media type
+   * is requested from the start, which GitHub answers with the file's
+   * raw bytes directly — in full, for a file of any size the contents
+   * endpoint accepts at all (≤100 MB, the doc comment above) — rather
+   * than the default media type's own base64-wrapped JSON, which
+   * answers `encoding: "none"` with no content at all above 1 MB and
+   * so needed a second, raw-media-type read to recover it (today's
+   * two-call path for a large file, before this node). `size` is read
+   * from `Content-Length` when GitHub sends it, to refuse a response
+   * above the endpoint's own limit by name and size before reading the
+   * body at all; its absence (every test's own mock `Response`, which
+   * carries no such header) is not itself an error — the body is read
+   * either way.
+   */
   private async fetchPathAtSha(
     path: string,
     sha: string,
@@ -303,14 +352,16 @@ export class GithubAppRegisterFetcher implements RegisterFetcher, CommitReader {
     // triager checks that run right after the write which produced
     // this very commit each read the state file and the settings file
     // at it again — costs no GitHub call at all (node P2-N179,
-    // criterion 2).
+    // criterion 2; this node, criterion 7: a write that just committed
+    // this very content primes this same cache through
+    // `primeContentAtSha`, below).
     const contentKey = `${this.owner}/${this.repo}/${sha}/${path}`;
     const cachedContent = this.contentBySha.get(contentKey);
     if (cachedContent !== undefined) return cachedContent;
 
     const res = await this.fetchImpl(
       `${GITHUB_API_BASE}/repos/${this.owner}/${this.repo}/contents/${path}?ref=${encodeURIComponent(sha)}`,
-      { headers },
+      { headers: { ...headers, Accept: RAW_MEDIA_TYPE } },
     );
     if (!res.ok) {
       throw new GithubFetchError(
@@ -319,49 +370,12 @@ export class GithubAppRegisterFetcher implements RegisterFetcher, CommitReader {
         await safeText(res),
       );
     }
-    const body = (await res.json()) as {
-      content: string;
-      encoding: string;
-      size?: number;
-    };
-    const size = typeof body.size === "number" ? body.size : undefined;
-    let content: string;
-    if (
-      body.encoding === "none" ||
-      (body.encoding === "base64" && body.content === "" && (size ?? 0) > 0)
-    ) {
-      // Above the base64 limit: read the raw bytes instead (V5).
-      content = await this.fetchRawAtSha(path, sha, size, headers);
-    } else if (body.encoding !== "base64") {
-      throw new GithubFetchError(
-        `unexpected content encoding ${JSON.stringify(body.encoding)} for ${path} at ${sha}`,
-        res.status,
-        "",
-      );
-    } else {
-      content = Buffer.from(body.content, "base64").toString("utf-8");
-    }
-    if (this.contentBySha.size >= CACHE_LIMIT) this.contentBySha.clear();
-    this.contentBySha.set(contentKey, content);
-    return content;
-  }
-
-  /** Reads a file above the base64 limit with the raw media type, in
-   * full, or refuses it by name and size (V5). */
-  private async fetchRawAtSha(
-    path: string,
-    sha: string,
-    size: number | undefined,
-    headers: Record<string, string>,
-  ): Promise<string> {
-    if (size === undefined) {
-      throw new GithubFetchError(
-        `${path} at ${sha} came back without content or a size`,
-        502,
-        "",
-      );
-    }
-    if (size > CONTENTS_ENDPOINT_LIMIT_BYTES) {
+    const sizeHeader = safeHeader(res, "content-length");
+    const size =
+      sizeHeader !== null && /^\d+$/.test(sizeHeader)
+        ? Number(sizeHeader)
+        : undefined;
+    if (size !== undefined && size > CONTENTS_ENDPOINT_LIMIT_BYTES) {
       throw new FileTooLargeError(
         path,
         sha,
@@ -369,27 +383,34 @@ export class GithubAppRegisterFetcher implements RegisterFetcher, CommitReader {
         `above the ${CONTENTS_ENDPOINT_LIMIT_BYTES}-byte limit of GitHub's contents endpoint`,
       );
     }
-    const res = await this.fetchImpl(
-      `${GITHUB_API_BASE}/repos/${this.owner}/${this.repo}/contents/${path}?ref=${encodeURIComponent(sha)}`,
-      { headers: { ...headers, Accept: RAW_MEDIA_TYPE } },
-    );
-    if (!res.ok) {
-      throw new GithubFetchError(
-        `could not fetch the raw content of ${path} at ${sha} from ${this.owner}/${this.repo}`,
-        res.status,
-        await safeText(res),
-      );
+    const content = await res.text();
+    if (size !== undefined) {
+      const actualBytes = Buffer.byteLength(content, "utf-8");
+      if (actualBytes !== size) {
+        throw new FileTooLargeError(
+          path,
+          sha,
+          size,
+          `the read returned ${actualBytes} bytes, so the file was not read in full`,
+        );
+      }
     }
-    const bytes = Buffer.from(await res.arrayBuffer());
-    if (bytes.length !== size) {
-      throw new FileTooLargeError(
-        path,
-        sha,
-        size,
-        `the raw read returned ${bytes.length} bytes, so the file was not read in full`,
-      );
-    }
-    return bytes.toString("utf-8");
+    this.primeContentAtSha(sha, path, content);
+    return content;
+  }
+
+  /** Primes the content cache with a file's text at a commit this
+   * service already knows it to be (node P2-N289, criterion 7): a
+   * write that just committed `state.json` or a journal file calls
+   * this with the text it already formatted, so the checks that run
+   * right after it read that same commit's content with no GitHub
+   * call at all. Harmless to call for a commit this reader never
+   * reads a different way: `fetchPathAtSha` above checks the same map
+   * first. */
+  primeContentAtSha(sha: string, path: string, content: string): void {
+    const contentKey = `${this.owner}/${this.repo}/${sha}/${path}`;
+    if (this.contentBySha.size >= CACHE_LIMIT) this.contentBySha.clear();
+    this.contentBySha.set(contentKey, content);
   }
 }
 

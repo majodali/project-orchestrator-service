@@ -1,10 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  classifyGithubCall,
   GithubRateLimitExceededError,
   GithubRateLimitTracker,
   wrapFetchWithRateLimit,
 } from "../src/planRegister/githubRateLimit.js";
+import {
+  getRequestScope,
+  runWithRequestScope,
+} from "../src/model/requestScope.js";
 
 /**
  * The rate-limit tracker and the fetch it wraps (node P2-N179): read
@@ -208,5 +213,120 @@ describe("wrapFetchWithRateLimit", () => {
     const res = await wrapped("https://api.github.com/repos/a/b");
     expect(res.ok).toBe(true);
     expect(inner).toHaveBeenCalledTimes(2);
+  });
+});
+
+/**
+ * The per-request call counter (node P2-N289, criterion 1): every
+ * `wrapFetchWithRateLimit` call is sorted into a family and counted on
+ * the ambient request scope, a 304 counted apart since GitHub does not
+ * bill it, and a call made outside any `runWithRequestScope` counts
+ * against nothing and throws nothing.
+ */
+describe("wrapFetchWithRateLimit's call counter", () => {
+  it("classifies a state read, a journal read, a tree, a commit, a ref update and a pull request", () => {
+    expect(classifyGithubCall("https://api.github.com/repos/a/b", "GET")).toBe(
+      "ref",
+    );
+    expect(
+      classifyGithubCall(
+        "https://api.github.com/repos/a/b/commits/main",
+        "GET",
+      ),
+    ).toBe("ref");
+    expect(
+      classifyGithubCall(
+        "https://api.github.com/repos/a/b/contents/orchestration/state.json?ref=deadbeef",
+        "GET",
+      ),
+    ).toBe("stateRead");
+    expect(
+      classifyGithubCall(
+        "https://api.github.com/repos/a/b/contents/orchestration/journal/2026-12.jsonl?ref=deadbeef",
+        "GET",
+      ),
+    ).toBe("journalRead");
+    expect(
+      classifyGithubCall(
+        "https://api.github.com/repos/a/b/contents/docs/plan.md?ref=deadbeef",
+        "GET",
+      ),
+    ).toBe("otherRead");
+    expect(
+      classifyGithubCall("https://api.github.com/repos/a/b/git/trees", "POST"),
+    ).toBe("tree");
+    expect(
+      classifyGithubCall(
+        "https://api.github.com/repos/a/b/git/commits",
+        "POST",
+      ),
+    ).toBe("commit");
+    expect(
+      classifyGithubCall(
+        "https://api.github.com/repos/a/b/git/refs/heads/main",
+        "PATCH",
+      ),
+    ).toBe("refUpdate");
+    expect(
+      classifyGithubCall(
+        "https://api.github.com/repos/a/b/commits/deadbeef/check-runs?per_page=100",
+        "GET",
+      ),
+    ).toBe("checkRuns");
+    expect(
+      classifyGithubCall("https://api.github.com/repos/a/b/pulls/5", "GET"),
+    ).toBe("pullRequest");
+    expect(
+      classifyGithubCall(
+        "https://api.github.com/repos/a/b/actions/runs/1/rerun-failed-jobs",
+        "POST",
+      ),
+    ).toBe("other");
+  });
+
+  it("counts a 200 against its family, inside the ambient request scope", async () => {
+    const tracker = new GithubRateLimitTracker();
+    const inner = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(headersResponse({ ok: true, status: 200 }, {}));
+    const wrapped = wrapFetchWithRateLimit(inner, tracker);
+    await runWithRequestScope(
+      { requestId: "r1", project: "a/b", place: "test" },
+      async () => {
+        await wrapped("https://api.github.com/repos/a/b/pulls/5");
+        const counts = getRequestScope().githubCalls!;
+        expect(counts.pullRequest).toBe(1);
+        expect(counts.notBilled).toBe(0);
+      },
+    );
+  });
+
+  it("counts a 304 apart from its billed family total", async () => {
+    const tracker = new GithubRateLimitTracker();
+    const inner = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(headersResponse({ ok: false, status: 304 }, {}));
+    const wrapped = wrapFetchWithRateLimit(inner, tracker);
+    await runWithRequestScope(
+      { requestId: "r1", project: "a/b", place: "test" },
+      async () => {
+        await wrapped("https://api.github.com/repos/a/b");
+        const counts = getRequestScope().githubCalls!;
+        expect(counts.ref).toBe(1);
+        expect(counts.notBilled).toBe(1);
+      },
+    );
+  });
+
+  it("counts a call made outside any request scope against nothing, and throws nothing", async () => {
+    const tracker = new GithubRateLimitTracker();
+    const inner = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(headersResponse({ ok: true, status: 200 }, {}));
+    const wrapped = wrapFetchWithRateLimit(inner, tracker);
+    await expect(
+      wrapped("https://api.github.com/repos/a/b/pulls/5"),
+    ).resolves.toMatchObject({ ok: true });
+    expect(getRequestScope().githubCalls).toBeUndefined();
   });
 });

@@ -636,12 +636,15 @@ export class StateStore {
       const baseSha = resolved.sha;
       const journalPath = journalPathFor(this.now());
       const journal = await this.readOptional(baseSha, journalPath);
-      await this.writer.commitFiles({
+      const content = appendLine(journal, buildLine());
+      const result = await this.writer.commitFiles({
         branch: resolved.ref,
         expectedHeadSha: baseSha,
         message,
-        files: new Map([[journalPath, appendLine(journal, buildLine())]]),
+        files: new Map([[journalPath, content]]),
+        treeSha: resolved.treeSha,
       });
+      this.reader.primeContentAtSha?.(result.sha, journalPath, content);
     });
   }
 
@@ -898,8 +901,21 @@ export class StateStore {
       expectedHeadSha: baseSha,
       message,
       files,
+      treeSha: resolved.treeSha,
     });
     logWriteStep("commit", Date.now() - commitStartedAt, { sha: result.sha });
+    // A read of this same commit, right after (the checks that follow
+    // every write), costs no GitHub call (node P2-N289, criterion 7).
+    this.reader.primeContentAtSha?.(
+      result.sha,
+      STATE_PATH,
+      files.get(STATE_PATH)!,
+    );
+    this.reader.primeContentAtSha?.(
+      result.sha,
+      journalPath,
+      files.get(journalPath)!,
+    );
     const markerFinished = await this.writeMarker(result.sha);
     const heldStateFinished = await this.writeHeldState(
       files.get(STATE_PATH)!,
@@ -1137,10 +1153,21 @@ export class StateStore {
         expectedHeadSha: baseSha,
         message,
         files,
+        treeSha: resolved.treeSha,
       });
       logWriteStep("commit", Date.now() - commitStartedAt, {
         sha: result.sha,
       });
+      this.reader.primeContentAtSha?.(
+        result.sha,
+        STATE_PATH,
+        files.get(STATE_PATH)!,
+      );
+      this.reader.primeContentAtSha?.(
+        result.sha,
+        currentMonthPath,
+        files.get(currentMonthPath)!,
+      );
       const markerFinished = await this.writeMarker(result.sha);
       const heldStateFinished = await this.writeHeldState(
         files.get(STATE_PATH)!,
@@ -1221,28 +1248,53 @@ export class StateStore {
     message: string,
     buildLine: () => string,
   ): Promise<WriteResult> {
+    return this.appendJournalLines(message, () => [buildLine()]);
+  }
+
+  /**
+   * Appends one or more lines to the journal and commits them all
+   * together, in order, as one commit (node P2-N289, criterion 6): a
+   * checks run's own resumed lines, for however many backlog entries
+   * one run drains, are one call to this rather than one
+   * `appendJournalLine` commit per entry. `appendJournalLine` above is
+   * this with one line. No invariant check and no rendering, because
+   * nothing in `orchestration/state.json` changes. Retried against a
+   * moved branch head, like `write` (`retryOnConflict`).
+   *
+   * Under `HELD_STATE=mirror` this commit takes a held-state version
+   * too (node P2-N226, criterion 1), beside `write`'s own, so the
+   * mirror omits no journal-only action before the cutover: the state
+   * text is unchanged by this call, so the version carries the text
+   * already at the branch head rather than reformatting it.
+   */
+  async appendJournalLines(
+    message: string,
+    buildLines: () => string[],
+  ): Promise<WriteResult> {
     return this.retryOnConflict(async () => {
       const resolved = await this.reader.resolveRef();
       const branch = resolved.ref;
       const baseSha = resolved.sha;
       const journalPath = journalPathFor(this.now());
       const journal = await this.readOptional(baseSha, journalPath);
-      const line = buildLine();
+      const lines = buildLines();
       // Only read when a held writer is configured: with the setting
       // off, this call makes no extra read and behaves exactly as it
       // did before this node (criterion 3).
       const stateText = this.held
         ? await this.reader.readFileAtSha(baseSha, STATE_PATH)
         : null;
-      const files = new Map<string, string>([
-        [journalPath, appendLine(journal, line)],
-      ]);
+      let content = journal;
+      for (const line of lines) content = appendLine(content, line);
+      const files = new Map<string, string>([[journalPath, content]]);
       const result = await this.writer.commitFiles({
         branch,
         expectedHeadSha: baseSha,
         message,
         files,
+        treeSha: resolved.treeSha,
       });
+      this.reader.primeContentAtSha?.(result.sha, journalPath, content);
       const markerFinished = await this.writeMarker(result.sha);
       const heldStateFinished =
         stateText !== null
@@ -1250,7 +1302,7 @@ export class StateStore {
               stateText,
               result.sha,
               journalPath,
-              line,
+              lines.join("\n"),
               message,
             )
           : true;

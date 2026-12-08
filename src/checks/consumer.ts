@@ -27,7 +27,7 @@
  * does not add it — recorded here rather than left to be found.
  */
 
-import { runWithRequestScope } from "../model/requestScope.js";
+import { logGithubCalls, runWithRequestScope } from "../model/requestScope.js";
 import { checksDeferredLine, type CheckKind } from "../model/deferredChecks.js";
 import {
   logServiceError,
@@ -39,9 +39,20 @@ import type { PostCommitChecksDeps } from "../model/postCommitChecks.js";
 import { createPostCommitChecks } from "../model/postCommitChecks.js";
 
 /** Left free, after the checks' own budget, to build and return the
- * SQS response: 2 seconds, not the request path's 5, because a run
- * writes no journal line of its own at the end (specification §4). */
-export const CHECKS_RUN_MARGIN_MS = 2000;
+ * SQS response, *and* for the one commit a run may still make at the
+ * end of this invocation — the backlog's own batched resumed-line
+ * commit (node P2-N289, criterion 17), or the fifth receive's
+ * `checks-deferred`/service-error pair: no longer the unbudgeted gap
+ * the node's own note measured a run killed inside (fact 1 of the
+ * specification, §1) — raised from 2,000 ms to cover one commit at its
+ * measured worst plus a second for the response. The figure is the
+ * node's own note's observed window, 2026-12-08, 16:04-16:05 UTC,
+ * before this node's cuts to the commit and the content read (12,000
+ * ms worst case, rounded up, plus 1,000 ms): this run's own batching
+ * and call cuts should lower that worst case well below it, but no
+ * post-cut measurement exists yet to tighten the figure against (this
+ * node's own asks at close). */
+export const CHECKS_RUN_MARGIN_MS = 13000;
 
 /** The queue's own redrive policy (template.yaml): the fifth receive
  * is this run's last chance before the message reaches the dead-letter
@@ -172,7 +183,26 @@ async function processOne(
   };
 
   const startedAt = Date.now();
-  await checks.resumePending();
+  // On the fifth receive, skip the backlog drain altogether (node
+  // P2-N289, criterion 8): the whole invocation goes to this
+  // message's own sha and, if time allows, `reportExhausted` below —
+  // the one thing only a message this close to the dead-letter queue
+  // can still do for itself.
+  const backlogFinished =
+    record.receiveCount >= CHECKS_MAX_RECEIVES
+      ? true
+      : await checks.resumePending();
+  if (!backlogFinished) {
+    // Less than this run's own margin was left once the backlog ran
+    // (criterion 17): stop here, before even trying this message's
+    // own sha, and report the batch item failure so SQS redelivers
+    // with the backlog's resumed lines not yet committed.
+    logWriteStep("checks-run", Date.now() - startedAt, {
+      sha: entry.sha,
+      deferred: true,
+    });
+    return false;
+  }
   const deferred = await checks.runFor(entry);
   logWriteStep("checks-run", Date.now() - startedAt, { sha: entry.sha });
   if (deferred.length === 0) return true;
@@ -235,7 +265,13 @@ export async function processChecksBatch(
         project: message ? `${message.owner}/${message.repo}` : null,
         place: "checks-run",
       },
-      () => processOne(record, deps),
+      async () => {
+        const result = await processOne(record, deps);
+        // One `github-calls` line per checks run (node P2-N289,
+        // criterion 1).
+        logGithubCalls();
+        return result;
+      },
     );
     if (!ok) batchItemFailures.push({ itemIdentifier: record.messageId });
   }
