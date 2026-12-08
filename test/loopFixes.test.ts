@@ -1449,7 +1449,7 @@ describe("GithubAppPullRequests", () => {
 });
 
 describe("what a session is told", () => {
-  it("sends the loop's protocol as the server's instructions, and lists thirty-three tools", async () => {
+  it("sends the loop's protocol as the server's instructions, and lists thirty-five tools", async () => {
     const app = appOver(repoWith(plan()));
     const init = await rpc(app, "initialize", {
       protocolVersion: "2025-03-26",
@@ -1468,7 +1468,7 @@ describe("what a session is told", () => {
       expect(SERVER_INSTRUCTIONS).toContain(word);
     }
     const tools = await rpc(app, "tools/list", {});
-    expect((tools.result.tools as unknown[]).length).toBe(33);
+    expect((tools.result.tools as unknown[]).length).toBe(35);
   });
 });
 
@@ -1924,6 +1924,188 @@ describe("improvement_group (P5-N101, child 5, criteria 8 and 9)", () => {
     });
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain("fire-retry");
+  });
+});
+
+describe("review_due_check (P5-N101, child 6)", () => {
+  function repoWithSettings(
+    state: State,
+    settings?: Record<string, unknown>,
+  ): FakeRepository {
+    const repo = repoWith(state);
+    if (settings !== undefined) {
+      repo.setFile(
+        SHA_A,
+        "orchestration/orchestrator.json",
+        JSON.stringify(settings),
+      );
+    }
+    return repo;
+  }
+
+  it("adds no node and warns, naming the project, when reviewParent is unset", async () => {
+    const repo = repoWithSettings(plan());
+    const app = appOver(repo);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const result = await call(app, "review_due_check", {
+      session: "session_triager",
+    });
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toMatchObject({
+      due: true,
+      node: null,
+      nodeCreated: false,
+      reviewParentMissing: true,
+    });
+    expect(repo.commits).toHaveLength(0);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("majodali/project-orchestrator"),
+    );
+    warn.mockRestore();
+  });
+
+  it("adds the review node, specified under reviewParent with criteria set, the first time it is due", async () => {
+    const repo = repoWithSettings(plan(), {
+      improve: { reviewParent: "P1-N001" },
+    });
+    const app = appOver(repo);
+    const result = await call(app, "review_due_check", {
+      session: "session_triager",
+    });
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toMatchObject({
+      due: true,
+      nodeCreated: true,
+    });
+    const s = stateAtHead(repo);
+    const added = s.nodes.find(
+      (n) => n.id === (result.structuredContent as { node: string }).node,
+    )!;
+    expect(added).toMatchObject({
+      parent: "P1-N001",
+      title: "The weekly improvement review",
+      stage: "specified",
+      nextStep: "execute",
+    });
+    expect(added.criteria).toHaveLength(4);
+    expect(checkState(s).findings).toEqual([]);
+    expect(isCanonical(repo)).toBe(true);
+  });
+
+  it("proposes no second node while one already stands open under reviewParent", async () => {
+    const repo = repoWithSettings(plan(), {
+      improve: { reviewParent: "P1-N001" },
+    });
+    const app = appOver(repo);
+    const first = await call(app, "review_due_check", {
+      session: "session_triager",
+    });
+    const firstNode = (first.structuredContent as { node: string }).node;
+    const second = await call(app, "review_due_check", {
+      session: "session_triager",
+    });
+    expect(second.structuredContent).toMatchObject({
+      due: true,
+      node: firstNode,
+      nodeCreated: false,
+    });
+    expect(repo.commits).toHaveLength(1);
+  });
+
+  it("is not due again inside the interval after the review node is done", async () => {
+    const withDoneReview: State = {
+      ...plan(),
+      nodes: [
+        ...plan().nodes,
+        node({
+          id: "P1-N004",
+          title: "The weekly improvement review",
+          stage: "done",
+          parent: "P1-N001",
+          done: "2026-12-07",
+        }),
+      ],
+    };
+    const repo = repoWithSettings(withDoneReview, {
+      improve: { reviewParent: "P1-N001" },
+    });
+    const app = appOver(repo);
+    const result = await call(app, "review_due_check", {
+      session: "session_triager",
+    });
+    expect(result.structuredContent).toMatchObject({ due: false, node: null });
+    expect(repo.commits).toHaveLength(0);
+  });
+});
+
+describe("improvement_close (P5-N101, child 6, criterion 7)", () => {
+  it("drops an open entry from the state file, its record standing in the journal", async () => {
+    const repo = repoWith(plan());
+    repo.setFile(SHA_A, journalPathFor(NOW), "");
+    const app = appOver(repo);
+    const added = await call(app, "improvement_add", {
+      place: { node: "P1-N002" },
+      text: "Friction, now reviewed.",
+      source: "owner",
+      session: "the owner, in the view",
+    });
+    const entryId = (added.structuredContent as { entry: string }).entry;
+    const result = await call(app, "improvement_close", {
+      entryId,
+      reason: "Read by this week's review; no figure to move.",
+      session: "session_implementer",
+      ownerInstruction: AS_OWNER,
+    });
+    expect(result.isError).toBeUndefined();
+    const s = stateAtHead(repo);
+    expect(s.improvements ?? []).toEqual([]);
+    expect(checkState(s).findings).toEqual([]);
+    expect(isCanonical(repo)).toBe(true);
+    const journalText = repo.files
+      .get(repo.heads.get("main")!)!
+      .get(journalPathFor(NOW))!;
+    expect(journalText).toContain("improvement_close IE-1");
+    expect(journalText).toContain("Friction, now reviewed.");
+
+    // The identifier is retired, never reused (invariant 1).
+    const second = await call(app, "improvement_add", {
+      place: { node: "P1-N002" },
+      text: "A later entry.",
+      source: "owner",
+      session: "the owner, in the view",
+    });
+    expect((second.structuredContent as { entry: string }).entry).toBe("IE-2");
+  });
+
+  it("refuses naming the entry when it is not open", async () => {
+    const repo = repoWith(plan());
+    const app = appOver(repo);
+    const result = await call(app, "improvement_close", {
+      entryId: "IE-9",
+      reason: "No such entry.",
+      ownerInstruction: AS_OWNER,
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content[0]!.text).toContain("IE-9");
+    expect(repo.commits).toHaveLength(0);
+  });
+
+  it("refuses without the open task it names, with no ownerInstruction", async () => {
+    const repo = repoWith(plan());
+    const app = appOver(repo);
+    const added = await call(app, "improvement_add", {
+      place: { node: "P1-N002" },
+      text: "Friction.",
+      source: "owner",
+      session: "the owner, in the view",
+    });
+    const entryId = (added.structuredContent as { entry: string }).entry;
+    const body = await rpc(app, "tools/call", {
+      name: "improvement_close",
+      arguments: { entryId, reason: "No task given." },
+    });
+    const result = body.result as { isError?: boolean };
+    expect(result.isError).toBe(true);
   });
 });
 

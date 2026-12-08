@@ -82,6 +82,8 @@ describe("parseJournal", () => {
       mergeWatchCloses: [],
       previewReserved: [],
       previewReleased: [],
+      deploymentWaitOpens: [],
+      deploymentWaitCloses: [],
     });
   });
 

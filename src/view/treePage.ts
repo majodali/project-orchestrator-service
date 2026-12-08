@@ -142,6 +142,7 @@ import {
   changedSinceBasePath,
   childrenBar,
   classBadge,
+  deploymentWaitsSection,
   failedWatchesSection,
   GUTTER_MARK_ORDER,
   gutterMark,
@@ -152,6 +153,7 @@ import {
   treeSkeletonPath,
   type GutterMark,
 } from "./parts.js";
+import type { DeploymentWait } from "./deploymentWaits.js";
 import type { FailedWatch } from "./mergeWatchFailures.js";
 import type { StateAtPage } from "./stateRead.js";
 import { STATE_PATH } from "./stateRead.js";
@@ -847,14 +849,17 @@ export function renderTreePage(
   committed?: string,
   failedWatches: readonly FailedWatch[] = [],
   errorCount24h: number | null = null,
+  deploymentWaits: readonly DeploymentWait[] = [],
 ): string {
   const title = read.state ? `Plan: ${read.state.project}` : "Plan";
   const selfPath = projectPath(commit.owner, commit.repo);
+  const nowMs = Date.parse(commit.fetchedAt);
   if (read.state === null) {
     const body: string[] = [
       pageHeader(commit, selfPath),
       projectSelect(projects, commit),
       failedWatchesSection(failedWatches, commit),
+      deploymentWaitsSection(deploymentWaits, commit, nowMs, true),
       sourceLine(commit, commit.sha),
       "<main>",
       `<h1>${escapeHtml(title)}</h1>`,
@@ -871,7 +876,6 @@ export function renderTreePage(
   const shownIds = new Set(shown.map((n) => n.id));
   const fullById = nodesById(read.state);
   const openDecisions = openDecisionsByNode(state, shownIds, fullById);
-  const nowMs = Date.parse(commit.fetchedAt);
   const quasi = new Set(
     state.nodes
       .filter((n) => recentlyFinished(n, state, nowMs))
@@ -896,6 +900,7 @@ export function renderTreePage(
     bandOne(state, classes, commit, projects, selfPath),
     bandTwo(state, classes, nowMs, commit, errorCount24h),
     failedWatchesSection(failedWatches, commit),
+    deploymentWaitsSection(deploymentWaits, commit, nowMs, true),
     '<main class="band3" data-band="work">',
     `<h1 class="visually-hidden">${escapeHtml(title)}</h1>`,
     committedLine(commit, committed, commit.sha),

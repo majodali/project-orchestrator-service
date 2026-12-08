@@ -1033,6 +1033,16 @@ Resources:
       RouteKey: "POST /view/{owner}/{repo}/node/{id}/reverted"
       Target: !Sub "integrations/${McpIntegration}"
 
+  # P5-N121, criterion 6 — the owner's one-click rating of a node's
+  # delivered value: a node_update of orchestration/state.json, the
+  # same route shape as the two above.
+  ViewNodeValueRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "POST /view/{owner}/{repo}/node/{id}/value"
+      Target: !Sub "integrations/${McpIntegration}"
+
   # node P2-N234 — the operations allowlist's own route: a journal-only
   # write, never orchestration/state.json, the same route shape as the
   # three above.

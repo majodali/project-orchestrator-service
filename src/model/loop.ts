@@ -43,6 +43,8 @@ import {
   type ImprovementFrom,
   type ImprovementPlace,
   type ImprovementSource,
+  type LevelBasis,
+  type LevelInput,
   type Node,
   type State,
   type Step,
@@ -589,7 +591,11 @@ function retire(state: State, ids: string[]): void {
     const m =
       /^(P\d+)-N(\d+)$/.exec(id) ??
       /^(T)(\d+)$/.exec(id) ??
-      /^(D)(\d+)$/.exec(id);
+      /^(D)(\d+)$/.exec(id) ??
+      // An improvement entry (P5-N101, child 6, criterion 7): closed
+      // entries drop out of `state.improvements`, so their own
+      // numbers need the same high-water guard a removed node's do.
+      /^(IE)-(\d+)$/.exec(id);
     if (!m) continue;
     state.highWater ??= {};
     state.highWater[m[1]!] = Math.max(
@@ -873,6 +879,42 @@ export function scopeOf(node: Node): string {
     criteria: node.criteria ?? null,
     questions: node.questions ?? null,
   });
+}
+
+/** What a node's `value` reads as (P5-N121, criteria 2, 7): its own,
+ * when it has one; otherwise the nearest ancestor's, marked
+ * `inherited` and naming that ancestor; `null` when neither the node
+ * nor any ancestor carries one — unrated. Computed here, at read
+ * time, and stored nowhere; child 2 (lead time by level) reads it
+ * the same way. */
+export interface ValueReading {
+  level: number;
+  basis: LevelBasis;
+  source: "own" | "inherited";
+  /** The ancestor the value came from; present only when inherited. */
+  ancestor?: string;
+}
+
+export function valueOf(
+  node: Node,
+  byId: Map<string, Node>,
+): ValueReading | null {
+  if (node.value) {
+    return { level: node.value.level, basis: node.value.basis, source: "own" };
+  }
+  let current = node.parent === null ? undefined : byId.get(node.parent);
+  while (current) {
+    if (current.value) {
+      return {
+        level: current.value.level,
+        basis: current.value.basis,
+        source: "inherited",
+        ancestor: current.id,
+      };
+    }
+    current = current.parent === null ? undefined : byId.get(current.parent);
+  }
+  return null;
 }
 
 export interface OpenInput {
@@ -1159,6 +1201,11 @@ export interface CloseInput {
    * node's criteria (docs/specs/p5-n092-criterion-status.md, The
    * field), as it delivers `docs`, `fence` and `next`. */
   criteria?: Node["criteria"];
+  /** The node's complexity, delivered at a `plan` or `specify` step's
+   * close, as `criteria` is (P5-N121, criterion 4): `at` and `by`
+   * (this task) are the close's own. Applied only at a `closed`
+   * close. */
+  complexity?: LevelInput;
   /** The node's questions, delivered at a `specify` step's close with
    * status `closed`, as `criteria` is (P6-N009, child A2): absent, or
    * 1 to 10 strings. A `closed` close with `next: "break down"` is
@@ -1506,6 +1553,17 @@ export function closeTask(
       input.criteria !== undefined
     ) {
       node.criteria = input.criteria;
+    }
+    if (
+      (task.step === "plan" || task.step === "specify") &&
+      input.complexity !== undefined
+    ) {
+      node.complexity = {
+        level: input.complexity.level,
+        basis: input.complexity.basis,
+        at: timestamp,
+        by: task.id,
+      };
     }
     if (task.step === "specify" && input.questions !== undefined) {
       node.questions = input.questions;
@@ -2106,6 +2164,46 @@ export function addImprovementEntry(
       node: input.place.node ?? null,
       session: input.session,
       note: `improvement_add ${entry.id}: ${entry.text}`,
+    },
+  };
+}
+
+export interface ImprovementCloseInput {
+  entryId: string;
+  /** Why it is closed now; goes in the commit and the journal, the
+   * entry's own record standing there since this drops it from the
+   * state file. */
+  reason: string;
+  session?: string;
+}
+
+/** Drops one open improvement entry from the state file (P5-N101,
+ * child 6, criterion 7): closing is never editing an entry's own
+ * fields, only removing it, its full record kept in the journal line
+ * this commit writes rather than the state file from here on.
+ * Refused, naming the entry, when it is not open. `retire` guards
+ * its own identifier the same way a removed node's is guarded, so a
+ * later `improvement_add` never mints it again. */
+export function closeImprovementEntry(
+  state: State,
+  input: ImprovementCloseInput,
+): { entry: ImprovementEntry; event: WriteEvent } {
+  const open = state.improvements ?? [];
+  const entry = open.find((e) => e.id === input.entryId);
+  if (!entry) {
+    throw new NotFoundError(`no open improvement entry ${input.entryId}`);
+  }
+  state.improvements = open.filter((e) => e.id !== input.entryId);
+  retire(state, [entry.id]);
+  return {
+    entry,
+    event: {
+      task: null,
+      node: entry.place.node ?? null,
+      session: input.session ?? null,
+      note:
+        `improvement_close ${entry.id} (${entry.source}, ` +
+        `${JSON.stringify(entry.place)}): ${entry.text} — closed: ${input.reason}`,
     },
   };
 }

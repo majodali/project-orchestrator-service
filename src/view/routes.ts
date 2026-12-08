@@ -209,6 +209,7 @@ import {
 } from "../planRegister/showcaseFiles.js";
 import {
   IMPROVEMENT_TEXT_MAX_CHARS,
+  levelProblem,
   showcasePathProblem,
   STEPS,
   type ImprovementPlace,
@@ -277,6 +278,7 @@ import {
   openFailedWatches,
   type FailedWatch,
 } from "./mergeWatchFailures.js";
+import { openWaitsFromJournal } from "./deploymentWaits.js";
 import {
   latestRegisteredMailbox,
   liveWatchesForNode,
@@ -459,6 +461,7 @@ const IMPROVEMENTS_NOTICE = /^\/view\/[^/]+\/[^/]+\/improvements\/notice$/;
  * forms' script. */
 const FOCUS_POST = /^\/view\/[^/]+\/[^/]+\/focus$/;
 const NODE_ATTENTION = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/attention$/;
+const NODE_VALUE = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/value$/;
 const NODE_REVERTED = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/reverted$/;
 const NODE_FIRE_AGAIN = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/fire-again$/;
 const SHA = /^[0-9a-f]{40}$/;
@@ -485,6 +488,7 @@ function acceptsPost(path: string): boolean {
     PROJECT_NOTICE.test(path) ||
     FOCUS_POST.test(path) ||
     NODE_ATTENTION.test(path) ||
+    NODE_VALUE.test(path) ||
     NODE_REVERTED.test(path) ||
     NODE_FIRE_AGAIN.test(path)
   );
@@ -1651,10 +1655,11 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     if (!read.ok) return read.response;
     const state = stateAtPage(read.page.files.get(STATE_PATH)!);
     const mode = openMode(c.req.query("open") || undefined);
-    // One journal read for both the failed-watches banner and the
-    // landing page's own 24-hour error count (node P2-N266,
-    // specification §5): `null` when the journal could not be read,
-    // so the band shows no count rather than a wrong zero.
+    // One journal read for the failed-watches banner, the landing
+    // page's own 24-hour error count (node P2-N266, specification
+    // §5) and the open deployment waits: `null` when the journal
+    // could not be read, so the error count shows nothing rather than
+    // a wrong zero.
     const journalText = await readJournalTextOf(read.source, read.page);
     const failedWatches = failedWatchesFrom(journalText, state.state);
     const errorCount24h =
@@ -1665,6 +1670,8 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
             Date.parse(read.commit.fetchedAt),
             24 * 3600_000,
           );
+    const deploymentWaits =
+      journalText === null ? [] : openWaitsFromJournal(journalText);
     return htmlResponse(
       c,
       renderTreePage(
@@ -1675,6 +1682,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         committedQuery(c),
         failedWatches,
         errorCount24h,
+        deploymentWaits,
       ),
       200,
     );
@@ -2392,6 +2400,9 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
               state,
               input,
               now().toISOString().slice(0, 10),
+              now()
+                .toISOString()
+                .replace(/\.\d{3}Z$/, "Z"),
               mergeRuleSetting,
             ).event;
           },
@@ -2504,6 +2515,73 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         id,
         null,
         mergeRuleSetting,
+      );
+    } catch (err) {
+      return writeFailed(c, err, back);
+    }
+  });
+
+  // The owner's one-click rating of a node's delivered value
+  // (P5-N121, criteria 2, 5, 6): a `node_update` of its own, as the
+  // node action route is, but for a field only the owner may write
+  // and that sets no `WriteEventKind` — a rating is not one of the
+  // four kinds the node action route's own writes are, the same
+  // reason `handleNotice` below sets none.
+  app.post("/view/:owner/:repo/node/:id/value", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) {
+      return simplePage(
+        c,
+        resolved.status === 500 ? "The view is not configured" : "Not found",
+        resolved.message,
+        resolved.status,
+      );
+    }
+    const id = c.req.param("id");
+    const back = nodePagePath(owner, repo, id);
+    const form = await postedForm(c);
+    const level = Number(formField(form, "level"));
+    const problem = levelProblem(level);
+    if (problem !== null) {
+      return simplePage(
+        c,
+        "Not a valid level",
+        `${problem}. Nothing was committed.`,
+        400,
+        back,
+      );
+    }
+    const store = projectStoreFn(owner, repo, c);
+    try {
+      let written: State | null = null;
+      const result = await store.write(
+        `${id}: rate delivered value ${level}`,
+        (state) => {
+          written = state;
+          return updateNode(
+            state,
+            {
+              nodeId: id,
+              reason: "Rate delivered value",
+              value: { level, basis: "estimate" },
+              session: VIEW_SESSION,
+            },
+            now().toISOString().slice(0, 10),
+            now()
+              .toISOString()
+              .replace(/\.\d{3}Z$/, "Z"),
+          ).event;
+        },
+      );
+      return writeAnswer(
+        c,
+        projectReader(owner, repo),
+        result,
+        written!,
+        id,
+        null,
       );
     } catch (err) {
       return writeFailed(c, err, back);
