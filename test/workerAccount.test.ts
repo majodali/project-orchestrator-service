@@ -47,6 +47,25 @@ describe("classifyDecisions / classifyDecisionsOfNode (criteria 2 and 3)", () =>
     expect(result.get("D900")).toEqual({ withhold: true });
   });
 
+  it("marks a decision worker-raised when its origin is read from the journal's decision_open line alone, with no rationale", () => {
+    const t = task({ id: "T006", node: "P1-N002", step: "execute" });
+    const d = decision({
+      id: "D906",
+      node: "P1-N002",
+      question: "Which way?",
+    });
+    const state = stateWith([], [t], [d]);
+    const journalText = JSON.stringify({
+      event: "state-written",
+      task: "T006",
+      session: "session_worker",
+      note: "decision_open D906: Which way?",
+    });
+    expect(classifyDecisions(state, journalText).get("D906")).toEqual({
+      withhold: true,
+    });
+  });
+
   it("leaves a decision alone when its origin task is not an execute step", () => {
     const t = task({ id: "T001", node: "P1-N002", step: "plan" });
     const d = decision({

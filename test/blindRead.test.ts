@@ -363,6 +363,29 @@ describe("open_decisions (criterion 12)", () => {
     );
   });
 
+  it("on, with node: withholds the same, scoped to that node's own open decisions", async () => {
+    const repo = repoWith(planWithOpenDecision());
+    withReview(repo, { withholdWorkerAccount: true });
+    const app = appOver(repo);
+    const result = await call(app, "open_decisions", {
+      node: "P1-N002",
+      session: REVIEWER,
+    });
+    const decisions = result.structuredContent!.decisions as Array<
+      Record<string, unknown>
+    >;
+    expect(decisions.map((d) => d.id)).toEqual(["D920"]);
+    expect(decisions[0]).toMatchObject({
+      id: "D920",
+      node: "P1-N002",
+      nodeTitle: "The part to build",
+      question: WITHHELD,
+      options: WITHHELD,
+      default: WITHHELD,
+      task: "T003",
+    });
+  });
+
   it("a failed journal read never fails the call, naming it, and withholds fail closed for want of a line (criterion 15)", async () => {
     const repo = repoWith(planWithOpenDecision());
     withReview(repo, { withholdWorkerAccount: true });
@@ -419,6 +442,46 @@ describe("the claim and plan_read withhold the same decision the same way (crite
     ]) {
       expect(claimD900[key]).toBe(WITHHELD);
       expect(readD900[key]).toBe(WITHHELD);
+    }
+  });
+
+  it("marks D920, an open decision, withheld identically in plan_read and open_decisions — the claim's own envelope carries only decided decisions, so it cannot hold this one, but the same helper governs all three", async () => {
+    const state = plan();
+    state.decisions.push(
+      decision({
+        id: "D920",
+        node: "P1-N002",
+        question: "The worker's own open account.",
+        options: ["x", "y"],
+        default: "x",
+        rationale: "Asked by T003 at close.",
+      }),
+    );
+    const repo = repoWith(state);
+    withReview(repo, { withholdWorkerAccount: true });
+    const app = appOver(repo);
+
+    const read = await call(app, "plan_read", {
+      node: "P1-N002",
+      session: REVIEWER,
+    });
+    const readDecisions = (
+      read.structuredContent!.node as Record<string, unknown>
+    ).decisions as Array<Record<string, unknown>>;
+    const readD920 = readDecisions.find((d) => d.id === "D920")!;
+
+    const openResult = await call(app, "open_decisions", {
+      node: "P1-N002",
+      session: REVIEWER,
+    });
+    const openDecisions = openResult.structuredContent!.decisions as Array<
+      Record<string, unknown>
+    >;
+    const openD920 = openDecisions.find((d) => d.id === "D920")!;
+
+    for (const key of ["question", "options", "default"]) {
+      expect(readD920[key]).toBe(WITHHELD);
+      expect(openD920[key]).toBe(WITHHELD);
     }
   });
 });
