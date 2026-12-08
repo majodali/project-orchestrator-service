@@ -103,7 +103,7 @@ function hoursBetween(startTs: string, endTs: string): number {
   return (Date.parse(endTs) - Date.parse(startTs)) / 3_600_000;
 }
 
-function daysBetween(startTs: string, endTs: string): number {
+export function daysBetween(startTs: string, endTs: string): number {
   return (Date.parse(endTs) - Date.parse(startTs)) / DAY_MS;
 }
 
@@ -520,6 +520,14 @@ export function leadTime(
       excludedForNoAddedField: doneInWindow.length - withAdded.length,
     },
   };
+}
+
+/** One node's own lead time (P5-N121, criterion 13), the days
+ * `leadTime` reads for a node already `done`; `null` while it is not
+ * done, or carries no `added` to read from. */
+export function nodeLeadTimeDays(node: Node): number | null {
+  if (node.done === null || node.added === undefined) return null;
+  return Math.max(0, daysBetween(node.added, `${node.done}T00:00:00Z`));
 }
 
 export interface BuildProjectMeasuresInput {

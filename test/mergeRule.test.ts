@@ -520,6 +520,7 @@ describe("the whole move (criterion 6, F3)", () => {
       state,
       { nodeId: "P1-N002", reason: "Accept the review: done", stage: "done" },
       "2026-10-30",
+      "2026-10-30T00:00:00Z",
       "owner-approves",
     );
     expect(applied.changes).toContain("P1-N002 done 2026-10-30");
