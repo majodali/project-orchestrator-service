@@ -11,6 +11,14 @@
  *
  * Parsing only, no I/O: src/stateTools.ts reads the journal and hands
  * its text here.
+ *
+ * This module is the in-request fallback's own, by name and by origin
+ * (P2-N171): node P2-N276 has `src/model/postCommitChecks.ts` call
+ * `pendingDeferredChecks` and `checksResumedLine` on a queued checks
+ * run's behalf too, and that run (`src/checks/consumer.ts`) calls
+ * `checksDeferredLine` directly, the same way `src/stateTools.ts`'s
+ * fallback does, for its own fifth-receive line — one ledger, read and
+ * written the same way by both.
  */
 
 export const CHECK_KINDS = ["fire", "watch", "run-done", "triager"] as const;

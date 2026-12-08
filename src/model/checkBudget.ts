@@ -13,6 +13,15 @@
  * Outside Lambda (local dev, every test that gives no
  * `getRemainingTimeMs`), the budget is unbounded: nothing here changes
  * what already ran unconditionally.
+ *
+ * This module is the in-request fallback's own, by name and by origin
+ * (P2-N171): node P2-N276 has `src/model/postCommitChecks.ts` call
+ * `remainingBudgetMs` and `raceWithTimeout` on a queued checks run's
+ * behalf too, with that run's own, smaller margin
+ * (`CHECKS_RUN_MARGIN_MS`, `src/checks/consumer.ts`) passed in beside
+ * the fallback's own `CHECK_TIME_MARGIN_MS` below — one generic budget,
+ * two callers, so neither can drift from the other's idea of "out of
+ * time".
  */
 
 /** Left free, after the checks' own budget, to build and send the
