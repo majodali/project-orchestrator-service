@@ -64,6 +64,13 @@ export interface NodeUpdateInput {
    * edit. Refused, naming the path and the fence entry, unless every
    * path is provably disjoint from the node's fence. */
   acceptanceCheck?: AcceptanceCheck | null;
+  /** The node's `questions` (P6-N009, child A2): 1 to 10 strings of at
+   * most 200 characters, corrected here as `fence` and `acceptanceCheck`
+   * are. Counts as the node's scope. Refused, naming the task, while
+   * an open `execute` or `verify` task stands on this node: the
+   * questions are no more the worker's or the reviewer's to edit than
+   * the oracle is. */
+  questions?: Node["questions"];
   note?: string | null;
   /** The full list of nodes this one waits for. */
   after?: string[];
@@ -265,6 +272,29 @@ export function updateNode(
   }
   if (input.fence !== undefined || input.acceptanceCheck !== undefined) {
     assertAcceptanceCheckDisjoint(state, n);
+  }
+  if (
+    input.questions !== undefined &&
+    JSON.stringify(input.questions) !== JSON.stringify(n.questions ?? null)
+  ) {
+    // A `verify` task runs on the node's check child, never the node
+    // itself, as above (acceptanceCheck).
+    const openWorkerTask = state.tasks.find((t) => {
+      if (t.status !== "open") return false;
+      if (t.step === "execute") return t.node === n.id;
+      if (t.step === "verify") {
+        const checkNode = state.nodes.find((c) => c.id === t.node);
+        return checkNode?.parent === n.id;
+      }
+      return false;
+    });
+    if (openWorkerTask) {
+      throw new NotFoundError(
+        `refused: ${openWorkerTask.id} is an open ${openWorkerTask.step} task on ${n.id}; its questions are not the worker's or the reviewer's to edit. Nothing was committed.`,
+      );
+    }
+    changes.push(`questions ${input.questions.length}`);
+    n.questions = input.questions;
   }
   if (input.note !== undefined) {
     changes.push("note");

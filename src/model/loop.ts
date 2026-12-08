@@ -84,6 +84,16 @@ export function openCheckNodes(
   );
 }
 
+/** A check node of a parent with work children is a higher review
+ * (P6-N009, child A2, criterion 8): derived here, at the claim and at
+ * the fire, carrying no new field of its own. A check node of a
+ * parent with no work child — the ordinary case, one leaf node
+ * verified against its own criteria — is not one. */
+export function isHigherReview(node: Node, state: State): boolean {
+  if (node.kind !== "check" || node.parent === null) return false;
+  return state.nodes.some((n) => n.parent === node.parent && n.kind === "work");
+}
+
 /** The nearest ancestor or descendant of `nodeId` that already carries
  * a `budget` (docs/process/runs.md): no node may nest under another's
  * run (P6-N010, criterion 6). Checked at write time, by `node_add` and
@@ -708,6 +718,7 @@ export function scopeOf(node: Node): string {
     repository: node.repository,
     fence: node.fence ?? null,
     acceptanceCheck: node.acceptanceCheck ?? null,
+    questions: node.questions ?? null,
     after: node.after,
     docs: node.docs,
   });
@@ -756,6 +767,47 @@ export function firedPrecedesClaim(
   );
 }
 
+/** The check node's own previous `verify` task (P6-N009, child A2,
+ * criteria 1 and 2): the one closed latest by closing time, whatever
+ * its status — `undefined` on the first round, when none has closed
+ * yet. */
+export function previousVerifyTask(
+  state: State,
+  checkNodeId: string,
+): Task | undefined {
+  let latest: Task | undefined;
+  for (const t of state.tasks) {
+    if (t.node !== checkNodeId || t.step !== "verify" || t.closed === null) {
+      continue;
+    }
+    if (latest === undefined || t.closed > latest.closed!) latest = t;
+  }
+  return latest;
+}
+
+/** Rule 3: a mend is read by another reviewer. Refuses a `verify`
+ * claim whose session closed the check node's previous verify task —
+ * never on the first round, on a previous round closed `stale` (the
+ * service closed it, no session did), or on one whose session is
+ * null (P6-N009, child A2, criteria 1 to 3). Unconditional: no
+ * setting turns it off and no project is exempt. */
+export function verifyRefusal(
+  state: State,
+  checkNodeId: string,
+  session: string | undefined,
+): string | undefined {
+  const previous = previousVerifyTask(state, checkNodeId);
+  if (previous === undefined) return undefined;
+  if (previous.status === "stale") return undefined;
+  if (previous.session === null) return undefined;
+  if (session === undefined || previous.session !== session) return undefined;
+  return (
+    `${checkNodeId} verify is refused: ${previous.id}, closed by session ` +
+    `${previous.session} at ${previous.closed}, was the previous verify on ` +
+    `it; a mend is read by another reviewer.`
+  );
+}
+
 /** The claim: refuses a node that does not offer the step, opens the
  * task with the base commit, and moves an executed node to
  * `executing`. `fired` and `firedSession` are the journal's own
@@ -790,6 +842,10 @@ export function openTask(
     throw new NotFoundError(
       `${node.id} is ${node.stage} and offers ${offer.steps.join(" or ")}, not ${input.step}`,
     );
+  }
+  if (input.step === "verify") {
+    const refusal = verifyRefusal(state, node.id, input.session);
+    if (refusal !== undefined) throw new NotFoundError(refusal);
   }
   let taken: Taken;
   if (input.taken !== undefined) {
@@ -901,6 +957,12 @@ export interface CloseInput {
    * nothing committed unless every path is provably disjoint from the
    * node's fence. */
   acceptanceCheck?: AcceptanceCheck | null;
+  /** The node's `questions` (P6-N009, child A2), delivered at a
+   * `specify` step's close with status `closed`, as `fence`, `docs`
+   * and `next` are: 1 to 10 strings of at most 200 characters. A
+   * close with `next: "break down"` is refused unless the node
+   * carries `questions` once this field is applied. */
+  questions?: Node["questions"];
   session?: string;
   /** The files or the report this task showcases (P5-N056): titles
    * and paths only, checked against the pull request's tree by the
@@ -965,6 +1027,16 @@ export function closeTask(
   ) {
     throw new NotFoundError(
       "a specify step closing closed must give `next`, `execute` or `break down`: what the node offers once specified",
+    );
+  }
+  if (
+    input.status === "closed" &&
+    task.step === "specify" &&
+    input.next === "break down" &&
+    (input.questions ?? node.questions) === undefined
+  ) {
+    throw new NotFoundError(
+      `refused: ${node.id} closes specify with next "break down" but carries no questions; an interior node's check node has criteria to read nowhere else. Nothing was committed.`,
     );
   }
   if (input.findings !== undefined && task.step !== "verify") {
@@ -1108,6 +1180,9 @@ export function closeTask(
     }
     if (task.step === "specify" && input.acceptanceCheck !== undefined) {
       node.acceptanceCheck = input.acceptanceCheck;
+    }
+    if (task.step === "specify" && input.questions !== undefined) {
+      node.questions = input.questions;
     }
     if (
       task.step === "specify" &&
@@ -1285,6 +1360,10 @@ export interface AddInput {
    * set (P6-N006, child A1). Refused with nothing committed unless
    * every path is provably disjoint from `fence`. */
   acceptanceCheck?: AcceptanceCheck | null;
+  /** The node's `questions` (P6-N009, child A2): 1 to 10 strings of at
+   * most 200 characters, a `break down` step may enter a child with
+   * already set, as `fence` and `acceptanceCheck` may be. */
+  questions?: Node["questions"];
   /** The run's stop condition (docs/process/runs.md): refused with a
    * budgeted ancestor, naming it (P6-N010, criterion 6) — a brand new
    * node has no descendants yet to carry one of its own. */
@@ -1355,6 +1434,7 @@ export function addNode(
     ...(input.acceptanceCheck !== undefined
       ? { acceptanceCheck: input.acceptanceCheck }
       : {}),
+    ...(input.questions !== undefined ? { questions: input.questions } : {}),
     ...(input.budget !== undefined ? { budget: input.budget } : {}),
     ...(input.mergeRule !== undefined ? { mergeRule: input.mergeRule } : {}),
   };

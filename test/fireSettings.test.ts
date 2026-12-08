@@ -144,4 +144,62 @@ describe("parseFireSettings", () => {
       secret: "fire/impl",
     });
   });
+
+  it("reads reviewer-higher exactly as the other three roles are (P6-N009, child A2, criterion 11)", () => {
+    const settings = parseFireSettings(
+      JSON.stringify({
+        fire: {
+          enabled: true,
+          repositories: {
+            "majodali/project-orchestrator-service": {
+              reviewer: { trig: "trig_reviewer", secret: "fire/reviewer" },
+              "reviewer-higher": {
+                trig: "trig_higher",
+                secret: "fire/higher",
+              },
+            },
+          },
+        },
+      }),
+    );
+    const roles = settings.repositories.get(
+      "majodali/project-orchestrator-service",
+    );
+    expect(roles?.["reviewer-higher"]).toEqual({
+      trig: "trig_higher",
+      secret: "fire/higher",
+    });
+  });
+
+  it("reads a malformed or wrongly typed reviewer-higher as not configured, throwing nothing", () => {
+    for (const higher of [
+      "a string, not an object",
+      { trig: "trig_higher" },
+      { secret: "fire/higher" },
+      { trig: 7, secret: "fire/higher" },
+      null,
+    ]) {
+      const settings = parseFireSettings(
+        JSON.stringify({
+          fire: {
+            enabled: true,
+            repositories: {
+              "majodali/project-orchestrator-service": {
+                reviewer: { trig: "trig_reviewer", secret: "fire/reviewer" },
+                "reviewer-higher": higher,
+              },
+            },
+          },
+        }),
+      );
+      const roles = settings.repositories.get(
+        "majodali/project-orchestrator-service",
+      );
+      expect(roles?.["reviewer-higher"]).toBeUndefined();
+      expect(roles?.reviewer).toEqual({
+        trig: "trig_reviewer",
+        secret: "fire/reviewer",
+      });
+    }
+  });
 });

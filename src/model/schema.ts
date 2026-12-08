@@ -154,6 +154,14 @@ export const acceptanceCheckSchema = z.object({
 });
 export type AcceptanceCheck = z.infer<typeof acceptanceCheckSchema>;
 
+/** A node's `questions` (P6-N009, child A2): 1 to 10 strings of at
+ * most 200 characters, the higher review reads against instead of
+ * criteria. */
+export const questionsSchema = z
+  .array(z.string().min(1).max(200))
+  .min(1)
+  .max(10);
+
 export const nodeSchema = z.object({
   id: nodeId,
   kind: z.enum(NODE_KINDS).default("work"),
@@ -185,6 +193,15 @@ export const nodeSchema = z.object({
    * as the node's scope, like `fence`. Absent reads as null, and
    * nothing migrates the file (`.optional()` with no default). */
   acceptanceCheck: acceptanceCheckSchema.nullable().optional(),
+  /** The questions a higher review reads this node against, in place
+   * of criteria (P6-N009, child A2): absent, or 1 to 10 strings of at
+   * most 200 characters. Written at the specify close, and by
+   * `node_add` and `node_update`; counts as the node's scope, and is
+   * refused outright while an open `execute` or `verify` task stands
+   * on the node. Absent reads as absent, and nothing migrates the
+   * file (`.optional()` with no default, no `.nullable()`: unlike
+   * `fence` and `acceptanceCheck`, there is no clearing value). */
+  questions: questionsSchema.optional(),
   /** Nodes this one waits for. Sibling order implies nothing. */
   after: z.array(nodeId),
   hold: holdSchema.nullable(),

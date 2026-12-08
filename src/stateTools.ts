@@ -55,6 +55,7 @@ import {
   effectiveMergeRule,
   expectedHeads,
   failedCheckNode,
+  isHigherReview,
   mergesAtClose,
   nextDecisionId,
   nextTaskId,
@@ -1755,6 +1756,13 @@ export function registerStateTools(
             "naming the path and the fence entry, unless every path is " +
             "provably disjoint from the node's fence.",
         ),
+        questions: nodeSchema.shape.questions.describe(
+          "The node's questions — 1 to 10 strings of at most 200 " +
+            "characters — that a higher review reads instead of criteria. " +
+            "Counts as the node's scope. Refused, naming the task, while " +
+            "an open execute or verify task stands on this node: the " +
+            "questions are not the worker's or the reviewer's to edit.",
+        ),
         note: z.string().nullable().optional(),
         after: z
           .array(nodeId)
@@ -2312,6 +2320,25 @@ export function registerStateTools(
                 : node,
               mergeRuleSetting,
             ),
+          }
+        : {}),
+      // A higher review's claim (P6-N009, child A2, criteria 8 and 9):
+      // a check node of a parent with work children answers the
+      // parent's `questions` instead of criteria, or, where it carries
+      // none, names its `docs.spec` so the reviewer reads that instead.
+      ...(step === "verify" && isHigherReview(node, state)
+        ? {
+            higherReview: (() => {
+              const parent = byId.get(node.parent!)!;
+              return parent.questions !== undefined
+                ? { questions: parent.questions }
+                : {
+                    questions: null,
+                    docsSpec: parent.docs.spec
+                      ? `https://github.com/${state.project}/blob/${sha}/${parent.docs.spec}`
+                      : null,
+                  };
+            })(),
           }
         : {}),
       ...(verification ? { pullRequests: verification } : {}),
@@ -2959,6 +2986,13 @@ export function registerStateTools(
             "`fence`, `docs` and `next`. Refused, naming the path and the " +
             "fence entry, unless every path is provably disjoint from the " +
             "node's fence.",
+        ),
+        questions: nodeSchema.shape.questions.describe(
+          "What a `specify` step closing `closed` delivers as the node's " +
+            "questions, 1 to 10 strings of at most 200 characters, as it " +
+            "delivers `fence`, `docs` and `next`. A close with " +
+            '`next: "break down"` is refused unless the node carries ' +
+            "questions once this field is applied.",
         ),
         branch: z
           .string()
@@ -3689,6 +3723,11 @@ export function registerStateTools(
         ),
         budget: nodeSchema.shape.budget.describe(
           "The run's stop condition. Refused with a budgeted ancestor, naming it.",
+        ),
+        questions: nodeSchema.shape.questions.describe(
+          "The node's questions — 1 to 10 strings of at most 200 " +
+            "characters — that a higher review reads instead of criteria. " +
+            "For a break down step entering a child with them already set.",
         ),
         mergeRule: nodeSchema.shape.mergeRule.describe(
           "The node's own merge rule, past the project's setting. A task alone may only set owner-approves; on-green needs the owner's instruction or the view.",

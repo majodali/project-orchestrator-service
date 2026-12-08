@@ -5,6 +5,7 @@ import { checkState, childrenOf } from "../src/model/check.js";
 import {
   TASK_TIME_LIMIT_HOURS,
   candidates,
+  isHigherReview,
   offerOn,
   repositoryForStep,
   scopeOf,
@@ -421,11 +422,22 @@ describe("the step's repository and the break down offer (P2-N111)", () => {
     expect(refused.content[0]!.text).toContain("break down");
     expect(stateAtHead(repo)).toEqual(before);
 
+    const stillNoQuestions = await call(app, "task_close", {
+      taskId: "T001",
+      status: "closed",
+      summary: "Specified, no questions yet.",
+      next: "break down",
+    });
+    expect(stillNoQuestions.isError).toBe(true);
+    expect(stillNoQuestions.content[0]!.text).toContain("questions");
+    expect(stateAtHead(repo)).toEqual(before);
+
     const closed = await call(app, "task_close", {
       taskId: "T001",
       status: "closed",
       summary: "Specified.",
       next: "break down",
+      questions: ["Does this still serve the goal it was cut for?"],
     });
     expect(closed.isError).toBeUndefined();
     expect(
@@ -831,12 +843,14 @@ describe("the claim and the close-out", () => {
       summary: "Specified.",
       docs: { spec: "docs/specs/fourth.md" },
       next: "break down",
+      questions: ["Does this still serve the goal it was cut for?"],
     });
     expect(
       stateAtHead(repo).nodes.find((n) => n.id === "P1-N004"),
     ).toMatchObject({
       stage: "specified",
       docs: { plan: "docs/plans/fourth.md", spec: "docs/specs/fourth.md" },
+      questions: ["Does this still serve the goal it was cut for?"],
     });
     await call(app, "task_open", { nodeId: "P1-N004", step: "break down" });
     const added = await call(app, "node_add", {
@@ -1351,5 +1365,454 @@ describe("the owner's acceptance", () => {
       done: "2026-10-30",
     });
     expect(checkState(s).findings).toEqual([]);
+  });
+});
+
+describe("the verify refusal (P6-N009, child A2)", () => {
+  it("refuses task_open of verify when the caller's session closed the check node's previous verify, naming the task, session and when it closed", async () => {
+    const repo = repoWith(plan());
+    const app = appOver(repo);
+    await call(app, "task_open", { nodeId: "P1-N003", step: "execute" });
+    await call(app, "task_close", {
+      taskId: "T001",
+      status: "closed",
+      summary: "Built.",
+    });
+    // First round, reviewer-a: a failed verification, so the rework
+    // follows and a second round is offered.
+    await call(app, "task_open", {
+      nodeId: "P1-N005",
+      step: "verify",
+      session: "reviewer-a",
+    });
+    await call(app, "task_close", {
+      taskId: "T002",
+      status: "blocked",
+      summary: "The outcome is not met: no tests.",
+    });
+    await call(app, "task_open", { nodeId: "P1-N003", step: "execute" });
+    await call(app, "task_close", {
+      taskId: "T003",
+      status: "closed",
+      summary: "Tests added.",
+    });
+    // reviewer-a, who closed the previous verify, is refused the mend.
+    const refused = await call(app, "task_open", {
+      nodeId: "P1-N005",
+      step: "verify",
+      session: "reviewer-a",
+    });
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0]!.text).toContain("P1-N005 verify is refused");
+    expect(refused.content[0]!.text).toContain("T002");
+    expect(refused.content[0]!.text).toContain("reviewer-a");
+    expect(refused.content[0]!.text).toContain("2026-10-30");
+    expect(stateAtHead(repo).tasks.map((t) => t.id)).toEqual([
+      "T001",
+      "T002",
+      "T003",
+    ]);
+
+    // A different reviewer is not refused.
+    const claimed = await call(app, "task_open", {
+      nodeId: "P1-N005",
+      step: "verify",
+      session: "reviewer-b",
+    });
+    expect(claimed.isError).toBeUndefined();
+    expect(claimed.structuredContent!.taskId).toBe("T004");
+  });
+
+  it("does not fire on the first round, on a previous round closed stale, or on one whose session is null", async () => {
+    // First round: no previous verify task exists yet.
+    const repo = repoWith(plan());
+    const app = appOver(repo);
+    await call(app, "task_open", { nodeId: "P1-N003", step: "execute" });
+    await call(app, "task_close", {
+      taskId: "T001",
+      status: "closed",
+      summary: "Built.",
+    });
+    const firstRound = await call(app, "task_open", {
+      nodeId: "P1-N005",
+      step: "verify",
+      session: "reviewer-a",
+    });
+    expect(firstRound.isError).toBeUndefined();
+
+    // A previous round closed stale: the service closed it, no
+    // session did, so the next claim by the same name is not refused.
+    const staleRepo = repoWith(plan());
+    const staleApp = appOver(staleRepo, () => new Date(NOW.getTime()));
+    await call(staleApp, "task_open", { nodeId: "P1-N003", step: "execute" });
+    await call(staleApp, "task_close", {
+      taskId: "T001",
+      status: "closed",
+      summary: "Built.",
+    });
+    await call(staleApp, "task_open", {
+      nodeId: "P1-N005",
+      step: "verify",
+      session: "reviewer-a",
+    });
+    const staleState = stateAtHead(staleRepo);
+    const staleVerify = staleState.tasks.find((t) => t.id === "T002")!;
+    staleVerify.status = "stale";
+    staleVerify.closed = NOW.toISOString().replace(/\.\d{3}Z$/, "Z");
+    staleRepo.setFile(
+      staleRepo.heads.get("main")!,
+      "orchestration/state.json",
+      JSON.stringify(staleState),
+    );
+    const afterStale = await call(staleApp, "task_open", {
+      nodeId: "P1-N005",
+      step: "verify",
+      session: "reviewer-a",
+    });
+    expect(afterStale.isError).toBeUndefined();
+
+    // A previous round whose session is null is not refused, whatever
+    // session claims next.
+    const nullRepo = repoWith(plan());
+    const nullApp = appOver(nullRepo);
+    await call(nullApp, "task_open", { nodeId: "P1-N003", step: "execute" });
+    await call(nullApp, "task_close", {
+      taskId: "T001",
+      status: "closed",
+      summary: "Built.",
+    });
+    await call(nullApp, "task_open", { nodeId: "P1-N005", step: "verify" });
+    await call(nullApp, "task_close", {
+      taskId: "T002",
+      status: "blocked",
+      summary: "Not met.",
+    });
+    await call(nullApp, "task_open", { nodeId: "P1-N003", step: "execute" });
+    await call(nullApp, "task_close", {
+      taskId: "T003",
+      status: "closed",
+      summary: "Fixed.",
+    });
+    const afterNullSession = await call(nullApp, "task_open", {
+      nodeId: "P1-N005",
+      step: "verify",
+      session: "reviewer-a",
+    });
+    expect(afterNullSession.isError).toBeUndefined();
+  });
+
+  it("is unconditional: no project setting turns it off, even absent any review section", async () => {
+    const repo = repoWith(plan());
+    const app = appOver(repo);
+    // No orchestration/orchestrator.json at all: every setting this
+    // service reads falls back to its default, and the refusal still
+    // fires — rule 3 reads no setting.
+    await call(app, "task_open", { nodeId: "P1-N003", step: "execute" });
+    await call(app, "task_close", {
+      taskId: "T001",
+      status: "closed",
+      summary: "Built.",
+    });
+    await call(app, "task_open", {
+      nodeId: "P1-N005",
+      step: "verify",
+      session: "reviewer-a",
+    });
+    await call(app, "task_close", {
+      taskId: "T002",
+      status: "blocked",
+      summary: "Not met.",
+    });
+    await call(app, "task_open", { nodeId: "P1-N003", step: "execute" });
+    await call(app, "task_close", {
+      taskId: "T003",
+      status: "closed",
+      summary: "Fixed.",
+    });
+    const refused = await call(app, "task_open", {
+      nodeId: "P1-N005",
+      step: "verify",
+      session: "reviewer-a",
+    });
+    expect(refused.isError).toBe(true);
+  });
+});
+
+describe("the higher review (P6-N009, child A2)", () => {
+  it("derives a higher review from a parent with work children, and not from one with none", () => {
+    const state = plan();
+    state.nodes.find((n) => n.id === "P1-N001")!.stage = "verifying";
+    const check = node({
+      id: "P1-N005",
+      title: "Verification of The line of work",
+      stage: "specified",
+      parent: "P1-N001",
+      kind: "check",
+    });
+    state.nodes.push(check);
+    expect(isHigherReview(check, state)).toBe(true);
+
+    const leaf = node({
+      id: "P1-N006",
+      title: "A leaf node",
+      stage: "verifying",
+    });
+    const leafCheck = node({
+      id: "P1-N007",
+      title: "Verification of A leaf node",
+      stage: "specified",
+      parent: "P1-N006",
+      kind: "check",
+    });
+    const leafState: State = {
+      ...state,
+      nodes: [...state.nodes, leaf, leafCheck],
+    };
+    expect(isHigherReview(leafCheck, leafState)).toBe(false);
+    // Not a check node at all: never a higher review.
+    expect(isHigherReview(leaf, leafState)).toBe(false);
+  });
+
+  it("the claim answers the parent's questions, or names its docs.spec where it has none", async () => {
+    // P1-N001 only enters verifying, with its own check node, once
+    // every work child of it is done (completing the leaf P1-N003's
+    // own execute/verify first) — that check node is the higher
+    // review, not P1-N003's own.
+    const withQuestions = plan();
+    withQuestions.nodes = withQuestions.nodes.filter((n) => n.id !== "P1-N004");
+    withQuestions.nodes.find((n) => n.id === "P1-N001")!.questions = [
+      "Does the cut still serve the goal?",
+    ];
+    const repo = repoWith(withQuestions);
+    const app = appOver(repo);
+    await call(app, "task_open", { nodeId: "P1-N003", step: "execute" });
+    await call(app, "task_close", {
+      taskId: "T001",
+      status: "closed",
+      summary: "Built.",
+    });
+    await call(app, "task_open", { nodeId: "P1-N004", step: "verify" });
+    const verified = await call(app, "task_close", {
+      taskId: "T002",
+      status: "closed",
+      summary: "Verified.",
+    });
+    expect(verified.structuredContent!.moved).toEqual([
+      "P1-N004 done",
+      "P1-N003 done 2026-10-30",
+      "P1-N001 verifying, check node P1-N005",
+    ]);
+
+    const claim = await call(app, "task_next", { role: "reviewer" });
+    const next = claim.structuredContent!.next as {
+      node: { id: string };
+      higherReview?: { questions: string[] | null; docsSpec?: string | null };
+    };
+    expect(next.node.id).toBe("P1-N005");
+    expect(next.higherReview).toEqual({
+      questions: ["Does the cut still serve the goal?"],
+    });
+
+    // No questions on the parent: the claim names its docs.spec.
+    const withoutQuestions = plan();
+    withoutQuestions.nodes = withoutQuestions.nodes.filter(
+      (n) => n.id !== "P1-N004",
+    );
+    withoutQuestions.nodes.find((n) => n.id === "P1-N001")!.docs.spec =
+      "docs/specs/line.md";
+    const repo2 = repoWith(withoutQuestions);
+    const app2 = appOver(repo2);
+    await call(app2, "task_open", { nodeId: "P1-N003", step: "execute" });
+    await call(app2, "task_close", {
+      taskId: "T001",
+      status: "closed",
+      summary: "Built.",
+    });
+    await call(app2, "task_open", { nodeId: "P1-N004", step: "verify" });
+    await call(app2, "task_close", {
+      taskId: "T002",
+      status: "closed",
+      summary: "Verified.",
+    });
+    const claim2 = await call(app2, "task_next", { role: "reviewer" });
+    const next2 = claim2.structuredContent!.next as {
+      node: { id: string };
+      higherReview?: { questions: string[] | null; docsSpec?: string | null };
+    };
+    expect(next2.node.id).toBe("P1-N005");
+    expect(next2.higherReview?.questions).toBeNull();
+    expect(next2.higherReview?.docsSpec).toMatch(
+      /^https:\/\/github\.com\/majodali\/project-orchestrator\/blob\/[0-9a-f]{40}\/docs\/specs\/line\.md$/,
+    );
+  });
+
+  it("carries no higherReview field for an ordinary verify, the parent's own leaf check node", async () => {
+    const repo = repoWith(plan());
+    const app = appOver(repo);
+    await call(app, "task_open", { nodeId: "P1-N003", step: "execute" });
+    await call(app, "task_close", {
+      taskId: "T001",
+      status: "closed",
+      summary: "Built.",
+    });
+    const next = (await call(app, "task_next", { role: "reviewer" }))
+      .structuredContent!.next as Record<string, unknown>;
+    expect(next.higherReview).toBeUndefined();
+  });
+});
+
+describe("the questions field (P6-N009, child A2)", () => {
+  it("is set by node_add, corrected by node_update, and refused while an open execute or verify task stands on the node", async () => {
+    const repo = repoWith(plan());
+    const app = appOver(repo);
+    const added = await call(app, "node_add", {
+      parentId: "P1-N001",
+      title: "An interior node",
+      outcome: "It is broken down.",
+      stage: "specified",
+      questions: ["Is this still worth doing?"],
+    });
+    const id = added.structuredContent!.nodeId as string;
+    expect(stateAtHead(repo).nodes.find((n) => n.id === id)).toMatchObject({
+      questions: ["Is this still worth doing?"],
+    });
+
+    await call(app, "task_open", { nodeId: id, step: "execute" });
+    const refused = await call(app, "node_update", {
+      nodeId: id,
+      reason: "Trying to edit the questions mid-task.",
+      questions: ["A different question."],
+      task: "T001",
+    });
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0]!.text).toContain("T001");
+    expect(refused.content[0]!.text).toContain("questions are not");
+    await call(app, "task_close", {
+      taskId: "T001",
+      status: "closed",
+      summary: "Done.",
+    });
+
+    const corrected = await call(app, "node_update", {
+      nodeId: id,
+      reason: "Correcting the questions.",
+      questions: ["A sharper question."],
+      ownerInstruction: "the owner dictated this change",
+    });
+    expect(corrected.isError).toBeUndefined();
+    expect(stateAtHead(repo).nodes.find((n) => n.id === id)).toMatchObject({
+      questions: ["A sharper question."],
+    });
+  });
+
+  it("a specify close applies questions at closed, as it applies fence, docs and next", async () => {
+    const state = plan();
+    state.nodes.find((n) => n.id === "P1-N003")!.stage = "planned";
+    const repo = repoWith(state);
+    const app = appOver(repo);
+    await call(app, "task_open", { nodeId: "P1-N003", step: "specify" });
+    const closed = await call(app, "task_close", {
+      taskId: "T001",
+      status: "closed",
+      summary: "Specified.",
+      next: "break down",
+      questions: ["Does this still serve the goal it was cut for?"],
+    });
+    expect(closed.isError).toBeUndefined();
+    expect(
+      stateAtHead(repo).nodes.find((n) => n.id === "P1-N003"),
+    ).toMatchObject({
+      questions: ["Does this still serve the goal it was cut for?"],
+    });
+  });
+
+  it("refuses the schema's own bounds: an empty list, eleven questions, an over-long string, naming the bound", () => {
+    const base = node({
+      id: "P1-N009",
+      title: "A node",
+      stage: "specified",
+    });
+    expect(() => nodeSchema.parse({ ...base, questions: [] })).toThrow(
+      />=1 items/,
+    );
+    expect(() =>
+      nodeSchema.parse({
+        ...base,
+        questions: Array.from({ length: 11 }, (_, i) => `Question ${i}`),
+      }),
+    ).toThrow(/<=10 items/);
+    expect(() =>
+      nodeSchema.parse({ ...base, questions: ["x".repeat(201)] }),
+    ).toThrow(/<=200 characters/);
+    expect(() => nodeSchema.parse({ ...base, questions: [5] })).toThrow(
+      /expected string/,
+    );
+    expect(nodeSchema.parse({ ...base, questions: undefined }).questions).toBe(
+      undefined,
+    );
+  });
+
+  it("counts as the node's scope: a change to it during another session's open task closes that task needs-judgment", async () => {
+    // The open-task refusal above covers execute and verify only
+    // (the questions are not the worker's or the reviewer's to edit);
+    // a specify task is not blocked, so a change the owner makes
+    // while one is open is a changed scope at its close instead.
+    const state = plan();
+    state.nodes.find((n) => n.id === "P1-N003")!.stage = "planned";
+    state.nodes.find((n) => n.id === "P1-N003")!.questions = ["Original?"];
+    const repo = repoWith(state);
+    const app = appOver(repo);
+    await call(app, "task_open", {
+      nodeId: "P1-N003",
+      step: "specify",
+      session: "planner-a",
+    });
+    const updated = await call(app, "node_update", {
+      nodeId: "P1-N003",
+      reason: "The owner changed the questions mid-task.",
+      questions: ["Changed?"],
+      ownerInstruction: "the owner dictated this change",
+    });
+    expect(updated.isError).toBeUndefined();
+    const closed = await call(app, "task_close", {
+      taskId: "T001",
+      status: "closed",
+      summary: "Specified, unaware the questions moved.",
+      next: "execute",
+    });
+    expect(closed.structuredContent!.status).toBe("needs-judgment");
+    expect(closed.structuredContent!.stop).toContain("scope changed");
+    const s = stateAtHead(repo);
+    expect(s.tasks.find((t) => t.id === "T001")).toMatchObject({
+      status: "needs-judgment",
+    });
+    expect(s.tasks.find((t) => t.id === "T001")!.summary).toContain(
+      "Scope changed during T001",
+    );
+  });
+
+  it("refuses a specify close with next break down without questions, naming the node; the same close with next execute is not refused", async () => {
+    const state = plan();
+    state.nodes.find((n) => n.id === "P1-N003")!.stage = "planned";
+    const repo = repoWith(state);
+    const app = appOver(repo);
+    await call(app, "task_open", { nodeId: "P1-N003", step: "specify" });
+    const refused = await call(app, "task_close", {
+      taskId: "T001",
+      status: "closed",
+      summary: "Specified, no questions.",
+      next: "break down",
+    });
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0]!.text).toContain("P1-N003");
+    expect(refused.content[0]!.text).toContain("questions");
+
+    const closedExecute = await call(app, "task_close", {
+      taskId: "T001",
+      status: "closed",
+      summary: "Specified, offering execute instead.",
+      next: "execute",
+    });
+    expect(closedExecute.isError).toBeUndefined();
   });
 });

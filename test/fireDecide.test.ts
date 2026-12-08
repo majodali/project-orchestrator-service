@@ -792,4 +792,146 @@ describe("decideFires", () => {
     expect(plan.attempts).toHaveLength(MAX_FIRES_PER_WRITE);
     expect(plan.attempts.map((a) => a.node.id)).toEqual(["P1-N001", "P1-N002"]);
   });
+
+  describe("a higher review's check node (P6-N009, child A2, criterion 10)", () => {
+    /** A parent with two work children, verifying with a check node
+     * that offers `verify` — a higher review, since its parent has
+     * work children. */
+    function higherReviewState(): State {
+      return {
+        schema: 0,
+        project: REPO,
+        nodes: [
+          node({
+            id: "P1-N001",
+            title: "The broken-down parent",
+            stage: "verifying",
+          }),
+          node({
+            id: "P1-N002",
+            title: "Work child one",
+            stage: "done",
+            parent: "P1-N001",
+            done: "2026-11-01",
+          }),
+          node({
+            id: "P1-N003",
+            title: "Work child two",
+            stage: "done",
+            parent: "P1-N001",
+            done: "2026-11-02",
+          }),
+          node({
+            id: "P1-N004",
+            title: "Verification of The broken-down parent",
+            stage: "specified",
+            parent: "P1-N001",
+            kind: "check",
+          }),
+        ],
+        tasks: [],
+        decisions: [],
+      };
+    }
+
+    const HIGHER_REF = { trig: "trig_higher", secret: "fire/higher" };
+    const REVIEWER_REF = { trig: "trig_reviewer", secret: "fire/reviewer" };
+
+    it("fires through reviewer-higher when one is configured, naming it as the role used", () => {
+      const plan = decideFires(
+        higherReviewState(),
+        settingsWith({
+          repositories: new Map([
+            [REPO, { reviewer: REVIEWER_REF, "reviewer-higher": HIGHER_REF }],
+          ]),
+        }),
+        [],
+        [],
+        NOW,
+      );
+      expect(plan.attempts).toHaveLength(1);
+      expect(plan.attempts[0]).toMatchObject({
+        node: { id: "P1-N004" },
+        step: "verify",
+        role: "reviewer-higher",
+        repository: REPO,
+        ref: HIGHER_REF,
+      });
+      expect(plan.reports).toEqual([]);
+    });
+
+    it("falls back to reviewer when reviewer-higher is not configured, naming reviewer as the role used", () => {
+      const plan = decideFires(
+        higherReviewState(),
+        settingsWith({
+          repositories: new Map([[REPO, { reviewer: REVIEWER_REF }]]),
+        }),
+        [],
+        [],
+        NOW,
+      );
+      expect(plan.attempts).toHaveLength(1);
+      expect(plan.attempts[0]).toMatchObject({
+        node: { id: "P1-N004" },
+        step: "verify",
+        role: "reviewer",
+        repository: REPO,
+        ref: REVIEWER_REF,
+      });
+      expect(plan.reports).toEqual([]);
+    });
+
+    it("reports no scheduled task for reviewer when neither it nor reviewer-higher is configured", () => {
+      const plan = decideFires(
+        higherReviewState(),
+        settingsWith({ repositories: new Map() }),
+        [],
+        [],
+        NOW,
+      );
+      expect(plan.attempts).toEqual([]);
+      expect(plan.reports).toHaveLength(1);
+      expect(plan.reports[0]).toMatchObject({
+        node: { id: "P1-N004" },
+        reason: "no-task-configured",
+        detail: `no scheduled task is configured for reviewer in ${REPO}`,
+      });
+    });
+
+    it("fires an ordinary verify (a leaf node's own, no work children) through reviewer, never reviewer-higher", () => {
+      const state: State = {
+        schema: 0,
+        project: REPO,
+        nodes: [
+          node({ id: "P2-N001", title: "A leaf node", stage: "verifying" }),
+          node({
+            id: "P2-N002",
+            title: "Verification of A leaf node",
+            stage: "specified",
+            parent: "P2-N001",
+            kind: "check",
+          }),
+        ],
+        tasks: [],
+        decisions: [],
+      };
+      const plan = decideFires(
+        state,
+        settingsWith({
+          repositories: new Map([
+            [REPO, { reviewer: REVIEWER_REF, "reviewer-higher": HIGHER_REF }],
+          ]),
+        }),
+        [],
+        [],
+        NOW,
+      );
+      expect(plan.attempts).toHaveLength(1);
+      expect(plan.attempts[0]).toMatchObject({
+        node: { id: "P2-N002" },
+        role: "reviewer",
+        ref: REVIEWER_REF,
+      });
+    });
+  });
 });

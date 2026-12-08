@@ -22,7 +22,11 @@
  * every write after that one is unaffected.
  */
 
-import { candidates, repositoryForStep } from "../model/loop.js";
+import {
+  candidates,
+  isHigherReview,
+  repositoryForStep,
+} from "../model/loop.js";
 import type { Node, State, Step } from "../model/schema.js";
 import {
   answeredFires,
@@ -217,10 +221,20 @@ export function decideFires(
     if (attempts.length >= MAX_FIRES_PER_WRITE) break;
     if (stoppedUnder.has(candidate.node.id)) continue;
     // candidates() only ever answers a step from STEP_ROLES, whose
-    // three values are exactly FireRole's.
-    const role = candidate.role as FireRole;
+    // three values are exactly FireRole's — except a verify step on a
+    // higher review's check node, which fires through "reviewer-higher"
+    // instead, falling back to "reviewer" when none is configured
+    // (P6-N009, child A2, criterion 10).
+    const baseRole = candidate.role as FireRole;
     const repository = repositoryForStep(candidate.node, candidate.step, state);
-    const ref = settings.repositories.get(repository)?.[role];
+    const wantsHigher =
+      baseRole === "reviewer" && isHigherReview(candidate.node, state);
+    const higherRef = wantsHigher
+      ? settings.repositories.get(repository)?.["reviewer-higher"]
+      : undefined;
+    const role: FireRole =
+      higherRef !== undefined ? "reviewer-higher" : baseRole;
+    const ref = higherRef ?? settings.repositories.get(repository)?.[baseRole];
     if (ref === undefined) {
       reports.push({
         node: candidate.node,

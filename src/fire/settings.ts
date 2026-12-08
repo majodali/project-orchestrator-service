@@ -10,9 +10,20 @@
  * sets up") has written a real section and turned it on (criterion 8).
  */
 
-export type FireRole = "planner" | "implementer" | "reviewer";
+export type FireRole =
+  "planner" | "implementer" | "reviewer" | "reviewer-higher";
 
-const FIRE_ROLES: readonly FireRole[] = ["planner", "implementer", "reviewer"];
+/** `reviewer-higher` fires a higher review's `verify` on a stronger
+ * model, through its own scheduled task (P6-N009, child A2, criterion
+ * 10); read exactly as the other three roles are — absent, malformed
+ * or wrongly typed reads as not configured, and the fire falls back
+ * to `reviewer` (criterion 11). */
+const FIRE_ROLES: readonly FireRole[] = [
+  "planner",
+  "implementer",
+  "reviewer",
+  "reviewer-higher",
+];
 
 export interface FireTaskRef {
   /** The scheduled task's identifier, prefixed `trig_` despite the
