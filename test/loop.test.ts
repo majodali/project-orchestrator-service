@@ -163,6 +163,7 @@ function plan(): State {
         decided: "2026-10-01",
       }),
     ],
+    lines: { P1: { name: "The founding line", purpose: "Everything here." } },
   };
 }
 
@@ -403,7 +404,7 @@ describe("the step's repository and the break down offer (P2-N111)", () => {
     expect(claimed.isError).toBeUndefined();
   });
 
-  it("refuses a specify step closing closed without next, naming the field and its two values, and nothing is committed", async () => {
+  it("refuses a specify step closing closed without next, naming the field and its two values, commits nothing of the close itself", async () => {
     const state = plan();
     state.nodes.find((n) => n.id === "P1-N003")!.stage = "planned";
     const repo = repoWith(state);
@@ -419,7 +420,23 @@ describe("the step's repository and the break down offer (P2-N111)", () => {
     expect(refused.content[0]!.text).toContain("next");
     expect(refused.content[0]!.text).toContain("execute");
     expect(refused.content[0]!.text).toContain("break down");
-    expect(stateAtHead(repo)).toEqual(before);
+    // Nothing of the refused close itself landed: same nodes, tasks
+    // and decisions as before it. The one difference is the service's
+    // own symptom (P5-N113, criterion 6), its own separate commit,
+    // naming the node, the step and the time it saw.
+    const after = stateAtHead(repo);
+    expect(after.nodes).toEqual(before.nodes);
+    expect(after.tasks).toEqual(before.tasks);
+    expect(after.decisions).toEqual(before.decisions);
+    expect(after.improvements).toMatchObject([
+      {
+        source: "service",
+        place: { node: "P1-N003" },
+        text: expect.stringContaining(
+          "task_close for T001 on P1-N003 (specify) refused",
+        ),
+      },
+    ]);
 
     const closed = await call(app, "task_close", {
       taskId: "T001",
@@ -539,6 +556,16 @@ describe("task_next", () => {
     expect(
       (next.structuredContent!.next as { node: { id: string } }).node.id,
     ).toBe("P1-N003");
+    // One of the service's own symptoms (P5-N113, criterion 6): an
+    // entry naming the node, the step and the time it saw, in the
+    // same commit as the stale close itself.
+    expect(stateAtHead(repo).improvements).toMatchObject([
+      {
+        source: "service",
+        place: { node: "P1-N003" },
+        text: expect.stringContaining("T001 on P1-N003 (execute) closed stale"),
+      },
+    ]);
   });
 });
 
@@ -614,6 +641,7 @@ describe("the claim and the close-out", () => {
       taskId: "T002",
       status: "closed",
       summary: "Meets its outcome.",
+      report: "Checked every criterion by hand: it meets its outcome.",
     });
     expect(verified.structuredContent!.moved).toEqual([
       "P1-N005 done",
@@ -667,6 +695,7 @@ describe("the claim and the close-out", () => {
       taskId: "T002",
       status: "closed",
       summary: "Verified.",
+      report: "Checked every criterion by hand.",
     });
     expect(done.structuredContent!.moved).toEqual([
       "P1-N004 done",
@@ -696,6 +725,7 @@ describe("the claim and the close-out", () => {
       taskId: "T002",
       status: "blocked",
       summary: "The outcome is not met: no tests.",
+      report: "The outcome is not met: no tests cover the new code.",
     });
     // A failed verification is not a stop for the owner: the loop
     // hands the node back by itself.
@@ -745,6 +775,52 @@ describe("the claim and the close-out", () => {
     ).toBe("P1-N005");
   });
 
+  it("carries the pull request and the head to branch from in the rework answer (P2-N255)", async () => {
+    const repo = repoWith(plan());
+    const app = appOver(repo);
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N003",
+      step: "execute",
+    });
+    const builtClose = await call(app, "task_close", {
+      taskId: opened.structuredContent!.taskId as string,
+      status: "closed",
+      summary: "Built.",
+      pr: "majodali/project-orchestrator#71",
+    });
+    expect(builtClose.structuredContent!.pr).toBe(
+      "majodali/project-orchestrator#71",
+    );
+    await call(app, "task_open", { nodeId: "P1-N005", step: "verify" });
+    await call(app, "task_close", {
+      taskId: "T002",
+      status: "blocked",
+      summary: "The outcome is not met: no tests.",
+      report: "The outcome is not met: no tests cover the new code.",
+    });
+    // The recorded head of the execute task that closed the pull
+    // request — never a fresh GitHub read (the specification, "The
+    // rework answer") — is the fake App's default `headSha`.
+    const recordedHead = stateAtHead(repo).tasks.find(
+      (t) => t.pr === "majodali/project-orchestrator#71",
+    )!.ref;
+    expect(recordedHead).toBe("e".repeat(40));
+    const next = await call(app, "task_next", { role: "implementer" });
+    expect(next.structuredContent!.next).toMatchObject({
+      node: { id: "P1-N003" },
+      step: "execute",
+      rework: {
+        pullRequests: [
+          { ref: "majodali/project-orchestrator#71", head: recordedHead },
+        ],
+      },
+    });
+    expect(
+      (next.structuredContent!.next as { rework: { note: string } }).rework
+        .note,
+    ).toMatch(/branch from its head/);
+  });
+
   it("commits a needs-judgment close with asks on the check node itself, though the decision then sits on a hidden node (P4-N050)", async () => {
     // Closing the check node's own verify task with asks (ambiguous
     // criteria, not a failed verification) opens the decision on the
@@ -765,6 +841,8 @@ describe("the claim and the close-out", () => {
       taskId: "T002",
       status: "needs-judgment",
       summary: "Ambiguous: does the fixture cover the edge case?",
+      report:
+        "Ambiguous: it is not clear whether the fixture covers the edge case.",
       asks: [
         { question: "Does the fixture cover the edge case?", default: "yes" },
       ],
@@ -1099,6 +1177,40 @@ describe("the claim and the close-out", () => {
     const ac = { paths: ["src/**"], command: "npm test" };
     expect(scopeOf({ ...a, acceptanceCheck: ac })).not.toBe(scopeOf(a));
     expect(scopeOf({ ...a, acceptanceCheck: null })).toBe(scopeOf(a));
+  });
+
+  it("counts a node's criteria as its scope too (P5-N126, child A, criterion 2)", () => {
+    const a = node({ id: "P1-N001", title: "A node", stage: "specified" });
+    const criteria = [{ id: "1", text: "It works." }];
+    expect(scopeOf({ ...a, criteria })).not.toBe(scopeOf(a));
+    expect(scopeOf({ ...a, criteria: undefined })).toBe(scopeOf(a));
+  });
+
+  it("closes a task whose node's criteria changed as needs-judgment too (its own scope)", async () => {
+    const repo = repoWith(plan());
+    const app = appOver(repo);
+    await call(app, "task_open", { nodeId: "P1-N003", step: "execute" });
+    await call(app, "node_update", {
+      nodeId: "P1-N003",
+      reason: "the owner gave it criteria",
+      criteria: [{ id: "1", text: "It works." }],
+    });
+    const closed = await call(app, "task_close", {
+      taskId: "T001",
+      status: "closed",
+      summary: "Built the part as first described.",
+    });
+    expect(closed.structuredContent!.status).toBe("needs-judgment");
+    expect(closed.structuredContent!.stop).toContain("scope changed");
+    const s = stateAtHead(repo);
+    expect(s.tasks[0]!.summary).toContain("Scope changed during T001");
+  });
+
+  it("counts a node's tools as its scope too (P6-N007, child A1, criterion 3)", () => {
+    const a = node({ id: "P1-N001", title: "A node", stage: "specified" });
+    const tools = { beforeClose: ["ci.yml"] };
+    expect(scopeOf({ ...a, tools })).not.toBe(scopeOf(a));
+    expect(scopeOf({ ...a, tools: null })).toBe(scopeOf(a));
   });
 });
 

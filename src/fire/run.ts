@@ -26,9 +26,11 @@
  * reported to the owner" already did.
  */
 
-import { nextDecisionId } from "../model/loop.js";
-import type { Decision, State } from "../model/schema.js";
+import { childrenOf, nodesById, openTaskByNode } from "../model/check.js";
+import { nextDecisionId, offerOn, repositoryForStep } from "../model/loop.js";
+import type { Decision, State, Step } from "../model/schema.js";
 import type { StateStore } from "../model/store.js";
+import type { RunEndedLine, RunStartedLine } from "../model/runLedger.js";
 import type { CheckRunsReader } from "../planRegister/commitChecks.js";
 import {
   getDefaultCommitChecks,
@@ -39,8 +41,9 @@ import type { CommitReader } from "../planRegister/registerFetcher.js";
 import {
   ACKNOWLEDGE_ANSWER,
   decideFires,
+  panelNodeIdOf,
   REPORT_QUESTION_PREFIX,
-  RUN_NOW_ANSWER,
+  runNowAnswerFor,
   type FireAttempt,
   type FireReport,
 } from "./decide.js";
@@ -62,7 +65,7 @@ import {
   type OpenMergeWatch,
   type WatchReadResult,
 } from "./mergeWatch.js";
-import { parseFireSettings } from "./settings.js";
+import { parseFireSettings, type FireRole } from "./settings.js";
 import { parseWatchSettings } from "../watch/settings.js";
 import { readSettingsText } from "../settingsFile.js";
 import type { MailboxComments } from "../wake/mailboxComment.js";
@@ -262,7 +265,10 @@ async function reportToOwner(
         id,
         node: report.node.id,
         question: `${REPORT_QUESTION_PREFIX[report.reason]}: ${report.detail}.`,
-        options: [ACKNOWLEDGE_ANSWER, RUN_NOW_ANSWER],
+        options: [
+          ACKNOWLEDGE_ANSWER,
+          runNowAnswerFor(panelNodeIdOf(report.node)),
+        ],
         default: ACKNOWLEDGE_ANSWER,
         chosen: null,
         decided: null,
@@ -373,87 +379,209 @@ export async function runFireCheck(
   }
 
   for (const attempt of plan.attempts) {
-    // The run starts lazily, at the first fire under its budgeted
-    // node (P6-N010, criterion 8): a no-op under no budget, or once
-    // one is already active.
-    await ensureRunStarted(
+    await executeFireAttempt(
       store,
+      runtime,
       state,
-      attempt.node.id,
+      attempt,
+      trigger,
+      now,
       runStarted,
       runEnded,
-      now,
     );
-    // Written before the HTTP call (criterion 2): a crash between the
-    // two loses a fire rather than risking a second one for the same
-    // attempt.
-    const firedTs = isoNoMillis(now);
-    await store.appendJournalLine(
-      `fire ${attempt.node.id} ${attempt.step}`,
-      () =>
-        JSON.stringify({
-          ts: firedTs,
-          event: "fired",
-          node: attempt.node.id,
-          step: attempt.step,
-          task: attempt.ref.trig,
-          session: trigger.session,
-        }),
-    );
-    let response: Awaited<ReturnType<typeof runtime.fire>> | undefined;
-    try {
-      const token = await runtime.getToken(attempt.ref.secret);
-      response = await runtime.fire(attempt.ref.trig, token, fireText(attempt));
-    } catch (err) {
-      if (err instanceof FireHttpError && err.status === 429) {
-        const retryAfterSeconds = err.retryAfterSeconds ?? 3600;
-        const retryAfter = new Date(
-          now.getTime() + retryAfterSeconds * 1000,
-        ).toISOString();
-        await store.appendJournalLine(`fire 429 ${attempt.ref.trig}`, () =>
-          JSON.stringify({
-            ts: runtime
-              .now()
-              .toISOString()
-              .replace(/\.\d{3}Z$/, "Z"),
-            event: "fire-429",
-            task: attempt.ref.trig,
-            retryAfter,
-          }),
-        );
-      } else {
-        // Any other failure (network, 4xx/5xx besides 429): the fired
-        // line already written stands, and the next write's fire
-        // check may try this node and step again, subject to the same
-        // checkAfterMinutes and twice-since-last-close rules. Which
-        // kind of failure this was is recorded here, where `fire-429`
-        // does not already say so (P2-N154, criterion 1).
-        const { status, detail } = describeCallFailure(err);
-        await writeFireNoSessionLine(store, attempt, firedTs, {
-          reason: "call-failed",
-          status,
-          detail,
-        });
-      }
-      continue;
-    }
-
-    if (!hasSessionId(response)) {
-      await writeFireNoSessionLine(store, attempt, firedTs, {
-        reason: "no-session-id",
-        status: null,
-        detail: "the endpoint answered with no session identifier",
-      });
-      continue;
-    }
-
-    // Tied to the `fired` line just written by matching `ts`, `node`,
-    // `step` and `task`: the session a fire started (provenance gap
-    // D127 / P2-N047's record; owner, 2026-11-24, note (b)). Today
-    // that identifier was discarded.
-    await appendFiredSessionWithRetry(store, attempt, firedTs, response);
   }
   return { sha: read.sha, state, journalText };
+}
+
+/** What one fire attempt's own call answered — read back by the view's
+ * "Fire again" button (node P5-N100, criterion 4) to know whether a
+ * retry is even worth offering, though the journal lines this writes
+ * are what the panel actually reads. */
+export type FireAttemptOutcome =
+  "fired-session" | "fire-429" | "fired-no-session";
+
+/**
+ * Runs one fire attempt start to finish: the `fired` line, the
+ * endpoint call, and whichever of `fired-session`, `fire-429` or
+ * `fire-no-session` the call's answer decides — exactly the body
+ * `runFireCheck`'s own loop ran inline until node P5-N100 pulled it out
+ * so the view's "Fire again" button (`runFireAgain`, below) could run
+ * the same sequence for one attempt the owner chose by hand, bypassing
+ * `decideFires`' bare-attempt policy entirely (the owner's retry is
+ * never a bare attempt to count).
+ */
+export async function executeFireAttempt(
+  store: StateStore,
+  runtime: FireRuntime,
+  state: State,
+  attempt: FireAttempt,
+  trigger: { session: string | null },
+  now: Date,
+  runStarted: RunStartedLine[],
+  runEnded: readonly RunEndedLine[],
+): Promise<FireAttemptOutcome> {
+  // The run starts lazily, at the first fire under its budgeted
+  // node (P6-N010, criterion 8): a no-op under no budget, or once
+  // one is already active.
+  await ensureRunStarted(
+    store,
+    state,
+    attempt.node.id,
+    runStarted,
+    runEnded,
+    now,
+  );
+  // Written before the HTTP call (criterion 2): a crash between the
+  // two loses a fire rather than risking a second one for the same
+  // attempt.
+  const firedTs = isoNoMillis(now);
+  await store.appendJournalLine(`fire ${attempt.node.id} ${attempt.step}`, () =>
+    JSON.stringify({
+      ts: firedTs,
+      event: "fired",
+      node: attempt.node.id,
+      step: attempt.step,
+      task: attempt.ref.trig,
+      session: trigger.session,
+    }),
+  );
+  let response: Awaited<ReturnType<typeof runtime.fire>> | undefined;
+  try {
+    const token = await runtime.getToken(attempt.ref.secret);
+    response = await runtime.fire(attempt.ref.trig, token, fireText(attempt));
+  } catch (err) {
+    if (err instanceof FireHttpError && err.status === 429) {
+      const retryAfterSeconds = err.retryAfterSeconds ?? 3600;
+      const retryAfter = new Date(
+        now.getTime() + retryAfterSeconds * 1000,
+      ).toISOString();
+      await store.appendJournalLine(`fire 429 ${attempt.ref.trig}`, () =>
+        JSON.stringify({
+          ts: runtime
+            .now()
+            .toISOString()
+            .replace(/\.\d{3}Z$/, "Z"),
+          event: "fire-429",
+          task: attempt.ref.trig,
+          retryAfter,
+        }),
+      );
+      return "fire-429";
+    }
+    // Any other failure (network, 4xx/5xx besides 429): the fired
+    // line already written stands, and the next write's fire
+    // check may try this node and step again, subject to the same
+    // checkAfterMinutes and twice-since-last-close rules. Which
+    // kind of failure this was is recorded here, where `fire-429`
+    // does not already say so (P2-N154, criterion 1).
+    const { status, detail } = describeCallFailure(err);
+    await writeFireNoSessionLine(store, attempt, firedTs, {
+      reason: "call-failed",
+      status,
+      detail,
+    });
+    return "fired-no-session";
+  }
+
+  if (!hasSessionId(response)) {
+    await writeFireNoSessionLine(store, attempt, firedTs, {
+      reason: "no-session-id",
+      status: null,
+      detail: "the endpoint answered with no session identifier",
+    });
+    return "fired-no-session";
+  }
+
+  // Tied to the `fired` line just written by matching `ts`, `node`,
+  // `step` and `task`: the session a fire started (provenance gap
+  // D127 / P2-N047's record; owner, 2026-11-24, note (b)). Today
+  // that identifier was discarded.
+  await appendFiredSessionWithRetry(store, attempt, firedTs, response);
+  return "fired-session";
+}
+
+/**
+ * The view's "Fire again" button (node P5-N100, criteria 3 and 4): one
+ * attempt, chosen by the owner, for a node and step that still offers
+ * it — never `decideFires`' own candidate order or its bare-attempt
+ * caps, which govern the service's unattended fires, not an explicit
+ * retry the owner just pressed. Refuses with a plain reason rather
+ * than firing anything when the node no longer offers the step, when
+ * firing is disabled, or when no scheduled task is configured for the
+ * role and repository.
+ */
+export type FireAgainResult =
+  | { readonly ok: true; readonly outcome: FireAttemptOutcome }
+  | { readonly ok: false; readonly reason: string };
+
+export async function runFireAgain(
+  store: StateStore,
+  runtime: FireRuntime,
+  nodeId: string,
+  step: Step,
+  trigger: { session: string | null },
+): Promise<FireAgainResult> {
+  const read = await store.read();
+  if (read.state === null) {
+    return { ok: false, reason: "the state could not be read" };
+  }
+  const state = read.state;
+  const byId = nodesById(state);
+  const node = byId.get(nodeId);
+  if (!node) {
+    return { ok: false, reason: `${nodeId} does not exist` };
+  }
+  const children = childrenOf(state);
+  const openTasks = openTaskByNode(state);
+  const offer = offerOn(node, state, byId, children, openTasks);
+  if (!offer.offered || !offer.steps.includes(step)) {
+    return { ok: false, reason: `${nodeId} no longer offers ${step}` };
+  }
+  const settingsText = await readSettingsText(runtime.settingsReader, read.sha);
+  const settings = parseFireSettings(settingsText);
+  if (!settings.enabled) {
+    return { ok: false, reason: "firing is switched off" };
+  }
+  // offerOn only ever answers a step from STEP_ROLES, whose three
+  // values are exactly FireRole's (the same cast decide.ts's own
+  // candidate loop makes).
+  const role = offer.role as FireRole;
+  const repository = repositoryForStep(node, step, state);
+  const ref = settings.repositories.get(repository)?.[role];
+  if (ref === undefined) {
+    return {
+      ok: false,
+      reason: `no scheduled task is configured for ${role} in ${repository}`,
+    };
+  }
+  const now = runtime.now();
+  const watchSettings = parseWatchSettings(settingsText);
+  const { stoppedUnder, runStarted, runEnded } = await runBudgetFireCheck(
+    store,
+    state,
+    read.sha,
+    {
+      watchSettings,
+      getMailboxComments: runtime.getMailboxComments,
+      now,
+      session: trigger.session,
+    },
+  );
+  if (stoppedUnder.has(nodeId)) {
+    return { ok: false, reason: `${nodeId} is stopped under a reached budget` };
+  }
+  const attempt: FireAttempt = { node, step, role, repository, ref };
+  const outcome = await executeFireAttempt(
+    store,
+    runtime,
+    state,
+    attempt,
+    trigger,
+    now,
+    runStarted,
+    runEnded,
+  );
+  return { ok: true, outcome };
 }
 
 /**

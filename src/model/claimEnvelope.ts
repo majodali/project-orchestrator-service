@@ -23,7 +23,7 @@
 
 import { ANSWER_BUDGETS, answerBytes } from "./answerBudgets.js";
 import { decisionsForTask, standingDecisions } from "./mutations.js";
-import type { State, Task } from "./schema.js";
+import type { State, Task, ToolRunResult } from "./schema.js";
 
 const MAX_TASKS = 5;
 const ANCESTOR_QUESTION_CUT = 120;
@@ -47,6 +47,10 @@ export interface EnvelopeTask {
   closed: string | null;
   pr: string | null;
   summary: string | null;
+  /** This task's `atVerify` tool results (P6-N007, child A3,
+   * criterion 9): absent when the task carries none. Present on a
+   * `verify` task only. */
+  toolRuns?: ToolRunResult[];
 }
 
 /** The ancestors' decisions, leaned (§2): never the four a standing
@@ -80,7 +84,11 @@ export interface Envelope {
   shortened?: string[];
 }
 
-function allTasks(state: State, nodeId: string): EnvelopeTask[] {
+/** A node's own tasks, newest first (P6-N009, child A1: also used to
+ * build the verified node's own tasks a withholding claim unions in —
+ * `extraTasks` below — since the check node's tasks alone are only
+ * its own verify rounds). */
+export function allTasks(state: State, nodeId: string): EnvelopeTask[] {
   return state.tasks
     .filter((t) => t.node === nodeId)
     .map((t) => ({
@@ -90,6 +98,7 @@ function allTasks(state: State, nodeId: string): EnvelopeTask[] {
       closed: t.closed,
       pr: t.pr,
       summary: t.summary,
+      ...(t.toolRuns !== undefined ? { toolRuns: t.toolRuns } : {}),
     }))
     .sort((a, b) => taskNumber(b.id) - taskNumber(a.id));
 }
@@ -142,8 +151,15 @@ export function buildEnvelope(
   fixedFields: Record<string, unknown>,
   budgetBytes: number = ANSWER_BUDGETS.claimEnvelope.bytes,
   outerFields: Record<string, unknown> = {},
+  /** A withholding verify claim's own addition (P6-N009, child A1,
+   * criteria 6 and 7): the verified node's tasks, unioned in with the
+   * check node's own and capped and reduced the same way — never a
+   * separate, uncapped field. Empty for every other claim. */
+  extraTasks: readonly EnvelopeTask[] = [],
 ): Envelope {
-  const tasksInFull = allTasks(state, nodeId);
+  const tasksInFull = [...allTasks(state, nodeId), ...extraTasks].sort(
+    (a, b) => taskNumber(b.id) - taskNumber(a.id),
+  );
   let tasks = tasksInFull.slice(0, MAX_TASKS);
   let tasksOmitted = tasksInFull.length - tasks.length;
   let decisions = leanDecisions(state, nodeId);

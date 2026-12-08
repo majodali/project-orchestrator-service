@@ -94,6 +94,13 @@ export interface VersionMarkerData {
    * notifications"). `null` only when the service has never written
    * this project's marker. */
   serviceSha: string | null;
+  /** C4's field (node P2-N025, C4; this node, P2-N195): the held
+   * state's version for this write, set by `StateStore.attemptHeldFirst`
+   * once `takePending` takes it, so the browser's poll sees a pending
+   * version even before the mirror makes its commit. Left out by every
+   * other write `StateStore` makes, so it answers `null` there as
+   * before. */
+  version?: number | null;
   /** Set by a C5 write to report an unexpected commit, or by the
    * mirror to report a divergence; left out (not merely `undefined`
    * with no effect) by every write `StateStore` makes, so it always

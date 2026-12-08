@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { HeldStateStore } from "../src/heldState/heldStateStore.js";
 import {
   journalPathFor,
   MAX_CONFLICT_RETRIES,
@@ -14,6 +15,11 @@ import {
   type GitWriter,
 } from "../src/planRegister/gitWriter.js";
 import type { State } from "../src/model/schema.js";
+import {
+  FakeMirrorQueue,
+  FakeVersionObjectStore,
+  FakeVersionTable,
+} from "./support/heldState.js";
 import { FakeRepository, NOW, SHA_A } from "./support/view.js";
 import { node, stateJson } from "./support/states.js";
 
@@ -267,6 +273,36 @@ describe("StateStore.resetState", () => {
     );
     expect(attempts).toBe(2);
     expect(result.sha).not.toBe(SHA_A);
+  });
+
+  it("records the commit in the held state too, beside the marker, exactly as write's own attemptGitFirst does (criterion 17, so a reset leaves it current)", async () => {
+    const repo = repoAtHead(null);
+    const table = new FakeVersionTable();
+    const objects = new FakeVersionObjectStore();
+    const queue = new FakeMirrorQueue();
+    const held = new HeldStateStore(table, objects, queue);
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+      held,
+    });
+
+    const result = await store.resetState(
+      "project_reset",
+      stateJson(resetState()),
+      { session: "session_reset", note: "reset" },
+    );
+
+    const item = await table.read(`${repo.owner}/${repo.repo}`);
+    expect(item).not.toBeNull();
+    expect(item!.version).toBe(1);
+    expect(item!.mirroredVersion).toBe(1);
+    expect(item!.lastMirroredSha).toBe(result.sha);
+
+    const payload = await objects.getVersion(repo.owner, repo.repo, 1);
+    expect(JSON.parse(payload.state).nodes[0].id).toBe("P1-N001");
+    expect(payload.sha).toBe(result.sha);
   });
 
   it("gives up once attempts are spent, not after one retry (P2-N176)", async () => {

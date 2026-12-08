@@ -415,7 +415,7 @@ async function main(): Promise<void> {
     );
     check(
       "and, with no met count recorded, the check child's one verify judgement (criterion 2)",
-      criteriaHtml.includes('data-verify-judgement="met"') &&
+      criteriaHtml.includes('data-verify-status="passed"') &&
         criteriaHtml.includes("T901"),
     );
 

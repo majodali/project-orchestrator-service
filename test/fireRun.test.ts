@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { FireResponse } from "../src/fire/client.js";
 import { FireHttpError } from "../src/fire/client.js";
+import { runNowAnswerFor } from "../src/fire/decide.js";
 import { parseJournal } from "../src/fire/ledger.js";
 import { runFireCheck, type FireRuntime } from "../src/fire/run.js";
 import { journalPathFor, StateStore } from "../src/model/store.js";
@@ -470,9 +471,9 @@ describe("runFireCheck", () => {
         node: "P2-N001",
         question:
           "Fire: too many bare attempts: P2-N001 execute has been fired twice since its last close with no task opened.",
-        options: ["acknowledge", "fire it by hand with Run now"],
+        options: ["acknowledge", runNowAnswerFor("P2-N001")],
         default: "acknowledge",
-        chosen: "fire it by hand with Run now",
+        chosen: runNowAnswerFor("P2-N001"),
         decided: "2026-11-27",
       }),
     );
@@ -507,7 +508,7 @@ describe("runFireCheck", () => {
           model: null,
           session: null,
           ref: SHA_A,
-          note: "decision_close D175: fire it by hand with Run now",
+          note: `decision_close D175: ${runNowAnswerFor("P2-N001")}`,
         }),
       ].join("\n"),
     );

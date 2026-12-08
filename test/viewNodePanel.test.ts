@@ -236,6 +236,111 @@ describe("GET /view/<owner>/<repo>/api/node/<id>", () => {
     expect(html).not.toContain("checkbox");
   });
 
+  it("carries the reason in the markup when no list is answered", async () => {
+    const { html } = await get(appOver(sampleRepo()), panelPath("P1-N003"));
+    expect(html).toContain('data-criteria-reason="no-criteria-line"');
+  });
+
+  it("shows an answered list as a table, with data-criteria-table and each row's data-criterion", async () => {
+    const state = sampleState();
+    const n = state.nodes.find((x) => x.id === "P1-N004")!;
+    n.note = "Criteria.\n1. First criterion.\n2. Second criterion.";
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), panelPath("P1-N004"));
+    expect(html).toContain('data-criteria-source="note"');
+    expect(html).not.toContain("data-criteria-reason");
+    expect(html).toContain(
+      '<div class="table-wrap"><table class="criteria" data-criteria-table>',
+    );
+    expect(html).toContain('<tr data-criterion="1">');
+    expect(html).toContain('<tr data-criterion="2">');
+    expect(html).toContain("First criterion.");
+    expect(html).toContain("Second criterion.");
+    // Section 2 no longer repeats the note as free text once a list is
+    // answered, but the folded note section still shows it whole.
+    expect(html).not.toContain(
+      "From the note, read as free text and never ticked",
+    );
+    expect(html.indexOf("<details data-panel-note>")).toBeGreaterThan(
+      html.indexOf("data-criteria-table"),
+    );
+  });
+
+  it("shows the table, then the document's link line after it, when a list is answered and the node also names a document (P4-N059, P2-N218)", async () => {
+    const state = sampleState();
+    const n = state.nodes.find((x) => x.id === "P1-N003")!;
+    n.note = "Criteria.\n1. First criterion.\n2. Second criterion.";
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), panelPath("P1-N003"));
+    expect(html).toContain('data-criteria-source="note"');
+    const tableAt = html.indexOf("data-criteria-table");
+    const docAt = html.indexOf("plan: docs/plans/third.md");
+    expect(tableAt).toBeGreaterThanOrEqual(0);
+    expect(docAt).toBeGreaterThan(tableAt);
+  });
+
+  it('shows the criteria field as a table, data-criteria-source="field", above the note\'s own branches (node P5-N126, child A)', async () => {
+    const state = sampleState();
+    const n = state.nodes.find((x) => x.id === "P1-N004")!;
+    n.note = "Criteria.\n1. From the note, never read now.";
+    n.criteria = [
+      { id: "1", text: "First, from the field." },
+      { id: "2", text: "Second, from the field." },
+    ];
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), panelPath("P1-N004"));
+    expect(html).toContain('data-criteria-source="field"');
+    expect(html).toContain(
+      '<div class="table-wrap"><table class="criteria" data-criteria-table>',
+    );
+    expect(html).toContain('<tr data-criterion="1">');
+    expect(html).toContain("First, from the field.");
+    const criteriaAt = html.indexOf("<section data-panel-criteria>");
+    const criteriaEnd = html.indexOf("</section>", criteriaAt);
+    expect(html.slice(criteriaAt, criteriaEnd)).not.toContain(
+      "From the note, never read now.",
+    );
+  });
+
+  it("shows the field's table, then the document's link line after it, when the node also names one", async () => {
+    const state = sampleState();
+    const n = state.nodes.find((x) => x.id === "P1-N003")!;
+    n.criteria = [{ id: "1", text: "From the field." }];
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), panelPath("P1-N003"));
+    expect(html).toContain('data-criteria-source="field"');
+    const tableAt = html.indexOf("data-criteria-table");
+    const docAt = html.indexOf("plan: docs/plans/third.md");
+    expect(tableAt).toBeGreaterThanOrEqual(0);
+    expect(docAt).toBeGreaterThan(tableAt);
+  });
+
+  it("falls back to the note's own branches when the field is absent, today's assertions standing", async () => {
+    const { html } = await get(appOver(sampleRepo()), panelPath("P1-N003"));
+    expect(html).not.toContain('data-criteria-source="field"');
+    expect(html).toContain('data-criteria-source="document"');
+  });
+
+  it("falls back to the note's own branches when the field is present but empty", async () => {
+    const state = sampleState();
+    const n = state.nodes.find((x) => x.id === "P1-N003")!;
+    n.criteria = [];
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), panelPath("P1-N003"));
+    expect(html).not.toContain('data-criteria-source="field"');
+    expect(html).toContain('data-criteria-source="document"');
+  });
+
   it("carries the one met-or-not judgement from the check child's last verify task", async () => {
     // Met: the node and its check child both reached `done`.
     const met = sampleState();
@@ -264,7 +369,7 @@ describe("GET /view/<owner>/<repo>/api/node/<id>", () => {
     metRepo.heads.set("main", SHA_A);
     metRepo.setFile(SHA_A, "orchestration/state.json", stateJson(met));
     const { html: metHtml } = await get(appOver(metRepo), panelPath("P1-N004"));
-    expect(metHtml).toContain('data-verify-judgement="met"');
+    expect(metHtml).toContain('data-verify-status="passed"');
     expect(metHtml).toContain("T010");
 
     // Unmet: the rework is offered again, so the node stays verifying
@@ -300,14 +405,14 @@ describe("GET /view/<owner>/<repo>/api/node/<id>", () => {
       appOver(blockedRepo),
       panelPath("P1-N004"),
     );
-    expect(blockedHtml).toContain('data-verify-judgement="unmet"');
+    expect(blockedHtml).toContain('data-verify-status="failed"');
     expect(blockedHtml).toContain("T011");
     expect(blockedHtml).toContain("Criterion 3 was not met.");
   });
 
   it("says a node is not yet verified when it carries no check child", async () => {
     const { html } = await get(appOver(sampleRepo()), panelPath("P1-N002"));
-    expect(html).toContain('data-verify-judgement="none"');
+    expect(html).toContain('data-verify-status="none"');
   });
 
   it("carries the check child's own id as the verification's anchor, for the search box to land on (node P5-N088, criterion 3)", async () => {
@@ -726,7 +831,7 @@ describe("the node panel's pull request detail (P5-N036)", () => {
     const criteriaHtml = html.slice(criteriaAt, criteriaEnd);
     expect(criteriaHtml).toContain("data-panel-pull-requests");
     expect(criteriaHtml).toContain(`data-pull-request="${PASSING}"`);
-    expect(criteriaHtml).toContain("data-verify-judgement");
+    expect(criteriaHtml).toContain("data-verify-status");
     // No longer duplicated inside the folded tasks section.
     const tasksAt = html.indexOf("<details data-panel-tasks>");
     const tasksEnd = html.indexOf("</details>", tasksAt);
@@ -802,6 +907,20 @@ describe("an open decision's own summary and its context (P5-N051)", () => {
       html.indexOf("<details", html.indexOf('data-decision="D001"')),
     );
     expect(row).toContain("Which store holds the answers?");
+  });
+
+  it('carries the notice control beside the form that closes it, inside "View context" (P5-N112)', async () => {
+    const { html } = await get(appOver(sampleRepo()), panelPath("P1-N003"));
+    const detailsAt = html.indexOf(
+      "<details",
+      html.indexOf('data-decision="D001"'),
+    );
+    const detailsEnd = html.indexOf("</details>", detailsAt);
+    const context = html.slice(detailsAt, detailsEnd);
+    expect(context).toContain('data-decision-notice="D001"');
+    expect(context).toContain(
+      `action="/view/${OWNER}/${REPO}/decision/D001/notice"`,
+    );
   });
 
   it("carries the full question, the options, the default, the rationale, the asking task's close summary and the node's pull requests only inside \"View context\"", async () => {
@@ -1382,7 +1501,7 @@ describe("the node panel's iterations (P5-N057)", () => {
     repo.heads.set("main", SHA_A);
     repo.setFile(SHA_A, "orchestration/state.json", stateJson(met));
     const { html } = await get(appOver(repo), panelPath("P1-N004"));
-    expect(html).toContain('data-verify-judgement="met"');
+    expect(html).toContain('data-verify-status="passed"');
     expect(html).toContain('href="https://claude.ai/code/session_reviewer"');
   });
 

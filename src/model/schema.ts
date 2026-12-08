@@ -99,6 +99,7 @@ const nodeId = z.string().regex(NODE_ID, "a node identifier, P<plan>-N<seq>");
 const decisionId = z
   .string()
   .regex(DECISION_ID, "a decision identifier, Dnnn or RU-nnn");
+const taskIdField = z.string().regex(TASK_ID, "a task identifier, Tnnn");
 
 export const holdSchema = z.object({
   kind: z.enum(["gated", "blocked"]),
@@ -154,6 +155,85 @@ export const acceptanceCheckSchema = z.object({
 });
 export type AcceptanceCheck = z.infer<typeof acceptanceCheckSchema>;
 
+/** A node's criterion id: at most this many characters (longest
+ * today 2), as `src/model/criteriaFromNote.ts`'s rule reads it. */
+export const CRITERION_ID_MAX_CHARS = 8;
+/** A criterion's text: at most this many characters (longest today
+ * 560, P2-N218). */
+export const CRITERION_TEXT_MAX_CHARS = 2000;
+/** A node's `criteria`: at most this many entries. */
+export const CRITERIA_MAX_ENTRIES = 20;
+
+/** One entry of a node's `criteria` (docs/specs/
+ * p5-n092-criterion-status.md, The field): `id`, the number as
+ * written, unique within the node (invariant 19); `text`, the
+ * criterion. No status lives here: a verdict belongs to a
+ * verification and a test result to a run. */
+export const criterionSchema = z.object({
+  id: z.string().min(1).max(CRITERION_ID_MAX_CHARS),
+  text: z.string().min(1).max(CRITERION_TEXT_MAX_CHARS),
+});
+export type Criterion = z.infer<typeof criterionSchema>;
+
+/** The three points a node names custom tools at (docs/plans/
+ * p6-n007-tool-points-on-a-node.md, The three points). */
+export const TOOL_POINTS = ["beforeClose", "atVerify", "afterMerge"] as const;
+export type ToolPoint = (typeof TOOL_POINTS)[number];
+
+/** A tool run's verdict (P6-N007, child A2; docs/specs/
+ * p6-n007-tool-points-in-the-service.md, Criteria of child A2,
+ * criterion 7): `passed` or `failed` from a completed workflow run's
+ * `conclusion`; `none` or `unread`, A4's own closes (P6-N059) for a
+ * run never found or still running past its bound. Canonical here, as
+ * `ToolPoint` is: `src/toolRun/ledger.ts` imports it rather than
+ * defining its own. */
+export const TOOL_RUN_VERDICTS = [
+  "passed",
+  "failed",
+  "none",
+  "unread",
+] as const;
+export type ToolRunVerdict = (typeof TOOL_RUN_VERDICTS)[number];
+
+/** A workflow file name a tool point names, no path separator: the
+ * service composes `.github/workflows/<name>` (the plan, The field).
+ * A name carrying a path separator, or otherwise off the pattern, is
+ * refused naming the name and the pattern. */
+export const TOOL_WORKFLOW_NAME = /^[A-Za-z0-9._-]+\.ya?ml$/;
+
+export function toolNameProblem(name: string): string | null {
+  if (!TOOL_WORKFLOW_NAME.test(name)) {
+    return `a workflow file name must match ${TOOL_WORKFLOW_NAME}, carrying no path separator (${name})`;
+  }
+  return null;
+}
+
+const toolWorkflowName = z
+  .string()
+  .min(1)
+  .max(100)
+  .superRefine((value, ctx) => {
+    const problem = toolNameProblem(value);
+    if (problem !== null) ctx.addIssue({ code: "custom", message: problem });
+  });
+
+/** One tool point's own list: 0 to 5 workflow file names. Absent (not
+ * given) takes the project's default for that point; given, even
+ * empty, takes none (the plan, The field). */
+const toolPointList = z.array(toolWorkflowName).max(5).optional();
+
+/** A node's `tools` (the plan, The field): an object of the three
+ * points, each absent or a list of workflow file names. `.strict()`
+ * so a key outside the three is refused rather than silently kept. */
+export const toolsSchema = z
+  .object({
+    beforeClose: toolPointList,
+    atVerify: toolPointList,
+    afterMerge: toolPointList,
+  })
+  .strict();
+export type Tools = z.infer<typeof toolsSchema>;
+
 export const nodeSchema = z.object({
   id: nodeId,
   kind: z.enum(NODE_KINDS).default("work"),
@@ -185,6 +265,27 @@ export const nodeSchema = z.object({
    * as the node's scope, like `fence`. Absent reads as null, and
    * nothing migrates the file (`.optional()` with no default). */
   acceptanceCheck: acceptanceCheckSchema.nullable().optional(),
+  /** A node's criteria (docs/specs/p5-n092-criterion-status.md, The
+   * field): absent, or 0 to `CRITERIA_MAX_ENTRIES` entries, each an
+   * `id` unique within the node (invariant 19, not a schema
+   * refinement, so the finding can name the node) and a `text`.
+   * Written by `task_close` on a `plan` or `specify` step, beside
+   * `docs`, `title`, `outcome`, `fence` and `next`, and by `node_add`
+   * and `node_update` under an open task; counts as the node's scope.
+   * `.optional()` with no default, so no existing record migrates and
+   * a file without the key validates. */
+  criteria: z.array(criterionSchema).max(CRITERIA_MAX_ENTRIES).optional(),
+  /** A node's custom tools (docs/plans/p6-n007-tool-points-on-a-node.md,
+   * The field; P6-N007, child A1): null, or an object of the three
+   * tool points, each absent or a list of workflow file names. A
+   * point absent takes the project's own default for it, read from
+   * `orchestration/orchestrator.json`'s `tools` section; a point
+   * given empty takes none. Written at the specify close, and by
+   * `node_add` and `node_update`, as for `fence` and
+   * `acceptanceCheck`; counts as the node's scope. Absent reads as
+   * null, and nothing migrates the file (`.optional()` with no
+   * default). */
+  tools: toolsSchema.nullable().optional(),
   /** Nodes this one waits for. Sibling order implies nothing. */
   after: z.array(nodeId),
   hold: holdSchema.nullable(),
@@ -319,6 +420,24 @@ export const taskSchema = z.object({
    * child A2, criterion 11): the absence is noted rather than missed,
    * without refusing the close. Absent on any other task. */
   acceptanceAbsent: z.literal(true).optional(),
+  /** Each effective `atVerify` tool's result, read at a `verify`
+   * close (P6-N007, child A3, criteria 4, 5 and 9): recorded and
+   * named in the close's answer whichever way a verdict falls (D610),
+   * and read back here by `plan_read`, `task_open` and `task_next`.
+   * Written only by `task_close` on a `verify` step; absent on a task
+   * with none, or on any other step. Never refuses the close. */
+  toolRuns: z
+    .lazy(() => z.array(toolRunResultSchema).max(TOOL_RUN_RESULT_MAX_ENTRIES))
+    .optional(),
+  /** The pull request that replaced this task's own (P2-N255): the
+   * `owner/repo#number` of a later execute close's pull request on
+   * the same node, in the same repository, once the service has
+   * taken this one out of the node's merge set and closed it on
+   * GitHub. Absent reads as not superseded; no state file is
+   * migrated. Written only by `task_close` on an `execute` step,
+   * never by a session's own call, never cleared, and never written
+   * on a task whose `pr` is null. */
+  supersededBy: z.string().regex(PULL_REQUEST, "owner/repo#number").optional(),
 });
 export type Task = z.infer<typeof taskSchema>;
 
@@ -393,6 +512,19 @@ export const findingsSchema = z
   .array(findingEntrySchema)
   .max(FINDING_MAX_ENTRIES);
 
+/** At most this many entries a task's `faults` carries at close
+ * (P5-N111, criterion 4): the same shape `findings` already uses, one
+ * kind and one line of text, but fewer — a session's own account of
+ * friction, not a reviewer's checklist. */
+export const FAULT_MAX_ENTRIES = 5;
+
+/** A task's `faults` at close (P5-N111, criterion 4): at most
+ * `FAULT_MAX_ENTRIES` entries, shaped as `findings` is. Never stored
+ * on the task itself — each becomes one improvement entry in the same
+ * commit, with `source: "session"` and the task's node as its place;
+ * a close with none is accepted and counted as none. */
+export const faultsSchema = z.array(findingEntrySchema).max(FAULT_MAX_ENTRIES);
+
 /** At most this many characters a verify close's `acceptance.output`
  * is stored whole (docs/plans/p6-n006-acceptance-check-on-a-node.md,
  * The refusals at two closes); over that, the first and last
@@ -408,6 +540,11 @@ export const ACCEPTANCE_OUTPUT_KEEP_CHARS = 4000;
  * refused outright rather than bounded. */
 export const ACCEPTANCE_OUTPUT_MAX_CHARS = 200000;
 
+/** Over this many characters, a verify close's `report` — the review
+ * round's full text (docs/specs/p6-n009-review-rules-in-the-service.md,
+ * Criteria of child A3) — is refused outright, naming this cap. */
+export const REPORT_MAX_CHARS = 60000;
+
 /** A verify close's acceptance record (docs/plans/
  * p6-n006-acceptance-check-on-a-node.md, The refusals at two closes):
  * `command`, what the reviewer ran, checked character-identical to
@@ -420,6 +557,28 @@ export const acceptanceRecordSchema = z.object({
   output: z.string().min(1),
 });
 export type AcceptanceRecord = z.infer<typeof acceptanceRecordSchema>;
+
+/** At most this many entries a verify close's `toolRuns` carries
+ * (P6-N007, child A3): one per effective `atVerify` tool dispatched
+ * for the verified node's pull request. */
+export const TOOL_RUN_RESULT_MAX_ENTRIES = 5;
+
+/** One `atVerify` tool's result, read at a `verify` close (P6-N007,
+ * child A3, criteria 4 and 5): `workflow`, the file name; `verdict`,
+ * `passed` or `failed` from a completed run, or `unread` when no
+ * verdict was found by the close (never `none`, which is A4's own,
+ * P6-N059); `runUrl` and `conclusion` on a completed run only; `error`
+ * when the tool could not be started or read, naming what was
+ * required and what was found (RU-013). */
+export const toolRunResultSchema = z.object({
+  workflow: z.string().min(1),
+  pullRequest: z.string().regex(PULL_REQUEST, "owner/repo#number").optional(),
+  verdict: z.enum(TOOL_RUN_VERDICTS),
+  runUrl: z.string().min(1).optional(),
+  conclusion: z.string().min(1).optional(),
+  error: z.string().min(1).optional(),
+});
+export type ToolRunResult = z.infer<typeof toolRunResultSchema>;
 
 export const decisionSchema = z.object({
   id: decisionId,
@@ -571,6 +730,160 @@ export const highlightsSchema = z.object({
 });
 export type Highlights = z.infer<typeof highlightsSchema>;
 
+/** A plan line's identifier, the `P<n>` namespace a node's own
+ * identifier begins with (`node_add`'s `line` argument, `lineOf`). */
+export const LINE_ID = /^P\d+$/;
+const lineIdField = z.string().regex(LINE_ID, "a plan line, P<n>");
+
+const lineNameField = z
+  .string()
+  .min(1)
+  .max(80)
+  .superRefine((value, ctx) => {
+    if (wordCount(value) < 2) {
+      ctx.addIssue({ code: "custom", message: "a name is at least two words" });
+    }
+  });
+
+/** A plan line's name and purpose (P5-N099, "The field"), the owner's
+ * own words above that line's roots in `docs/plan.md` and the view.
+ * Written only by `line_set`; nothing removes a key. */
+export const lineSchema = z
+  .object({
+    name: lineNameField,
+    purpose: z.string().min(1).max(240),
+  })
+  .strict();
+export type Line = z.infer<typeof lineSchema>;
+
+/** The order the lines are shown in `docs/plan.md`'s rendering and
+ * the view's node tree (P5-N099, the owner's further criterion): a
+ * list of plan-line identifiers, no duplicate. Written only by
+ * `line_order_set`, which names what made the order change before;
+ * absent until the first call, so the lines keep today's
+ * ascending-numeric default (criterion 8) until the owner asks
+ * otherwise. A line this list omits sorts after every line it names,
+ * in ascending numeric order among the omitted — a node being added,
+ * finished or re-read never reorders this list itself. */
+export const lineOrderField = z.array(lineIdField).superRefine((order, ctx) => {
+  if (new Set(order).size !== order.length) {
+    ctx.addIssue({ code: "custom", message: "lineOrder has a duplicate" });
+  }
+});
+export type LineOrder = z.infer<typeof lineOrderField>;
+
+/** At most this many characters in one improvement entry's `text`
+ * (P5-N111, criterion 1). */
+export const IMPROVEMENT_TEXT_MAX_CHARS = 240;
+
+/** Where friction landed, exactly one of a node, a decision, a task,
+ * a view page or a tool name (P5-N111, criterion 1), attached by
+ * whatever writes the entry and never typed as a free field: the MCP
+ * tool and the view route each fill exactly one. */
+export const improvementPlaceSchema = z
+  .object({
+    node: nodeId.optional(),
+    decision: decisionId.optional(),
+    task: taskIdField.optional(),
+    page: z.string().min(1).optional(),
+    tool: z.string().min(1).optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    const set = (["node", "decision", "task", "page", "tool"] as const).filter(
+      (k) => value[k] !== undefined,
+    );
+    if (set.length !== 1) {
+      ctx.addIssue({
+        code: "custom",
+        message: "place is exactly one of node, decision, task, page or tool",
+      });
+    }
+  });
+export type ImprovementPlace = z.infer<typeof improvementPlaceSchema>;
+
+/** Who wrote an improvement entry (P5-N111, criterion 1): the owner
+ * through a view control, a session at its own `task_close`, or the
+ * service's own code seeing one of its symptoms. */
+export const IMPROVEMENT_SOURCES = ["owner", "session", "service"] as const;
+export const improvementSourceSchema = z.enum(IMPROVEMENT_SOURCES);
+export type ImprovementSource = (typeof IMPROVEMENT_SOURCES)[number];
+
+/** A cause's own slug (P5-N101, child 5, criterion 8): the same shape
+ * as `FENCE_NAME`, a different domain. */
+export const IMPROVEMENT_CAUSE = /^[a-z0-9][a-z0-9-]{1,47}$/;
+const improvementCauseField = z
+  .string()
+  .regex(IMPROVEMENT_CAUSE, "a cause slug, lowercase and hyphenated");
+
+/** At most this many characters in a cause's one-line reason
+ * (P5-N101, child 5, criterion 8), the same bound `faults` gives one
+ * line. */
+export const IMPROVEMENT_CAUSE_REASON_MAX_CHARS = 200;
+
+/** Whether an entry is about the orchestrator itself rather than the
+ * hosted project's own product (P5-N101, child 10, criterion 16):
+ * absent reads as the project's own, so no entry written before this
+ * field existed is re-routed. The only value today — every other case
+ * is "a hosted project's own product", which takes no value at all. */
+export const IMPROVEMENT_ABOUT = ["orchestrator"] as const;
+export const improvementAboutSchema = z.enum(IMPROVEMENT_ABOUT);
+export type ImprovementAbout = (typeof IMPROVEMENT_ABOUT)[number];
+
+/** Where a copied entry (criterion 16) came from: the project whose
+ * own list first carried it, and that entry's own `id` there — never
+ * this project's own `node`, `decision` or `task` ids, which belong to
+ * a different project's namespace and would mislink if reused as this
+ * entry's `place`. */
+export const improvementFromSchema = z
+  .object({
+    project: z.string().regex(/^[\w.-]+\/[\w.-]+$/, "owner/name"),
+    entry: z
+      .string()
+      .regex(/^IE-\d+$/, "an improvement entry identifier, IE-<n>"),
+  })
+  .strict();
+export type ImprovementFrom = z.infer<typeof improvementFromSchema>;
+
+/** One entry on the project's improvement list (P5-N111, criterion
+ * 1): `id` minted by the service, upward from `IE-1`; `at`, the
+ * service's clock; `source` and `by`, who saw the friction and wrote
+ * it down; `place`, where it was seen; `text`, one line.
+ * `cause` and `causeReason` (P5-N101, child 5, criteria 8 and 9):
+ * written only by `improvement_group`, grouping this entry with every
+ * other open one the triager read the same way; `node`, written the
+ * same call, the one proposed node this cause's entries all name once
+ * the cause repeats or one of them stopped a task. `about` and `from`
+ * (P5-N101, child 10, criterion 16): `about` names what the entry
+ * concerns; `from`, present only on a copy routed here from another
+ * project, names where it came from. The flow a departure belongs to
+ * is a later child's own field. */
+export const improvementEntrySchema = z
+  .object({
+    id: z.string().regex(/^IE-\d+$/, "an improvement entry identifier, IE-<n>"),
+    at: timestamp,
+    source: improvementSourceSchema,
+    by: z.string().min(1),
+    place: improvementPlaceSchema,
+    text: z.string().min(1).max(IMPROVEMENT_TEXT_MAX_CHARS),
+    cause: improvementCauseField.optional(),
+    causeReason: z
+      .string()
+      .min(1)
+      .max(IMPROVEMENT_CAUSE_REASON_MAX_CHARS)
+      .optional(),
+    node: nodeId.optional(),
+    about: improvementAboutSchema.optional(),
+    from: improvementFromSchema.optional(),
+  })
+  .strict();
+export type ImprovementEntry = z.infer<typeof improvementEntrySchema>;
+
+/** At this many open entries the check warns, naming the count
+ * (P5-N111, criterion 7; invariant 18): never an error, and no entry
+ * is refused for want of room — a refused notice is a lost notice. */
+export const IMPROVEMENT_WARN_AT = 200;
+
 export const stateSchema = z.object({
   schema: z.literal(SCHEMA_VERSION),
   /** The managed repository, `owner/name`. */
@@ -592,6 +905,23 @@ export const stateSchema = z.object({
   /** The project's highlights panel (P5-N052). Absent until the first
    * `highlights_set`. */
   highlights: highlightsSchema.optional(),
+  /** A name and a one-sentence purpose for each plan line (P5-N099),
+   * shown above that line's roots by `docs/plan.md`'s rendering and
+   * the view's node tree. A key is a plan line, `LINE_ID`. Written
+   * only by `line_set`; nothing removes a key, so a line that loses
+   * its last node to `node_remove` leaves a warning, not an error
+   * (invariant 17). Absent until the first `line_set`, as `highlights`
+   * is. */
+  lines: z.record(lineIdField, lineSchema).optional(),
+  /** The order the lines are shown in (P5-N099, the owner's further
+   * criterion), written only by `line_order_set`. Absent until the
+   * first call; see `lineOrderField`. */
+  lineOrder: lineOrderField.optional(),
+  /** The project's open improvement entries (P5-N111): friction not
+   * yet reviewed, written by the owner, a session or the service
+   * itself. Absent until the first `improvement_add`, as `highlights`
+   * is. Holds open entries only; closing one is a later child's work. */
+  improvements: z.array(improvementEntrySchema).optional(),
 });
 export type State = z.infer<typeof stateSchema>;
 

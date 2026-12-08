@@ -14,6 +14,7 @@ import { checkState, childrenOf, type Finding } from "./check.js";
 import { orderSiblingsByDependency } from "./order.js";
 import { renderBacklog, renderPlan, renderRegister } from "./render.js";
 import { formatState, type State } from "./schema.js";
+import { REVIEW_FILE_PATTERN } from "./reviewFile.js";
 import type { CommitReader } from "../planRegister/registerFetcher.js";
 import {
   FileTooLargeError,
@@ -22,10 +23,13 @@ import {
 import { GitConflictError, type GitWriter } from "../planRegister/gitWriter.js";
 import type { VersionMarkerWriter } from "../marker/s3Marker.js";
 import {
+  HeldStateConflictError,
+  HeldStateNotMirroredError,
   HeldStatePendingError,
   type HeldStateItem,
   type HeldStateWriter,
 } from "../heldState/heldStateStore.js";
+import { type HeldStateMode } from "../heldState/settings.js";
 
 export const STATE_PATH = "orchestration/state.json";
 export const SETTINGS_PATH = "orchestration/orchestrator.json";
@@ -39,6 +43,17 @@ export const PLAN_PATH = "docs/plan.md";
 export const BACKLOG_PATH = "docs/backlog.md";
 
 const JOURNAL_FILE_PATTERN = /^orchestration\/journal\/\d{4}-\d{2}\.jsonl$/;
+
+/** The branch name `read` and `write` answer under `HELD_STATE=on`
+ * (node P2-N025, C4; this node, P2-N195, criterion 9): every enlisted
+ * project's default branch, throughout this service's own
+ * conventions ("one commit per change, on the default branch",
+ * `docs/process/how-we-work.md`) and every fixture this repository
+ * tests against. Reading it with no GitHub call would otherwise need
+ * `VersionTable` to carry it, which no project enlisted before this
+ * node has recorded; a project whose default branch is not `main`
+ * would need that added before turning `on` on for it. */
+const HELD_FIRST_BRANCH = "main";
 
 /** The current period's journal file, `date`'s calendar month in
  * UTC: a write reads and commits only this file (P2-N133). */
@@ -62,7 +77,8 @@ export function isWritablePath(path: string): boolean {
     path === REGISTER_PATH ||
     path === PLAN_PATH ||
     path === BACKLOG_PATH ||
-    JOURNAL_FILE_PATTERN.test(path)
+    JOURNAL_FILE_PATTERN.test(path) ||
+    REVIEW_FILE_PATTERN.test(path)
   );
 }
 
@@ -82,6 +98,10 @@ export interface WriteEvent {
   session: string | null;
   note: string;
   kind?: WriteEventKind;
+  /** A verify close's review-round file (P6-N052, ./reviewFile.ts),
+   * added to this commit beside the state file and its renderings.
+   * Absent on every other write. */
+  reportFile?: { path: string; content: string };
 }
 
 export interface ReadResult {
@@ -90,6 +110,18 @@ export interface ReadResult {
   ref: string;
   sha: string;
   fetchedAt: string;
+  /** The project's held version this read answers, and whether the
+   * record (git) has caught up with it — undefined when no held
+   * state is configured, or under a mode other than `on` (node
+   * P2-N025, C4; this node, P2-N195, criterion 9): a bare `read()`
+   * (no `ref`) answers the held state's own current content under
+   * `on`, rather than git, so a read straight after a write cannot
+   * miss it; `sha` then names `heldVersion`'s last mirrored commit,
+   * never the pending one (rule 3), and `heldMirrored` says whether
+   * that is the same version. A `ref` given stays a read of the
+   * record (rule 5) and never carries these. */
+  heldVersion?: number;
+  heldMirrored?: boolean;
 }
 
 export interface WriteResult {
@@ -302,6 +334,18 @@ export interface StateStoreOptions {
    * optional `status` is this node's own addition (P2-N193, criterion
    * 13): read before every write proceeds, and again for the answer. */
   held?: HeldStateAccess;
+  /** `HELD_STATE`'s own reading (node P2-N025, C4; this node, P2-N195,
+   * criteria 9 and 17): `readHeldStateMode()` (src/heldState/settings.ts)
+   * in production. `"off"`, the default — every existing caller that
+   * does not pass this — and `"mirror"` run `write` and a bare
+   * `read()` exactly as before this node: git first, the held state
+   * recorded beside it. Only `"on"` reads and writes through the held
+   * state with no GitHub call in that path, and only once `held` can
+   * (`takePending`, `currentState`); refused outright
+   * (`HeldStateNotMirroredError`) for a project the held state has
+   * never recorded a mirrored version for, so turning this on can
+   * never open a window where neither copy is trustworthy. */
+  heldStateMode?: HeldStateMode;
   /** The caller's own remaining time (P2-N171, criterion 1; P2-N176,
    * criterion 1): production wraps the Lambda context's
    * `getRemainingTimeInMillis` (src/lambdaRemainingTime.ts); a test
@@ -324,6 +368,7 @@ export class StateStore {
   private readonly now: () => Date;
   private readonly marker: VersionMarkerWriter | undefined;
   private readonly held: HeldStateAccess | undefined;
+  private readonly heldStateMode: HeldStateMode;
   private readonly getRemainingTimeMs: () => number;
   private readonly wait: (ms: number) => Promise<void>;
 
@@ -333,6 +378,7 @@ export class StateStore {
     this.now = options.now ?? (() => new Date());
     this.marker = options.marker;
     this.held = options.held;
+    this.heldStateMode = options.heldStateMode ?? "off";
     this.getRemainingTimeMs =
       options.getRemainingTimeMs ?? (() => Number.POSITIVE_INFINITY);
     this.wait = options.wait ?? realWait;
@@ -348,19 +394,26 @@ export class StateStore {
    * `MAX_CONFLICT_RETRIES` attempts, `RETRY_BUDGET_MS` of wall-clock
    * time across every attempt, and the caller's own remaining time
    * less `RETRY_TIME_MARGIN_MS`. A rejection that is not a
-   * `GitConflictError` — the change no longer validates, or anything
-   * else — propagates at once; re-reading and re-validating against
-   * the new head is `attempt`'s own job, so a change to a different
-   * node or decision than the one that landed first never reaches
-   * this loop at all. Once a budget is spent, `WriteAttemptsExhaustedError`
-   * says so, wrapping the last conflict seen. */
+   * `GitConflictError`, nor a `HeldStateConflictError` (this node,
+   * P2-N195: `on` mode's own lost compare-and-set, held by DynamoDB
+   * rather than git, retried the same way) — the change no longer
+   * validates, or anything else — propagates at once; re-reading and
+   * re-validating against the new head is `attempt`'s own job, so a
+   * change to a different node or decision than the one that landed
+   * first never reaches this loop at all. Once a budget is spent, a
+   * `GitConflictError` is wrapped in `WriteAttemptsExhaustedError`;
+   * a `HeldStateConflictError` is rethrown as itself — nothing existing
+   * matches it as a `GitConflictError`, so there is nothing to keep
+   * matching by wrapping it. */
   private async retryOnConflict<T>(attempt: () => Promise<T>): Promise<T> {
     const startedAt = Date.now();
     for (let attemptNumber = 1; ; attemptNumber += 1) {
       try {
         return await attempt();
       } catch (err) {
-        if (!(err instanceof GitConflictError)) throw err;
+        const isGitConflict = err instanceof GitConflictError;
+        const isHeldConflict = err instanceof HeldStateConflictError;
+        if (!isGitConflict && !isHeldConflict) throw err;
         const elapsedMs = Date.now() - startedAt;
         const remaining = this.getRemainingTimeMs();
         const remainingOk =
@@ -370,7 +423,14 @@ export class StateStore {
           elapsedMs >= RETRY_BUDGET_MS ||
           !remainingOk
         ) {
-          throw new WriteAttemptsExhaustedError(attemptNumber, elapsedMs, err);
+          if (isGitConflict) {
+            throw new WriteAttemptsExhaustedError(
+              attemptNumber,
+              elapsedMs,
+              err,
+            );
+          }
+          throw err;
         }
         await this.wait(randomRetryWaitMs());
       }
@@ -383,14 +443,18 @@ export class StateStore {
    * never undoes or fails the write — it only leaves the marker
    * stale until the next successful write. Carries no `unexpected`,
    * so this always clears whatever the webhook route (C5) set
-   * (src/marker/s3Marker.ts). */
-  private async writeMarker(sha: string): Promise<void> {
+   * (src/marker/s3Marker.ts). `version`, when given, is
+   * `attemptHeldFirst`'s own pending version (node P2-N025, C4; this
+   * node, P2-N195): every other caller leaves it out, so the marker
+   * answers `null` there as before. */
+  private async writeMarker(sha: string, version?: number): Promise<void> {
     if (!this.marker) return;
     try {
       await this.marker.write(this.reader.owner, this.reader.repo, {
         sha,
         writtenAt: this.now().toISOString(),
         serviceSha: sha,
+        ...(version !== undefined ? { version } : {}),
       });
     } catch (err) {
       console.error(
@@ -474,7 +538,44 @@ export class StateStore {
     }
   }
 
+  /**
+   * The state at `ref`, or, with none given, the project's current
+   * state (node P2-N025, C4; this node, P2-N195, criterion 9, "every
+   * read the answer path uses reads the held state"): under
+   * `HELD_STATE=on`, with a held version already taken, that bare
+   * read answers the held state's own content, with no GitHub call —
+   * so a read right after an `on`-mode `write` (the fire check among
+   * them, which calls this with no `ref`) sees it, even while its
+   * mirror is still pending. `sha` then names `lastMirroredSha`, the
+   * record's own last trustworthy commit, never a pending version's
+   * (rule 3); `heldVersion`/`heldMirrored` say whether there is a
+   * newer one still unmirrored. `ref` given, or no held content taken
+   * yet, reads the record itself exactly as before this node (rule 5:
+   * a `ref` read stays a read of the record).
+   */
   async read(ref?: string): Promise<ReadResult> {
+    if (
+      ref === undefined &&
+      this.heldStateMode === "on" &&
+      this.held?.currentState
+    ) {
+      const current = await this.held.currentState(
+        this.reader.owner,
+        this.reader.repo,
+      );
+      if (current) {
+        const { state, findings } = parseState(current.state);
+        return {
+          state,
+          findings,
+          ref: HELD_FIRST_BRANCH,
+          sha: current.item.lastMirroredSha ?? "",
+          fetchedAt: this.now().toISOString(),
+          heldVersion: current.item.version,
+          heldMirrored: current.item.mirroredVersion >= current.item.version,
+        };
+      }
+    }
     const resolved = await this.reader.resolveRef(ref);
     const text = await this.reader.readFileAtSha(resolved.sha, STATE_PATH);
     const { state, findings } = parseState(text);
@@ -501,6 +602,16 @@ export class StateStore {
       "orchestration/orchestrator.json",
     );
     return text === "" ? null : text;
+  }
+
+  /** One document's text at one commit (P6-N009, child A1, the
+   * `criteria` block): read straight through the reader, so a 404, a
+   * `FileTooLargeError` or any other failure is thrown, never
+   * swallowed into a default — a caller that cannot read a node's
+   * `docs.plan` or `docs.spec` names the reason itself, never guesses
+   * the text is empty. */
+  async readDocumentAt(sha: string, path: string): Promise<string> {
+    return this.reader.readFileAtSha(sha, path);
   }
 
   /** Whether the repository has a file at `path` at one commit. */
@@ -562,108 +673,250 @@ export class StateStore {
     mutate: (state: State, context: { baseSha: string }) => WriteEvent,
     step?: (state: State, context: { baseSha: string }) => Promise<void> | void,
   ): Promise<WriteResult> {
-    let stepRan = false;
-    return this.retryOnConflict(async () => {
-      await this.refuseIfPending();
-      const resolved = await this.reader.resolveRef();
-      const branch = resolved.ref;
-      const baseSha = resolved.sha;
-      const text = await this.reader.readFileAtSha(baseSha, STATE_PATH);
-      const parsed = parseState(text);
-      if (parsed.state === null) {
-        throw new StateUnreadableError(baseSha, parsed.findings);
-      }
-      const journalPath = journalPathFor(this.now());
-      const journal = await this.readOptional(baseSha, journalPath);
+    const stepRan = { done: false };
+    // `on` only once `held` can actually carry a write with no git
+    // call (node P2-N025, C4; this node, P2-N195, criterion 9):
+    // `mirror`, `off`, or an `on` deployment whose `held` is the
+    // minimal test double `attemptGitFirst`'s own tests use, all take
+    // today's path unchanged (criterion 17, "turning the setting back
+    // restores today's path").
+    const heldFirst =
+      this.heldStateMode === "on" &&
+      this.held?.currentState !== undefined &&
+      this.held?.takePending !== undefined;
+    return this.retryOnConflict(() =>
+      heldFirst
+        ? this.attemptHeldFirst(message, mutate, step, stepRan)
+        : this.attemptGitFirst(message, mutate, step, stepRan),
+    );
+  }
 
-      if (step !== undefined) {
-        const trial = structuredClone(parsed.state);
-        mutate(trial, { baseSha });
-        trial.nodes = orderSiblingsByDependency(trial);
-        const trialViolations = checkState(trial).findings.filter(
-          (f) => f.severity === "violation",
-        );
-        if (trialViolations.length > 0) {
-          throw new WriteRefusedError(trialViolations);
-        }
-        if (!stepRan) {
-          await step(parsed.state, { baseSha });
-          stepRan = true;
-        }
-      }
+  /** `write`'s own body before this node: reads the base state from
+   * git, trials and runs `step`, mutates for real, and commits —
+   * unchanged, so `HELD_STATE=off` or `mirror` behave exactly as they
+   * did (criterion 17). `stepRan` is shared with `attemptHeldFirst`
+   * across `retryOnConflict`'s own retries of one `write` call, so a
+   * conflict that switches which path answers (never expected, since
+   * `heldFirst` is fixed for the whole call) still runs `step` at
+   * most once. */
+  private async attemptGitFirst(
+    message: string,
+    mutate: (state: State, context: { baseSha: string }) => WriteEvent,
+    step:
+      | ((state: State, context: { baseSha: string }) => Promise<void> | void)
+      | undefined,
+    stepRan: { done: boolean },
+  ): Promise<WriteResult> {
+    await this.refuseIfPending();
+    const resolved = await this.reader.resolveRef();
+    const branch = resolved.ref;
+    const baseSha = resolved.sha;
+    const text = await this.reader.readFileAtSha(baseSha, STATE_PATH);
+    const parsed = parseState(text);
+    if (parsed.state === null) {
+      throw new StateUnreadableError(baseSha, parsed.findings);
+    }
+    const journalPath = journalPathFor(this.now());
+    const journal = await this.readOptional(baseSha, journalPath);
 
-      const next = structuredClone(parsed.state);
-      const event = mutate(next, { baseSha });
-      next.nodes = orderSiblingsByDependency(next);
-      const { findings } = checkState(next);
-      const violations = findings.filter((f) => f.severity === "violation");
-      if (violations.length > 0) throw new WriteRefusedError(violations);
-
-      const line = JSON.stringify({
-        ts: this.now()
-          .toISOString()
-          .replace(/\.\d{3}Z$/, "Z"),
-        event: "state-written",
-        task: event.task,
-        node: event.node,
-        stage: null,
-        role: null,
-        model: null,
-        session: event.session,
-        ref: baseSha,
-        note: event.note,
-        kind: event.kind,
-      });
-      const files = new Map<string, string>([
-        [STATE_PATH, formatState(next)],
-        [REGISTER_PATH, renderRegister(next)],
-        [PLAN_PATH, renderPlan(next)],
-        [BACKLOG_PATH, renderBacklog(next)],
-        [journalPath, appendLine(journal, line)],
-      ]);
-      for (const path of files.keys()) {
-        if (!isWritablePath(path)) {
-          throw new Error(`refusing to write ${path}: not on the allowlist`);
-        }
-      }
-      const result = await this.writer.commitFiles({
-        branch,
-        expectedHeadSha: baseSha,
-        message,
-        files,
-      });
-      await this.writeMarker(result.sha);
-      await this.writeHeldState(
-        files.get(STATE_PATH)!,
-        result.sha,
-        journalPath,
-        line,
-        message,
+    if (step !== undefined) {
+      const trial = structuredClone(parsed.state);
+      mutate(trial, { baseSha });
+      trial.nodes = orderSiblingsByDependency(trial);
+      const trialViolations = checkState(trial).findings.filter(
+        (f) => f.severity === "violation",
       );
-      const heldStatus = await this.readHeldStatus();
-      const warningFindings = findings.filter((f) => f.severity === "warning");
-      const scope =
-        event.node === null
-          ? new Set<string>()
-          : descendantIds(next, event.node);
-      return {
-        sha: result.sha,
-        parentSha: baseSha,
-        branch,
-        warnings: warningFindings.filter((f) =>
-          subjectInScope(next, scope, f.subject),
-        ),
-        warningsElsewhere: warningFindings.filter(
-          (f) => !subjectInScope(next, scope, f.subject),
-        ),
-        ...(heldStatus
-          ? {
-              heldVersion: heldStatus.version,
-              heldMirrored: heldStatus.mirroredVersion >= heldStatus.version,
-            }
-          : {}),
-      };
+      if (trialViolations.length > 0) {
+        throw new WriteRefusedError(trialViolations);
+      }
+      if (!stepRan.done) {
+        await step(parsed.state, { baseSha });
+        stepRan.done = true;
+      }
+    }
+
+    const next = structuredClone(parsed.state);
+    const event = mutate(next, { baseSha });
+    next.nodes = orderSiblingsByDependency(next);
+    const { findings } = checkState(next);
+    const violations = findings.filter((f) => f.severity === "violation");
+    if (violations.length > 0) throw new WriteRefusedError(violations);
+
+    const line = JSON.stringify({
+      ts: this.now()
+        .toISOString()
+        .replace(/\.\d{3}Z$/, "Z"),
+      event: "state-written",
+      task: event.task,
+      node: event.node,
+      stage: null,
+      role: null,
+      model: null,
+      session: event.session,
+      ref: baseSha,
+      note: event.note,
+      kind: event.kind,
     });
+    const files = new Map<string, string>([
+      [STATE_PATH, formatState(next)],
+      [REGISTER_PATH, renderRegister(next)],
+      [PLAN_PATH, renderPlan(next)],
+      [BACKLOG_PATH, renderBacklog(next)],
+      [journalPath, appendLine(journal, line)],
+    ]);
+    if (event.reportFile) {
+      files.set(event.reportFile.path, event.reportFile.content);
+    }
+    for (const path of files.keys()) {
+      if (!isWritablePath(path)) {
+        throw new Error(`refusing to write ${path}: not on the allowlist`);
+      }
+    }
+    const result = await this.writer.commitFiles({
+      branch,
+      expectedHeadSha: baseSha,
+      message,
+      files,
+    });
+    await this.writeMarker(result.sha);
+    await this.writeHeldState(
+      files.get(STATE_PATH)!,
+      result.sha,
+      journalPath,
+      line,
+      message,
+    );
+    const heldStatus = await this.readHeldStatus();
+    const warningFindings = findings.filter((f) => f.severity === "warning");
+    const scope =
+      event.node === null ? new Set<string>() : descendantIds(next, event.node);
+    return {
+      sha: result.sha,
+      parentSha: baseSha,
+      branch,
+      warnings: warningFindings.filter((f) =>
+        subjectInScope(next, scope, f.subject),
+      ),
+      warningsElsewhere: warningFindings.filter(
+        (f) => !subjectInScope(next, scope, f.subject),
+      ),
+      ...(heldStatus
+        ? {
+            heldVersion: heldStatus.version,
+            heldMirrored: heldStatus.mirroredVersion >= heldStatus.version,
+          }
+        : {}),
+    };
+  }
+
+  /**
+   * `write`'s body under `HELD_STATE=on` (node P2-N025, C4; this
+   * node, P2-N195, criterion 9): the base state comes from
+   * `held.currentState`, never git, so this makes no GitHub call at
+   * all. Refuses outright (`HeldStateNotMirroredError`) when the
+   * project has no mirrored version yet — criterion 17 forbids a
+   * window where neither copy is trustworthy, and a project that has
+   * never run `mirror` has no trustworthy copy to answer with. Takes
+   * the next version with `held.takePending` (no commit yet) rather
+   * than committing — the mirror consumer (src/heldState/mirror.ts)
+   * makes the real commit, asynchronously, from the payload this
+   * stores — so `sha`/`parentSha`/`branch` on the answer name the
+   * *last mirrored* commit, the record's own last trustworthy one,
+   * never this pending version's (rule 3: an answer never cites an
+   * unmirrored commit); `heldVersion`/`heldMirrored: false` say a
+   * newer one is on its way. The very next `write` on this project
+   * finds it pending (`refuseIfPending`, criterion 13) until the
+   * mirror lands — by design, not a bug: `on` serializes a project's
+   * writes to the mirror's own pace. Writes the marker with this
+   * pending version, `sha` unchanged (the spec's "C4 — the held
+   * state", "Then the marker"), so an open page's poll sees it before
+   * the mirror's own commit lands.
+   */
+  private async attemptHeldFirst(
+    message: string,
+    mutate: (state: State, context: { baseSha: string }) => WriteEvent,
+    step:
+      | ((state: State, context: { baseSha: string }) => Promise<void> | void)
+      | undefined,
+    stepRan: { done: boolean },
+  ): Promise<WriteResult> {
+    await this.refuseIfPending();
+    const owner = this.reader.owner;
+    const repo = this.reader.repo;
+    const current = await this.held!.currentState!(owner, repo);
+    if (!current || current.item.lastMirroredSha === null) {
+      throw new HeldStateNotMirroredError(owner, repo);
+    }
+    const baseSha = current.item.lastMirroredSha;
+    const parsed = parseState(current.state);
+    if (parsed.state === null) {
+      throw new StateUnreadableError(baseSha, parsed.findings);
+    }
+    const journalPath = journalPathFor(this.now());
+
+    if (step !== undefined) {
+      const trial = structuredClone(parsed.state);
+      mutate(trial, { baseSha });
+      trial.nodes = orderSiblingsByDependency(trial);
+      const trialViolations = checkState(trial).findings.filter(
+        (f) => f.severity === "violation",
+      );
+      if (trialViolations.length > 0) {
+        throw new WriteRefusedError(trialViolations);
+      }
+      if (!stepRan.done) {
+        await step(parsed.state, { baseSha });
+        stepRan.done = true;
+      }
+    }
+
+    const next = structuredClone(parsed.state);
+    const event = mutate(next, { baseSha });
+    next.nodes = orderSiblingsByDependency(next);
+    const { findings } = checkState(next);
+    const violations = findings.filter((f) => f.severity === "violation");
+    if (violations.length > 0) throw new WriteRefusedError(violations);
+
+    const line = JSON.stringify({
+      ts: this.now()
+        .toISOString()
+        .replace(/\.\d{3}Z$/, "Z"),
+      event: "state-written",
+      task: event.task,
+      node: event.node,
+      stage: null,
+      role: null,
+      model: null,
+      session: event.session,
+      ref: baseSha,
+      note: event.note,
+      kind: event.kind,
+    });
+
+    const { version } = await this.held!.takePending!(owner, repo, {
+      state: formatState(next),
+      journalPath,
+      journalLine: line,
+      message,
+    });
+    await this.writeMarker(baseSha, version);
+
+    const warningFindings = findings.filter((f) => f.severity === "warning");
+    const scope =
+      event.node === null ? new Set<string>() : descendantIds(next, event.node);
+    return {
+      sha: baseSha,
+      parentSha: baseSha,
+      branch: HELD_FIRST_BRANCH,
+      warnings: warningFindings.filter((f) =>
+        subjectInScope(next, scope, f.subject),
+      ),
+      warningsElsewhere: warningFindings.filter(
+        (f) => !subjectInScope(next, scope, f.subject),
+      ),
+      heldVersion: version,
+      heldMirrored: false,
+    };
   }
 
   /**
@@ -686,6 +939,9 @@ export class StateStore {
    * previous month's file emptied when it exists at `baseSha` —
    * `write` can do neither (F5). One conditional commit on the branch
    * head, retried on a moved head as `write` does (`retryOnConflict`).
+   * Writes the marker and the held state after the commit, exactly as
+   * `write`'s own `attemptGitFirst` does, so a reset leaves neither
+   * stale (node P2-N025, C4; this node, P2-N195).
    */
   async resetState(
     message: string,
@@ -747,6 +1003,13 @@ export class StateStore {
         files,
       });
       await this.writeMarker(result.sha);
+      await this.writeHeldState(
+        files.get(STATE_PATH)!,
+        result.sha,
+        currentMonthPath,
+        line,
+        message,
+      );
       return {
         sha: result.sha,
         parentSha: baseSha,

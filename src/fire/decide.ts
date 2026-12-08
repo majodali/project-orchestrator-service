@@ -65,9 +65,28 @@ export const REPORT_QUESTION_PREFIX: Record<ReportReason, string> = {
   "too-many-attempts": "Fire: too many bare attempts",
 };
 
-/** The two answers a too-many-attempts report offers the owner. */
+/** The two answers a too-many-attempts report offers the owner. The
+ * second used to read "fire it by hand with Run now" — Run now is a
+ * button in the Claude app, not in the view (node P5-N100's own note,
+ * the case behind D577/P2-N247): it now names the view's own "Fire
+ * again" button and the node whose panel holds it (criterion 5) —
+ * the panel node, never the hidden check child itself, since a check
+ * node carries no panel of its own. */
 export const ACKNOWLEDGE_ANSWER = "acknowledge";
-export const RUN_NOW_ANSWER = "fire it by hand with Run now";
+export const RUN_NOW_PREFIX = "press ";
+export const RUN_NOW_SUFFIX = "'s Fire again button in the view";
+
+/** The node whose panel carries a step's firing and its "Fire again"
+ * button (criterion 5): the node itself, or, for a check node, the
+ * node it verifies — a check node is hidden from the tree and the
+ * view gives it no panel of its own (node P5-N088). */
+export function panelNodeIdOf(node: Node): string {
+  return node.kind === "check" ? (node.parent ?? node.id) : node.id;
+}
+
+export function runNowAnswerFor(panelNodeId: string): string {
+  return `${RUN_NOW_PREFIX}${panelNodeId}${RUN_NOW_SUFFIX}`;
+}
 
 export interface FirePlan {
   readonly attempts: readonly FireAttempt[];
@@ -141,7 +160,8 @@ function suppressedByHandOff(
 ): boolean {
   if (lastDecisionClose === null) return false;
   if (lastDecisionClose.node !== node.id) return false;
-  if (lastDecisionClose.chosen !== RUN_NOW_ANSWER) return false;
+  if (lastDecisionClose.chosen !== runNowAnswerFor(panelNodeIdOf(node)))
+    return false;
   const decision = state.decisions.find(
     (d) => d.id === lastDecisionClose.decisionId,
   );

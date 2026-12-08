@@ -628,6 +628,76 @@ export function answeredFires(
   return answered;
 }
 
+/** What the latest `fired` line for a node and step answered (node
+ * P5-N100, criterion 3): the view's own panel reads this to show,
+ * beside a currently offered step, when the service fired it and
+ * either the session it started or that none started — never more
+ * than the one latest attempt, since an earlier one's outcome is
+ * history once a later `fired` line stands for the same node and
+ * step. */
+export interface FireOutcome {
+  readonly ts: string;
+  readonly task: string;
+  readonly session: { readonly id: string; readonly url: string } | null;
+  readonly noSession: {
+    readonly reason: "call-failed" | "no-session-id" | "session-unconfirmed";
+    readonly status: number | null;
+    readonly detail: string;
+  } | null;
+}
+
+/** The latest fire for `node` and `step`, with whatever its own call
+ * answered, tied to it by matching `ts`, `node`, `step` and `task` the
+ * same way `FiredSessionLine` and `FireNoSessionLine` already are;
+ * null once no `fired` line names this node and step at all, or
+ * neither a session nor a no-session line was ever written for it
+ * (the call is presumably still in flight). */
+export function latestFireFor(
+  journal: ParsedJournal,
+  node: string,
+  step: string,
+): FireOutcome | null {
+  const fires = journal.fired.filter((f) => f.node === node && f.step === step);
+  let latest: FiredLine | undefined;
+  for (const f of fires) {
+    if (latest === undefined || f.ts > latest.ts) latest = f;
+  }
+  if (latest === undefined) return null;
+  const matches = (f: {
+    ts: string;
+    node: string;
+    step: string;
+    task: string;
+  }) =>
+    f.ts === latest!.ts &&
+    f.node === latest!.node &&
+    f.step === latest!.step &&
+    f.task === latest!.task;
+  const session = journal.firedSession.find(matches);
+  if (session) {
+    return {
+      ts: latest.ts,
+      task: latest.task,
+      session: { id: session.sessionId, url: session.sessionUrl },
+      noSession: null,
+    };
+  }
+  const noSession = journal.fireNoSession.find(matches);
+  if (noSession) {
+    return {
+      ts: latest.ts,
+      task: latest.task,
+      session: null,
+      noSession: {
+        reason: noSession.reason,
+        status: noSession.status,
+        detail: noSession.detail,
+      },
+    };
+  }
+  return null;
+}
+
 /** The task number of a `Tnnn` identifier, for the tie-break
  * "ties on `ts` go to the lower task number" (section 1). */
 function taskNumber(id: string): number {

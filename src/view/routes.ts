@@ -123,7 +123,13 @@ import type { Context, Hono, MiddlewareHandler } from "hono";
 import { getCookie } from "hono/cookie";
 
 import { VIEW_APP_SCRIPT } from "./appScript.js";
-import { changedNodesSince } from "../model/check.js";
+import {
+  changedNodesSince,
+  checkChildOf,
+  childrenOf,
+  nodesById,
+  openTaskByNode,
+} from "../model/check.js";
 import {
   NODE_ACTIONS,
   closeDecision,
@@ -171,6 +177,10 @@ import type { VersionMarker, VersionMarkerData } from "../marker/default.js";
 import { GitConflictError, GitWriteError } from "../planRegister/gitWriter.js";
 import type { GitWriter } from "../planRegister/gitWriter.js";
 import type { HeldStateWriter } from "../heldState/heldStateStore.js";
+import {
+  readHeldStateMode,
+  type HeldStateMode,
+} from "../heldState/settings.js";
 import type { CommitReader } from "../planRegister/registerFetcher.js";
 import {
   FileTooLargeError,
@@ -194,14 +204,24 @@ import {
   SHOWCASE_MAX_BYTES,
   type ShowcaseFileReader,
 } from "../planRegister/showcaseFiles.js";
-import { showcasePathProblem, type ShowcaseEntry } from "../model/schema.js";
+import {
+  IMPROVEMENT_TEXT_MAX_CHARS,
+  showcasePathProblem,
+  STEPS,
+  type ImprovementPlace,
+  type ShowcaseEntry,
+  type Step,
+} from "../model/schema.js";
 import type {
   PullRequestDetails,
   PullRequestDetailsAnswer,
 } from "../planRegister/pullRequestDetails.js";
 import {
+  addImprovementEntry,
   effectiveMergeRule,
   expectedHeads,
+  mergeSetOf,
+  offerOn,
   parseMergeRuleSetting,
   pullRequestsOf,
   supersededPullRequestsOf,
@@ -220,6 +240,7 @@ import { parseMeasureSettings } from "../measure/settings.js";
 import { readSettingsText } from "../settingsFile.js";
 import {
   appendMergeWatchLines,
+  runFireAgain,
   runFireCheck,
   runMergeWatchCheck,
   type FireCheckPreRead,
@@ -260,6 +281,10 @@ import {
   viewLink,
   viewSecurityHeaders,
 } from "./html.js";
+import {
+  improvementsPagePath,
+  renderImprovementsPage,
+} from "./improvementsPage.js";
 import { renderNodeMain, renderNodePage } from "./nodePage.js";
 import {
   renderNodePanel,
@@ -379,6 +404,12 @@ export interface ViewOptions {
    * entry does not name, the same way `store` and `marker` do; a test
    * may pass its own fake directly. */
   held?: HeldStateWriter;
+  /** `HELD_STATE`'s own reading (node P2-N025, C4; this node,
+   * P2-N195): a test override — production reads
+   * `readHeldStateMode()` (src/heldState/settings.ts) itself, since,
+   * unlike `held` above, it touches no AWS client and the view's
+   * module graph may read it directly (V6/V17). */
+  heldStateMode?: HeldStateMode;
   /** Test-only: the showcase file reader (P5-N056). Production uses
    * the App. Not per-project: it takes `owner`/`repo` on each call. */
   showcaseFiles?: ShowcaseFileReader;
@@ -394,12 +425,18 @@ const DECISION_CLOSE = /^\/view\/[^/]+\/[^/]+\/decision\/[^/]+\/close$/;
 const DECISION_DISCUSS = /^\/view\/[^/]+\/[^/]+\/decision\/[^/]+\/discuss$/;
 const NODE_ACTION = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/action$/;
 const NODE_OPERATION = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/operation$/;
+const NODE_NOTICE = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/notice$/;
+const DECISION_NOTICE = /^\/view\/[^/]+\/[^/]+\/decision\/[^/]+\/notice$/;
+const TASK_NOTICE = /^\/view\/[^/]+\/[^/]+\/task\/[^/]+\/notice$/;
+const PROJECT_NOTICE = /^\/view\/[^/]+\/[^/]+\/notice$/;
+const IMPROVEMENTS_NOTICE = /^\/view\/[^/]+\/[^/]+\/improvements\/notice$/;
 /** The live page's background focus post (P6-N011, "The time the
  * view was in focus"): `navigator.sendBeacon`, never the action
  * forms' script. */
 const FOCUS_POST = /^\/view\/[^/]+\/[^/]+\/focus$/;
 const NODE_ATTENTION = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/attention$/;
 const NODE_REVERTED = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/reverted$/;
+const NODE_FIRE_AGAIN = /^\/view\/[^/]+\/[^/]+\/node\/[^/]+\/fire-again$/;
 const SHA = /^[0-9a-f]{40}$/;
 /** A showcase content path (P5-N056, criterion 3): authenticated by
  * its own signed token, never the view cookie, so a sandboxed entry's
@@ -417,9 +454,15 @@ function acceptsPost(path: string): boolean {
     DECISION_DISCUSS.test(path) ||
     NODE_ACTION.test(path) ||
     NODE_OPERATION.test(path) ||
+    NODE_NOTICE.test(path) ||
+    DECISION_NOTICE.test(path) ||
+    TASK_NOTICE.test(path) ||
+    IMPROVEMENTS_NOTICE.test(path) ||
+    PROJECT_NOTICE.test(path) ||
     FOCUS_POST.test(path) ||
     NODE_ATTENTION.test(path) ||
-    NODE_REVERTED.test(path)
+    NODE_REVERTED.test(path) ||
+    NODE_FIRE_AGAIN.test(path)
   );
 }
 
@@ -805,6 +848,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       now,
       marker: projectMarkerFn(owner, repo),
       held: projectHeldFn(owner, repo),
+      heldStateMode: options.heldStateMode ?? readHeldStateMode(),
       getRemainingTimeMs:
         options.getRemainingTimeMs ?? (c ? remainingTimeMs(c) : undefined),
     });
@@ -1715,17 +1759,30 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     const setting = await bestEffortMergeRuleSetting(owner, repo, page.sha);
     // The journal is read only for "the task that asked" (item 2), the
     // attention form's gate on a `run-started` line (P6-N011, criterion
-    // 4), or an open task's quiet badge (P2-N211, criterion 3): skipped,
-    // with no extra round trip, when the node carries no open decision,
-    // no budget and no open task.
+    // 4), an open task's quiet badge (P2-N211, criterion 3), or a
+    // currently offered step's own firing, the node's or its check
+    // child's (node P5-N100, criterion 3): skipped, with no extra
+    // round trip, when none of those apply.
     const hasOpenDecisions = state.decisions.some(
       (d) => d.node === node.id && d.chosen === null,
     );
     const hasOpenTask = state.tasks.some(
       (t) => t.node === node.id && t.status === "open",
     );
+    const byId = nodesById(state);
+    const openTasks = openTaskByNode(state);
+    const children = childrenOf(state);
+    const ownOffer = offerOn(node, state, byId, children, openTasks).offered;
+    const check = checkChildOf(node, byId);
+    const checkOffer = check
+      ? offerOn(check, state, byId, children, openTasks).offered
+      : false;
     const journalText =
-      hasOpenDecisions || node.budget !== undefined || hasOpenTask
+      hasOpenDecisions ||
+      node.budget !== undefined ||
+      hasOpenTask ||
+      ownOffer ||
+      checkOffer
         ? await readJournalTextOf(source, page)
         : null;
     return htmlResponse(
@@ -1985,17 +2042,33 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     // Same skip as the panel's own GET route above: the journal is
     // read only when the changed node still carries an open decision
     // to show "the task that asked" for, a budget the attention form's
-    // gate needs (P6-N011, criterion 4), or an open task to show a
-    // quiet badge for (P2-N211, criterion 3).
+    // gate needs (P6-N011, criterion 4), an open task to show a quiet
+    // badge for (P2-N211, criterion 3), or a currently offered step's
+    // own firing, the node's or its check child's (node P5-N100,
+    // criterion 3).
     const hasOpenDecisions =
       node !== undefined &&
       state.decisions.some((d) => d.node === node.id && d.chosen === null);
     const hasOpenTask =
       node !== undefined &&
       state.tasks.some((t) => t.node === node.id && t.status === "open");
+    const offersFiring = (): boolean => {
+      if (node === undefined) return false;
+      const byId = nodesById(state);
+      const children = childrenOf(state);
+      const openTasks = openTaskByNode(state);
+      if (offerOn(node, state, byId, children, openTasks).offered) return true;
+      const check = checkChildOf(node, byId);
+      return check
+        ? offerOn(check, state, byId, children, openTasks).offered
+        : false;
+    };
     const journalText =
       node !== undefined &&
-      (hasOpenDecisions || node.budget !== undefined || hasOpenTask)
+      (hasOpenDecisions ||
+        node.budget !== undefined ||
+        hasOpenTask ||
+        offersFiring())
         ? await (async () => {
             try {
               return await projectStoreFn(
@@ -2246,7 +2319,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
               await requirePendingDocs(store, pullRequests, state, id);
               const ensured = await ensureMerged(
                 pullRequests,
-                pullRequestsOf(state, id),
+                mergeSetOf(state, id),
                 undefined,
                 expectedHeads(state, id),
                 supersededPullRequestsOf(state, id),
@@ -2317,6 +2390,185 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     } catch (err) {
       return writeFailed(c, err, back);
     }
+  });
+
+  // "Note friction here" (P5-N111, criterion 3; P5-N112, "every
+  // control writes through `improvement_add` with no second code
+  // path"): one notice control, writing one improvement entry with
+  // `source: "owner"` — never a write of a node, task or decision, so
+  // it needs none of the lifecycle guards above. The answer is shown
+  // as an operation's is (P5-N087): JSON for the script, a plain page
+  // naming the result otherwise. Every route below — the node's own
+  // (P5-N111), the decision panel's, a task's and every other page's
+  // (P5-N112) — calls this one function; none writes `improvements`
+  // any other way.
+  async function handleNotice(
+    c: Context,
+    owner: string,
+    repo: string,
+    back: string,
+    place: ImprovementPlace,
+    exists: (state: State) => boolean,
+    missingMessage: string,
+    notedMessage: string,
+    commitMessage: string,
+  ): Promise<Response> {
+    const form = await postedForm(c);
+    const text = formField(form, "text");
+    if (text.length === 0 || text.length > IMPROVEMENT_TEXT_MAX_CHARS) {
+      return operationAnswer(
+        c,
+        false,
+        text.length === 0
+          ? "A notice needs text. Nothing was committed."
+          : `A notice is at most ${IMPROVEMENT_TEXT_MAX_CHARS} characters. Nothing was committed.`,
+        400,
+        back,
+      );
+    }
+    const store = projectStoreFn(owner, repo, c);
+    try {
+      const head = await store.read();
+      if (!head.state || !exists(head.state)) {
+        return operationAnswer(c, false, missingMessage, 400, back);
+      }
+      await store.write(
+        commitMessage,
+        (state) =>
+          addImprovementEntry(
+            state,
+            { place, text, source: "owner", session: VIEW_SESSION },
+            now()
+              .toISOString()
+              .replace(/\.\d{3}Z$/, "Z"),
+          ).event,
+      );
+      return operationAnswer(c, true, notedMessage, 200, back);
+    } catch (err) {
+      return operationAnswer(
+        c,
+        false,
+        err instanceof Error ? err.message : String(err),
+        400,
+        back,
+      );
+    }
+  }
+
+  app.post("/view/:owner/:repo/node/:id/notice", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) {
+      return c.json({ error: resolved.message }, resolved.status);
+    }
+    const id = c.req.param("id");
+    return handleNotice(
+      c,
+      owner,
+      repo,
+      nodePagePath(owner, repo, id),
+      { node: id },
+      (state) => state.nodes.some((n) => n.id === id),
+      `No node ${id}. Nothing was committed.`,
+      `Noted on ${id}.`,
+      `${id}: notice`,
+    );
+  });
+
+  // The decision panel's own notice control (P5-N112, criterion: the
+  // rest of plan criterion 3), wherever a decision's full context is
+  // shown — the node page, the node panel, and the project decisions
+  // shown with no node. A decision already answered carries no form
+  // at all (actions.ts's `decisionNoticeForm`), so the route is never
+  // reached for one; this still checks the decision exists, same as
+  // the node route does.
+  app.post("/view/:owner/:repo/decision/:id/notice", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) {
+      return c.json({ error: resolved.message }, resolved.status);
+    }
+    const id = c.req.param("id");
+    return handleNotice(
+      c,
+      owner,
+      repo,
+      projectPath(owner, repo),
+      { decision: id },
+      (state) => state.decisions.some((d) => d.id === id),
+      `No decision ${id}. Nothing was committed.`,
+      `Noted on ${id}.`,
+      `${id}: notice`,
+    );
+  });
+
+  // A task's own notice control (P5-N112).
+  app.post("/view/:owner/:repo/task/:id/notice", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) {
+      return c.json({ error: resolved.message }, resolved.status);
+    }
+    const id = c.req.param("id");
+    return handleNotice(
+      c,
+      owner,
+      repo,
+      taskPagePath(owner, repo, id),
+      { task: id },
+      (state) => state.tasks.some((t) => t.id === id),
+      `No task ${id}. Nothing was committed.`,
+      `Noted on ${id}.`,
+      `${id}: notice`,
+    );
+  });
+
+  // Every page that names no single node, decision or task of its
+  // own still carries a notice control, its place the page itself
+  // (P5-N112): the plan tree, and the improvement list below.
+  app.post("/view/:owner/:repo/notice", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) {
+      return c.json({ error: resolved.message }, resolved.status);
+    }
+    const pagePath = projectPath(owner, repo);
+    return handleNotice(
+      c,
+      owner,
+      repo,
+      pagePath,
+      { page: pagePath },
+      () => true,
+      "",
+      "Noted on the plan tree.",
+      "notice",
+    );
+  });
+
+  app.post("/view/:owner/:repo/improvements/notice", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) {
+      return c.json({ error: resolved.message }, resolved.status);
+    }
+    const pagePath = improvementsPagePath(owner, repo);
+    return handleNotice(
+      c,
+      owner,
+      repo,
+      pagePath,
+      { page: pagePath },
+      () => true,
+      "",
+      "Noted on the improvement list.",
+      "notice",
+    );
   });
 
   // The operations allowlist (node P2-N234; the specification of
@@ -2413,6 +2665,82 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         false,
         err instanceof Error ? err.message : String(err),
         200,
+        back,
+      );
+    }
+  });
+
+  // The view's own "Fire again" button (node P5-N100, criteria 3 and
+  // 4): the owner's explicit retry of one node and step that still
+  // offers it, never `decideFires`' own candidate order or its
+  // bare-attempt caps — `runFireAgain` (../fire/run.js) bypasses those
+  // entirely, since an owner's press is never a bare attempt to count.
+  // `target` differs from `:id` only for a check child's own `verify`
+  // (the node panel's firing section, ./nodePanel.ts): `:id` is always
+  // the panel node, which is where the browser is sent back to.
+  app.post("/view/:owner/:repo/node/:id/fire-again", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) {
+      return simplePage(
+        c,
+        resolved.status === 500 ? "The view is not configured" : "Not found",
+        resolved.message,
+        resolved.status,
+      );
+    }
+    const id = c.req.param("id");
+    const back = nodePagePath(owner, repo, id);
+    const form = await postedForm(c);
+    const step = formField(form, "step");
+    if (!(STEPS as readonly string[]).includes(step)) {
+      return operationAnswer(
+        c,
+        false,
+        `${JSON.stringify(step)} is not a step. Nothing was fired.`,
+        400,
+        back,
+      );
+    }
+    const target = formField(form, "target") || id;
+    const runtime = fireRuntimeFn(owner, repo);
+    if (!runtime) {
+      return operationAnswer(
+        c,
+        false,
+        "Firing is not configured for this project. Nothing was fired.",
+        400,
+        back,
+      );
+    }
+    const store = projectStoreFn(owner, repo, c);
+    try {
+      const result = await runFireAgain(store, runtime, target, step as Step, {
+        session: VIEW_SESSION,
+      });
+      if (!result.ok) {
+        return operationAnswer(
+          c,
+          false,
+          `${result.reason}. Nothing was fired.`,
+          400,
+          back,
+        );
+      }
+      const message =
+        result.outcome === "fired-session"
+          ? "Fired. A session started."
+          : result.outcome === "fire-429"
+            ? "Fired, but the endpoint answered rate-limited; it will be retried."
+            : "Fired, but no session started.";
+      return operationAnswer(c, true, message, 200, back);
+    } catch (err) {
+      return operationAnswer(
+        c,
+        false,
+        err instanceof Error ? err.message : String(err),
+        400,
         back,
       );
     }
@@ -2689,6 +3017,48 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     return htmlResponse(
       c,
       renderTaskPage(state, task, read.commit, resolved.projects),
+      200,
+    );
+  });
+
+  // The improvement list (P5-N111, criterion 5): the project's open
+  // entries, newest first.
+  app.get("/view/:owner/:repo/improvements", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) {
+      return simplePage(
+        c,
+        resolved.status === 500 ? "The view is not configured" : "Not found",
+        resolved.message,
+        resolved.status,
+      );
+    }
+    const requestedRef = c.req.query("ref") || undefined;
+    const selfPath = improvementsPagePath(owner, repo);
+    const read = await statePage(
+      c,
+      owner,
+      repo,
+      requestedRef,
+      selfPath,
+      resolved.projects,
+    );
+    if (!read.ok) return read.response;
+    const { state } = stateAtPage(read.page.files.get(STATE_PATH)!);
+    if (state === null) {
+      return notFoundPage(
+        c,
+        read.commit,
+        selfPath,
+        `${STATE_PATH} at ${read.page.sha} does not validate; the plan tree lists the problems.`,
+        resolved.projects,
+      );
+    }
+    return htmlResponse(
+      c,
+      renderImprovementsPage(state, read.commit, resolved.projects),
       200,
     );
   });

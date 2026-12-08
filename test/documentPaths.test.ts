@@ -248,6 +248,7 @@ describe("moving a linked document", () => {
       taskId: verifying.structuredContent!.taskId,
       status: "closed",
       summary: "The plan is in the archive.",
+      report: "Checked: the plan document is in the archive at the new path.",
     });
     expect(verified.isError).toBeUndefined();
     expect(verified.structuredContent!.merged).toEqual([PR]);
@@ -294,6 +295,7 @@ describe("moving a linked document", () => {
       taskId: verifying.structuredContent!.taskId,
       status: "closed",
       summary: "Looks right.",
+      report: "Looks right.",
     });
     expect(verified.isError).toBe(true);
     expect(verified.content[0]!.text).toContain(NEW);
@@ -301,7 +303,13 @@ describe("moving a linked document", () => {
       "Nothing was merged or committed",
     );
     expect(pullRequests.merges).toEqual([]);
-    expect(repo.commits).toHaveLength(commits);
+    // One more commit than the refused close's own zero: the
+    // service's own symptom (P5-N113, criterion 6), naming the node,
+    // the step and the time it saw.
+    expect(repo.commits).toHaveLength(commits + 1);
+    expect(stateAtHead(repo).improvements).toMatchObject([
+      { source: "service", place: { node: check } },
+    ]);
 
     // The owner's acceptance runs the same check.
     const accepted = await call(app, "node_update", {

@@ -82,23 +82,47 @@
  * waiting on a dependency, done of total — have no home on this page
  * until a later child gives them one (band 2's "done against total",
  * C4, built by P5-N066): dropped for now, not carried over, per D439.
+ *
+ * Each chip is no longer display-only (node P5-N090): a press opens a
+ * list, under it, of every node the chip counts, by badge, title and
+ * id — the same nodes `statusChips`' own count comes from, so the two
+ * can never disagree. Choosing one (`./appScript.ts`'s own
+ * `[data-chip-select]` handler, never the tree's `[data-select]`)
+ * closes the list, unfolds the node's row in the tree, brings it into
+ * sight, and shows the node in the panel. `.band1`'s own
+ * `overflow:hidden` (above, kept for the row's 40px cap) would clip
+ * the open list, a sibling of band 2 below it, so `./html.ts`'s own
+ * stylesheet lifts it only while a list is open (`:has()`), the same
+ * way `.provenance-body` already escapes it by never giving any
+ * ancestor between itself and band1 a `position` of its own.
  */
 
 import {
   childrenOf,
   classifyAll,
   nodesById,
+  openTaskByNode,
   pausedBy,
   recentlyFinished,
   recentlyFinishedKind,
   shownNodes,
+  verificationStatusOf,
+  VERIFICATION_STATUS_LABEL,
   type Finding,
   type NodeClass,
 } from "../model/check.js";
+import { lineOf } from "../model/loop.js";
+import { sortLineIds } from "../model/lines.js";
 import type { Decision, Node, State } from "../model/schema.js";
 import type { Project } from "../projects.js";
-import { committedLine, decisionForm } from "./actions.js";
+import {
+  committedLine,
+  decisionForm,
+  decisionNoticeForm,
+  pageNoticeForm,
+} from "./actions.js";
 import { renderHighlightsPanel } from "./highlightsPanel.js";
+import { improvementsPagePath } from "./improvementsPage.js";
 import type { PageCommit } from "./html.js";
 import { renderOwnerQueue } from "./nodePanel.js";
 import { renderProgressStrip } from "./progressStrip.js";
@@ -109,10 +133,12 @@ import {
   projectSelect,
   richText,
   sourceLine,
+  viewLink,
 } from "./html.js";
 import {
   changedSinceBasePath,
   childrenBar,
+  classBadge,
   failedWatchesSection,
   GUTTER_MARK_ORDER,
   gutterMark,
@@ -175,7 +201,7 @@ function projectDecision(d: Decision, owner: string, repo: string): string {
   const dflt = d.default
     ? ` <span class="note">Default: ${richSpan(d.default)}</span>`
     : "";
-  return `<li id="${escapeHtml(d.id)}" data-open-decision="${escapeHtml(d.id)}"><span class="id">${escapeHtml(d.id)}</span> ${richSpan(d.question)}${dflt}${decisionForm(d, owner, repo)}</li>`;
+  return `<li id="${escapeHtml(d.id)}" data-open-decision="${escapeHtml(d.id)}"><span class="id">${escapeHtml(d.id)}</span> ${richSpan(d.question)}${dflt}${decisionForm(d, owner, repo)}${decisionNoticeForm(d, owner, repo)}</li>`;
 }
 
 /** Counts over a node's subtree, the node itself included: the four
@@ -437,6 +463,9 @@ function renderTree(
   questioned: Set<string>,
   mode: OpenMode,
   commit: PageCommit,
+  fullState: State,
+  fullById: Map<string, Node>,
+  openTasks: Map<string, string[]>,
 ): string {
   const children = childrenOf(state);
   const byId = nodesById(state);
@@ -449,6 +478,19 @@ function renderTree(
     const cls = classes.get(n.id)!;
     const own = ownBelow(n, classes, openDecisions, quasi);
     const attention = needsAttention(own) ? " attention" : "";
+    // A check child hidden from this filtered `state` still carries
+    // the node's own verification status (node P5-N100, criterion 1):
+    // read against the full, unfiltered state, since "waiting for a
+    // reviewer" is exactly the case `isHiddenCheck` hides.
+    const verifyStatus = verificationStatusOf(
+      n,
+      fullState,
+      fullById,
+      openTasks,
+    );
+    const verifyAttr = verifyStatus
+      ? ` data-verify-status="${escapeHtml(verifyStatus)}" title="${escapeHtml(VERIFICATION_STATUS_LABEL[verifyStatus])}"`
+      : "";
     // Found in tree order by the "next" control (../view/appScript.ts),
     // which needs no other field: the row's own status already says
     // why.
@@ -492,11 +534,11 @@ function renderTree(
       ? ` data-outcome="${escapeHtml(n.outcome)}"`
       : "";
     if (kids.length === 0) {
-      return `<li data-node="${escapeHtml(n.id)}"${attentionAttr}${quasiAttr}${pausedAttr}${afterAttr}${outcomeAttr}><div class="leaf${attention}">${row}</div></li>`;
+      return `<li data-node="${escapeHtml(n.id)}"${attentionAttr}${quasiAttr}${pausedAttr}${afterAttr}${outcomeAttr}${verifyAttr}><div class="leaf${attention}">${row}</div></li>`;
     }
     const open = isOpen(n, depth) ? " open" : "";
     return [
-      `<li data-node="${escapeHtml(n.id)}"${attentionAttr}${quasiAttr}${pausedAttr}${afterAttr}${outcomeAttr}><details${open}><summary class="${attention.trim()}">${row}</summary>`,
+      `<li data-node="${escapeHtml(n.id)}"${attentionAttr}${quasiAttr}${pausedAttr}${afterAttr}${outcomeAttr}${verifyAttr}><details${open}><summary class="${attention.trim()}">${row}</summary>`,
       "<ul>",
       ...kids.map((k) => visit(k, depth + 1)),
       "</ul>",
@@ -511,29 +553,118 @@ function renderTree(
     // fold restoration and scope its `localStorage` keys without a
     // project argument of its own.
     `<ul class="tree" data-tree data-tree-base="${escapeHtml(treeSkeletonPath(commit.owner, commit.repo))}" data-project-path="${escapeHtml(projectPath(commit.owner, commit.repo))}">`,
-    ...state.nodes.filter((n) => n.parent === null).map((n) => visit(n, 0)),
+    ...lineGroupedRows(state, visit),
     "</ul>",
   ].join("\n");
+}
+
+/** A plan line's name and purpose, above that line's roots (P5-N099):
+ * an `<li data-line>` carrying no `data-node`, so it is invisible to
+ * every client behaviour keyed on that attribute (the fold restore,
+ * the shown-of-total count and the selection) — only the search box
+ * (./appScript.ts) reads `data-line` on its own, to hide and restore
+ * a header by the same rule it applies to a row. Lines are shown in
+ * ascending numeric order of the line's number; within a line the
+ * roots keep the state file's own order, unchanged (criteria 8, 9,
+ * 10). A line with no entry in `state.lines` renders its roots as
+ * before, with no header. With no `lines` section at all, roots are
+ * not grouped at all: each stays exactly where it is in the file —
+ * grouping by line, even stably, would move a line's second root next
+ * to its first when the two are not already adjacent. */
+function lineGroupedRows(
+  state: State,
+  visit: (n: Node, depth: number) => string,
+): string[] {
+  const roots = state.nodes.filter((n) => n.parent === null);
+  if (state.lines === undefined) {
+    return roots.map((root) => visit(root, 0));
+  }
+  const rootsByLine = new Map<string, Node[]>();
+  for (const root of roots) {
+    const line = lineOf(root.id);
+    const group = rootsByLine.get(line);
+    if (group) group.push(root);
+    else rootsByLine.set(line, [root]);
+  }
+  // Once the section exists, the lines sort by `state.lineOrder` when
+  // it is given, else ascending (criterion 8, and the owner's further
+  // criterion).
+  const lineIds = sortLineIds([...rootsByLine.keys()], state.lineOrder);
+  const rows: string[] = [];
+  for (const lineId of lineIds) {
+    const entry = state.lines?.[lineId];
+    if (entry) rows.push(lineHeaderRow(lineId, entry));
+    for (const root of rootsByLine.get(lineId)!) rows.push(visit(root, 0));
+  }
+  return rows;
+}
+
+function lineHeaderRow(
+  lineId: string,
+  entry: { name: string; purpose: string },
+): string {
+  return (
+    `<li data-line="${escapeHtml(lineId)}"><div class="line-header">` +
+    `<span class="line-name">${escapeHtml(entry.name)}</span> ` +
+    `<span class="id">(${escapeHtml(lineId)})</span>` +
+    `<span class="line-purpose">${escapeHtml(entry.purpose)}</span>` +
+    `</div></li>`
+  );
+}
+
+/** A status's own nodes, the same filter the chip's count uses (work
+ * nodes only — a check node's own verification or decision already
+ * shows up as its parent work node's class, never the check node's
+ * own, so the list a chip opens is always a row the tree shows). */
+function nodesOfClass(
+  state: State,
+  classes: Map<string, NodeClass>,
+  cls: NodeClass,
+): Node[] {
+  return state.nodes.filter(
+    (n) => n.kind !== "check" && classes.get(n.id) === cls,
+  );
+}
+
+/** One chip's dropdown (node P5-N090, criteria 1 to 3): every node it
+ * counts, by badge, title and id; `data-chip-select`, picked up by
+ * `./appScript.ts`'s own handler, not the tree's `[data-select]`, so a
+ * choice can close the list and unfold + scroll the node's row before
+ * selecting it, rather than just select it as a dependency link does. */
+function chipList(
+  status: string,
+  nodes: readonly Node[],
+  classes: Map<string, NodeClass>,
+): string {
+  const items = nodes
+    .map(
+      (n) =>
+        `<li><button type="button" class="linklike" data-chip-select="${escapeHtml(n.id)}">${classBadge(classes.get(n.id)!)} ${escapeHtml(n.title)} <span class="id">${escapeHtml(n.id)}</span></button></li>`,
+    )
+    .join("");
+  return `<ul class="chip-list" id="chip-list-${status}" data-chip-list="${status}" hidden>${items}</ul>`;
 }
 
 /** Band 1's status chips: one per status that can need action, each
  * carrying the same `data-count-*` attribute the old counts line used
  * (the specification's contract: existing attributes keep their
- * names). Filtering the tree on a click is the contract's own
- * description; no child's criteria ask for it yet, so this chip is
- * display-only until one does. */
+ * names), and now each opening its own dropdown list (node P5-N090)
+ * rather than sitting display-only. */
 function statusChips(state: State, classes: Map<string, NodeClass>): string {
-  const count = (c: NodeClass): number =>
-    state.nodes.filter((n) => n.kind !== "check" && classes.get(n.id) === c)
-      .length;
   const chip = (
     status: string,
     attr: string,
     cls: NodeClass,
     label: string,
   ): string => {
-    const n = count(cls);
-    return `<button type="button" class="chip" data-chip="${status}" ${attr}="${n}">${n} ${label}</button>`;
+    const nodes = nodesOfClass(state, classes, cls);
+    const n = nodes.length;
+    return [
+      '<div class="chip-wrap" data-chip-wrap>',
+      `<button type="button" class="chip" data-chip="${status}" ${attr}="${n}" aria-expanded="false" aria-controls="chip-list-${status}">${n} ${label}</button>`,
+      chipList(status, nodes, classes),
+      "</div>",
+    ].join("");
   };
   return [
     '<div class="chips" data-chips>',
@@ -548,7 +679,12 @@ function statusChips(state: State, classes: Map<string, NodeClass>): string {
 /** Band 1's collapsed provenance control (criterion 7): the
  * repository, the full commit, the requested ref, the fetch time and
  * the source line's authority sentence appear only once it is opened;
- * closed, only this summary line shows. */
+ * closed, only this summary line shows. The page's own notice control
+ * (P5-N112) rides inside the same body, at no height cost of its own:
+ * the landing page's height is fixed (node P5-N063), so a control with
+ * a summary line of its own would cost it a node row, the same as the
+ * section every other page carries (./actions.ts's `pageNoticeForm`,
+ * never `pageNoticeSection` here). */
 function provenanceControl(commit: PageCommit, selfPath: string): string {
   const ref = commit.requestedRef ?? commit.resolvedRef;
   const sha7 = commit.sha.slice(0, 7);
@@ -558,6 +694,7 @@ function provenanceControl(commit: PageCommit, selfPath: string): string {
     '<div class="provenance-body">',
     pageHeader(commit, selfPath),
     sourceLine(commit, commit.sha),
+    pageNoticeForm(selfPath),
     "</div>",
     "</details>",
   ].join("\n");
@@ -592,12 +729,19 @@ function bandTwo(
   state: State,
   classes: Map<string, NodeClass>,
   nowMs: number,
+  commit: PageCommit,
 ): string {
+  const open = state.improvements?.length ?? 0;
+  const improvementsHref = viewLink(
+    improvementsPagePath(commit.owner, commit.repo),
+    commit.requestedRef,
+  );
   return [
     '<div class="band2" data-band="progress">',
     renderProgressStrip(state, classes, nowMs),
     '<div class="progress-right">',
     renderHighlightsPanel(state, classes, nowMs),
+    `<p class="note" data-improvements-link><a href="${escapeHtml(improvementsHref)}">Improvements${open > 0 ? ` (${open})` : ""}</a></p>`,
     "</div>",
     "</div>",
   ].join("");
@@ -733,7 +877,7 @@ export function renderTreePage(
   );
   const body: string[] = [
     bandOne(state, classes, commit, projects, selfPath),
-    bandTwo(state, classes, nowMs),
+    bandTwo(state, classes, nowMs, commit),
     failedWatchesSection(failedWatches, commit),
     '<main class="band3" data-band="work">',
     `<h1 class="visually-hidden">${escapeHtml(title)}</h1>`,
@@ -742,7 +886,18 @@ export function renderTreePage(
     '<div class="split">',
     "<section data-plan>",
     searchRow(totalAttention, shownDefault, state.nodes.length),
-    renderTree(state, classes, openDecisions, quasi, questioned, mode, commit),
+    renderTree(
+      state,
+      classes,
+      openDecisions,
+      quasi,
+      questioned,
+      mode,
+      commit,
+      read.state,
+      fullById,
+      openTaskByNode(read.state),
+    ),
     searchIndexAttr(read.state, fullById),
     problemsSection(read.findings),
     "</section>",

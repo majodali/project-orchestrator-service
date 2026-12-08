@@ -76,6 +76,36 @@ export class DynamoVersionTable implements VersionTable {
     }
   }
 
+  async takePending(
+    project: string,
+    expected: number,
+    next: { version: number; key: string },
+  ): Promise<void> {
+    try {
+      await this.client.send(
+        new UpdateItemCommand({
+          TableName: this.tableName,
+          Key: { project: { S: project } },
+          UpdateExpression: "SET version = :v, currentKey = :k",
+          ConditionExpression:
+            expected === 0
+              ? "attribute_not_exists(version)"
+              : "version = :expected",
+          ExpressionAttributeValues: {
+            ":v": { N: String(next.version) },
+            ":k": { S: next.key },
+            ...(expected === 0 ? {} : { ":expected": { N: String(expected) } }),
+          },
+        }),
+      );
+    } catch (err) {
+      if (err instanceof ConditionalCheckFailedException) {
+        throw new HeldStateConflictError(project, expected);
+      }
+      throw err;
+    }
+  }
+
   async markMirrored(
     project: string,
     version: number,

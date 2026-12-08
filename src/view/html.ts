@@ -180,6 +180,14 @@ export const PAGE_CSS = [
   "[data-shown-count]{margin:0;font-size:13px;color:var(--muted)}",
   "li[data-node][data-search-hidden]{display:none}",
   "li[data-node][data-search-dim]>summary,li[data-node][data-search-dim]>.leaf{opacity:.5}",
+  // A plan line's name and purpose, above that line's roots (node
+  // P5-N099): server-rendered chrome, not a node — no fold, no
+  // selection, no "n of m shown" count, only the same hidden flag a
+  // row carries, which the search applies by the same rule.
+  "li[data-line]{padding:6px 10px}",
+  "li[data-line] .line-name{font-weight:600}",
+  "li[data-line] .line-purpose{display:block;color:var(--muted);font-size:13px;margin-top:2px}",
+  "li[data-line][data-search-hidden]{display:none}",
   "mark{background:color-mix(in srgb,var(--owner) 40%,transparent);color:inherit;border-radius:2px}",
   "[data-attention-control]{margin:0 0 10px}",
   "[data-next-attention]{font-size:14px;padding:6px 12px}",
@@ -209,6 +217,12 @@ export const PAGE_CSS = [
   "table.tasks td:nth-child(6),table.tasks td:nth-child(7),table.tasks th:nth-child(7){overflow-wrap:anywhere}",
   "table.tasks td:nth-child(6){white-space:normal}",
   "table.tasks td:nth-child(7){white-space:pre-wrap}",
+  // The criteria table (node P5-N091, "The table"): the number column
+  // never wraps; the text column does, with `overflow-wrap:anywhere`
+  // so a criterion with no space in it — the longest today is 560
+  // characters, on P2-N218 — still cannot push the page sideways.
+  "table.criteria td:first-child{white-space:nowrap}",
+  "table.criteria td:last-child{overflow-wrap:anywhere}",
   "form p{margin:0 0 10px}",
   "form.decide{margin:8px 0 2px;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--soft);font-size:14px}",
   "form.decide p{margin:6px 0 0}",
@@ -293,6 +307,24 @@ export const PAGE_CSS = [
   ".progress-right .highlights{margin:0}",
   ".chips{display:flex;flex-wrap:nowrap;gap:6px}",
   ".chip{font-size:12px;padding:2px 9px;border-radius:12px}",
+  // The chip's own dropdown (node P5-N090): `.chip-wrap`'s own
+  // `position:relative` sits the list directly under its own chip,
+  // which would otherwise be clipped by band1's `overflow:hidden`
+  // (unlike `.provenance-body` below, whose containing block escapes
+  // band1 entirely) — so `.band1:has(...)` further down lifts that
+  // clipping only while a list is actually open, past band1's 40px cap.
+  ".chip-wrap{position:relative}",
+  ".chip-list{position:absolute;top:100%;left:0;z-index:2;margin:4px 0 0;padding:4px 0;list-style:none;background:var(--card);border:1px solid var(--line);border-radius:8px;max-height:min(320px,70vh);overflow:auto;min-width:200px;max-width:min(320px,calc(100vw - 24px))}",
+  // A chip past the middle of a narrow viewport opens a list that
+  // would run past the right edge anchored at `left:0`; appScript.ts
+  // measures that at open and adds this class instead of a style
+  // attribute, which the CSP above would block (criterion 4, phone
+  // width).
+  ".chip-list.chip-list--flip{left:auto;right:0}",
+  ".chip-list[hidden]{display:none}",
+  ".chip-list li{padding:0}",
+  ".chip-list button.linklike{display:block;width:100%;text-align:left;padding:6px 10px;white-space:normal}",
+  ".band1:has(.chip-list:not([hidden])){overflow:visible}",
   ".provenance{font-size:12px;color:var(--muted);margin-left:auto}",
   ".provenance summary{cursor:pointer;list-style:none}",
   ".provenance summary::-webkit-details-marker{display:none}",

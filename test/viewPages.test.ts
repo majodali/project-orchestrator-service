@@ -240,6 +240,16 @@ describe("the tree page", () => {
     expect(controlAt).toBeLessThan(html.indexOf("data-tree", controlAt));
   });
 
+  it("carries the notice control beside a project decision's own form (P5-N112)", async () => {
+    const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
+    const rowStart = html.indexOf('data-open-decision="D002"');
+    const row = html.slice(rowStart, html.indexOf("</li>", rowStart));
+    expect(row).toContain('data-decision-notice="D002"');
+    expect(row).toContain(
+      `action="/view/${OWNER}/${REPO}/decision/D002/notice"`,
+    );
+  });
+
   it("offers the control that moves to the next node that needs the owner, counted and enabled when something does", async () => {
     const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
     // Two gated and one open decision on a node below: three nodes
@@ -600,6 +610,10 @@ describe("the tree page", () => {
     const repo = sampleRepo();
     const state = sampleState();
     state.nodes[1]!.outcome = null; // a done node with no outcome: invariant 4
+    state.lines = {
+      P1: { name: "The first line", purpose: "x" },
+      P2: { name: "The second line", purpose: "y" },
+    };
     repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
     const { html } = await get(appOver(repo), `/view/${OWNER}/${REPO}`);
     expect(all(html, "data-problem")).toEqual([
@@ -703,6 +717,12 @@ describe("the tree page", () => {
     expect(html).toContain(
       `<input type="hidden" name="repository" value="${WATCH_REPO}">`,
     );
+  });
+
+  it("carries its own notice control, its place the tree page itself (P5-N112)", async () => {
+    const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
+    expect(html).toContain(`data-page-notice="/view/${OWNER}/${REPO}"`);
+    expect(html).toContain(`action="/view/${OWNER}/${REPO}/notice"`);
   });
 });
 
@@ -1400,6 +1420,108 @@ describe("the node page", () => {
     );
     expect(answered).not.toContain("data-merge-watch-failures");
   });
+
+  it("carries the notice control beside an open decision's own form, and none on a closed one (P5-N112)", async () => {
+    const { html: open } = await get(
+      appOver(sampleRepo()),
+      `/view/${OWNER}/${REPO}/node/P1-N003`,
+    );
+    const openStart = open.indexOf('data-decision="D001"');
+    const openRow = open.slice(openStart, open.indexOf("</li>", openStart));
+    expect(openRow).toContain('data-decision-notice="D001"');
+    expect(openRow).toContain(
+      `action="/view/${OWNER}/${REPO}/decision/D001/notice"`,
+    );
+
+    const { html: closed } = await get(
+      appOver(sampleRepo()),
+      `/view/${OWNER}/${REPO}/node/P1-N002`,
+    );
+    const closedStart = closed.indexOf('data-decision="RU-001"');
+    const closedRow = closed.slice(
+      closedStart,
+      closed.indexOf("</li>", closedStart),
+    );
+    expect(closedRow).not.toContain("data-decision-notice");
+  });
+
+  it("links every review round, newest first, on the verified node's page and on its check node's own (P6-N052, criterion 8)", async () => {
+    const state = sampleState();
+    state.nodes.push(
+      node({
+        id: "P1-N900",
+        title: "A reworked part",
+        stage: "verifying",
+        parent: "P1-N001",
+      }),
+      node({
+        id: "P1-N901",
+        title: "Verification of A reworked part",
+        kind: "check",
+        stage: "specified",
+        parent: "P1-N900",
+        outcome: "P1-N900 is verified against its outcome.",
+      }),
+    );
+    state.tasks.push(
+      task({
+        id: "T900",
+        node: "P1-N901",
+        step: "verify",
+        status: "blocked",
+        closed: "2026-10-29T10:00:00Z",
+      }),
+      task({
+        id: "T901",
+        node: "P1-N901",
+        step: "verify",
+        status: "closed",
+        closed: "2026-10-30T10:00:00Z",
+      }),
+    );
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+
+    const { html: parentHtml } = await get(
+      appOver(repo),
+      `/view/${OWNER}/${REPO}/node/P1-N900`,
+    );
+    const rounds = all(parentHtml, "data-review-round");
+    expect(rounds).toEqual([
+      expect.stringContaining("round 2"),
+      expect.stringContaining("round 1"),
+    ]);
+    expect(rounds[0]).toContain("T901");
+    expect(rounds[0]).toContain("closed");
+    expect(rounds[0]).toContain("2026-10-30");
+    expect(rounds[1]).toContain("T900");
+    expect(rounds[1]).toContain("blocked");
+    expect(parentHtml).toContain(
+      `/blob/${SHA_A}/orchestration/reviews/P1-N900/2-T901.md`,
+    );
+    expect(parentHtml).toContain(
+      `/blob/${SHA_A}/orchestration/reviews/P1-N900/1-T900.md`,
+    );
+
+    const { html: checkHtml } = await get(
+      appOver(repo),
+      `/view/${OWNER}/${REPO}/node/P1-N901`,
+    );
+    expect(all(checkHtml, "data-review-round")).toHaveLength(2);
+    expect(checkHtml).toContain(
+      `/blob/${SHA_A}/orchestration/reviews/P1-N900/2-T901.md`,
+    );
+  });
+
+  it("shows no review round for a check node that has not been verified yet", async () => {
+    const { html } = await get(
+      appOver(sampleRepo()),
+      `/view/${OWNER}/${REPO}/node/P1-N003`,
+    );
+    expect(html).toContain("No review round yet.");
+    expect(all(html, "data-review-round")).toEqual([]);
+  });
 });
 
 describe("the task page", () => {
@@ -1427,6 +1549,15 @@ describe("the task page", () => {
       `/view/${OWNER}/${REPO}/task/T999`,
     );
     expect(res.status).toBe(404);
+  });
+
+  it("carries its own notice control (P5-N112)", async () => {
+    const { html } = await get(
+      appOver(sampleRepo()),
+      `/view/${OWNER}/${REPO}/task/T003`,
+    );
+    expect(html).toContain('data-task-notice="T003"');
+    expect(html).toContain(`action="/view/${OWNER}/${REPO}/task/T003/notice"`);
   });
 
   it("links the session field when it names a Claude session (X7)", async () => {
@@ -1530,7 +1661,7 @@ describe("the project select, with one project (node P5-N048, criteria 1-2)", ()
 });
 
 describe("over the coordinating repository's state file at d4cbb7e", () => {
-  it("renders the tree with 57 nodes, one gated node, no open decision, and no problem", async () => {
+  it("renders the tree with 57 nodes, one gated node, no open decision, and no violation", async () => {
     const { res, html } = await get(
       appOver(repositoryd4cbb7e()),
       `/view/${OWNER}/${REPO}`,
@@ -1542,7 +1673,14 @@ describe("over the coordinating repository's state file at d4cbb7e", () => {
     ).toHaveLength(57);
     expect(html).toContain('data-count-owner="1"');
     expect(html).not.toContain("data-open-decision");
-    expect(html).not.toContain("data-problems");
+    // This fixture predates plan lines (P5-N099): its three lines (P1,
+    // P2, P3) have no entry yet, each a warning under invariant 17,
+    // never a violation.
+    expect(all(html, "data-problem")).toEqual([
+      expect.stringContaining("warning, invariant 17, P1:"),
+      expect.stringContaining("warning, invariant 17, P2:"),
+      expect.stringContaining("warning, invariant 17, P3:"),
+    ]);
   });
 
   it("renders the node page of P2-N021 and the task page of T094", async () => {

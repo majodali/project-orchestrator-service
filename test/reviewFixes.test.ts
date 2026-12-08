@@ -58,6 +58,7 @@ function plan(): State {
     ],
     tasks: [],
     decisions: [],
+    lines: { P1: { name: "The founding line", purpose: "Everything here." } },
   };
 }
 
@@ -159,6 +160,7 @@ describe("a failed verification", () => {
       taskId: "T002",
       status: "blocked",
       summary: "Criterion 3 is not met.",
+      report: "Criterion 3 is not met.",
     });
     expect(failed.structuredContent!.stop).toBeNull();
     const s = stateAtHead(repo);
@@ -203,6 +205,7 @@ describe("a failed verification", () => {
       taskId: "T002",
       status: "needs-judgment",
       summary: "The criterion can be read two ways.",
+      report: "The criterion can be read two ways.",
     });
     const s = stateAtHead(repo);
     expect(s.nodes.find((n) => n.id === "P1-N003")!.hold?.kind).toBe("gated");
@@ -284,6 +287,7 @@ describe("a question asked at a close", () => {
       taskId: "T002",
       status: "closed",
       summary: "Verified.",
+      report: "Checked every criterion by hand.",
       asks: [{ question: "Reword the note later?", default: "yes" }],
     });
     expect(closed.structuredContent!.decisionsOpened).toEqual(["D001"]);
@@ -315,6 +319,7 @@ describe("commits on a pull request after its task closed", () => {
       taskId: "T002",
       status: "closed",
       summary: "Verified.",
+      report: "Checked every criterion by hand.",
     });
     expect(refused.isError).toBe(true);
     expect(refused.content[0]!.text).toContain(
@@ -326,6 +331,7 @@ describe("commits on a pull request after its task closed", () => {
       taskId: "T002",
       status: "blocked",
       summary: "Commits after T001 closed belong to no task.",
+      report: "Commits after T001 closed belong to no task.",
     });
     await call(app, "task_open", { nodeId: "P1-N002", step: "execute" });
     await call(app, "task_close", {
@@ -342,6 +348,7 @@ describe("commits on a pull request after its task closed", () => {
       taskId: "T004",
       status: "closed",
       summary: "Verified.",
+      report: "Checked every criterion by hand.",
     });
     expect(verified.isError).toBeFalsy();
     expect(verified.structuredContent!.merged).toEqual([PR]);
@@ -553,6 +560,7 @@ describe("a verify claim's pull requests (P2-N087)", () => {
         task({ id: "T002", node: "P1-N002", pr: SECOND_PR }),
       ],
       decisions: [],
+      lines: { P1: { name: "The founding line", purpose: "Everything here." } },
     };
     expect(checkState(state).findings).toEqual([]);
     const repo = repoWith(state);

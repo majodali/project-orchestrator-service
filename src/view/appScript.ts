@@ -170,6 +170,17 @@
  * server's own default fold starts from, for a script-less or
  * first-paint page.
  *
+ * Band 1's status chips (`[data-chip]`, node P5-N090): a click opens
+ * the chip's own `[data-chip-list]`, naming every node it counts; a
+ * second click, or a press anywhere outside every open one, closes
+ * it. Choosing a node in the list (`[data-chip-select]`, distinct from
+ * the tree's own `[data-select]`) closes the list, then does what
+ * `[data-next-attention]` does for its own target: unfolds the node's
+ * row's ancestors, scrolls it into view and selects it in the panel —
+ * never just `selectNode` alone, since the chosen node need not be the
+ * one already on screen the way a dependency link's own target
+ * usually is.
+ *
  * Without this script a node's title is a plain `<a>` and navigates
  * to the node page; the panel itself is never fetched, so it and its
  * dependency links do not appear, `[data-next-attention]` does
@@ -529,7 +540,9 @@ export const VIEW_APP_SCRIPT = `(function () {
   var activeSearchTerm = "";
 
   /** Reverts every row's hidden, dimmed and marked state to plain
-   * (the search box cleared). */
+   * (the search box cleared). A plan line's header (P5-N099) carries
+   * no title or identifier to unhighlight, only the same hidden flag
+   * a row carries. */
   function clearSearchMarks() {
     var rows = document.querySelectorAll("li[data-node]");
     for (var i = 0; i < rows.length; i++) {
@@ -539,6 +552,33 @@ export const VIEW_APP_SCRIPT = `(function () {
       if (title) setHighlighted(title, "");
       var idEl = rows[i].querySelector("[data-node-id]");
       if (idEl) setHighlighted(idEl, "");
+    }
+    var headers = document.querySelectorAll("li[data-line]");
+    for (var h = 0; h < headers.length; h++) {
+      headers[h].removeAttribute("data-search-hidden");
+    }
+  }
+
+  /** Hides a plan line's header (P5-N099) exactly when none of the
+   * roots between it and the next header (or the end of the tree) is
+   * left visible — the same rule the search applies to a row, so no
+   * header stands over a line with no visible root (criterion 3 of
+   * the refinements). */
+  function applySearchToLineHeaders() {
+    var headers = document.querySelectorAll("ul.tree>li[data-line]");
+    for (var i = 0; i < headers.length; i++) {
+      var header = headers[i];
+      var visible = false;
+      var sibling = header.nextElementSibling;
+      while (sibling && !sibling.hasAttribute("data-line")) {
+        if (!sibling.hasAttribute("data-search-hidden")) {
+          visible = true;
+          break;
+        }
+        sibling = sibling.nextElementSibling;
+      }
+      if (visible) header.removeAttribute("data-search-hidden");
+      else header.setAttribute("data-search-hidden", "");
     }
   }
 
@@ -606,6 +646,7 @@ export const VIEW_APP_SCRIPT = `(function () {
       var idEl = row.querySelector("[data-node-id]");
       if (idEl) setHighlighted(idEl, isSelf ? term : "");
     }
+    applySearchToLineHeaders();
     // Every row left visible has its own \`<details>\` opened, so the
     // path to any match needs no fold of the owner's own (criteria 1
     // and 2); a hidden row's fold does not matter, left as it is.
@@ -946,9 +987,66 @@ export const VIEW_APP_SCRIPT = `(function () {
     target.scrollIntoView({ block: "center" });
   }
 
+  /** Band 1's status chips (node P5-N090): each one's own dropdown,
+   * closed by hiding its \`[data-chip-list]\` and clearing its button's
+   * \`aria-expanded\` — never by touching CSS, which the page's
+   * Content-Security-Policy would block as an inline style. */
+  function closeChipList(list) {
+    if (!list || list.hasAttribute("hidden")) return;
+    list.setAttribute("hidden", "");
+    var wrap = list.closest("[data-chip-wrap]");
+    var button = wrap ? wrap.querySelector("[data-chip]") : null;
+    if (button) button.setAttribute("aria-expanded", "false");
+  }
+
+  /** Closes every open chip list except \`keep\` (its own, left alone
+   * while it opens or while a choice inside it is being handled) — how
+   * a press outside every one of them closes it (criterion 4), and how
+   * opening one closes any other already open. */
+  function closeOtherChipLists(keep) {
+    var lists = document.querySelectorAll("[data-chip-list]");
+    for (var i = 0; i < lists.length; i++) {
+      if (lists[i] !== keep) closeChipList(lists[i]);
+    }
+  }
+
+  /** Flips a just-opened list from its default \`left:0\` to anchor on
+   * the chip's own right edge instead, when \`left:0\` would run the
+   * list past the viewport's right edge — a narrow phone screen, a
+   * chip past the middle of band 1 (criterion 4). A class, never a
+   * style attribute, which the page's CSP would block. */
+  function positionChipList(list) {
+    list.classList.remove("chip-list--flip");
+    var vw = document.documentElement.clientWidth || window.innerWidth;
+    if (list.getBoundingClientRect().right > vw) {
+      list.classList.add("chip-list--flip");
+    }
+  }
+
+  function toggleChipList(button) {
+    var wrap = button.closest("[data-chip-wrap]");
+    var list = wrap ? wrap.querySelector("[data-chip-list]") : null;
+    if (!list) return;
+    if (list.hasAttribute("hidden")) {
+      closeOtherChipLists(list);
+      list.removeAttribute("hidden");
+      positionChipList(list);
+      button.setAttribute("aria-expanded", "true");
+    } else {
+      closeChipList(list);
+    }
+  }
+
   document.addEventListener("click", function (ev) {
     var target = ev.target;
     if (!target || typeof target.closest !== "function") return;
+    // A press outside every open chip list closes all of them
+    // (criterion 4); a press inside one, or on its own chip, leaves
+    // that one for the branches below to decide.
+    var ownWrap = target.closest("[data-chip-wrap]");
+    closeOtherChipLists(
+      ownWrap ? ownWrap.querySelector("[data-chip-list]") : null,
+    );
     if (target.closest("[data-panel-close]")) {
       ev.preventDefault();
       closePanel();
@@ -962,6 +1060,25 @@ export const VIEW_APP_SCRIPT = `(function () {
     if (target.closest("[data-collapse-all]")) {
       ev.preventDefault();
       collapseAll();
+      return;
+    }
+    var chip = target.closest("[data-chip]");
+    if (chip) {
+      ev.preventDefault();
+      toggleChipList(chip);
+      return;
+    }
+    var chipChoice = target.closest("[data-chip-select]");
+    if (chipChoice && panelContainer()) {
+      ev.preventDefault();
+      closeChipList(chipChoice.closest("[data-chip-list]"));
+      var id = chipChoice.getAttribute("data-chip-select");
+      var row = document.querySelector('li[data-node="' + id + '"]');
+      if (row) {
+        unfoldTo(row);
+        row.scrollIntoView({ block: "center" });
+      }
+      selectNode(id);
       return;
     }
     var selector = target.closest("[data-select]");
@@ -1125,6 +1242,32 @@ export const VIEW_APP_SCRIPT = `(function () {
     }
   }
 
+  // Node P5-N100, criterion 1: the plain word a fresh render would
+  // carry in the row's own title attribute, mirroring
+  // ../model/check.js's VERIFICATION_STATUS_LABEL.
+  var VERIFY_STATUS_LABEL = {
+    waiting: "waiting for a reviewer",
+    reviewing: "being reviewed",
+    failed: "failed",
+    passed: "passed",
+  };
+
+  /** This row's own "data-verify-status" and its plain-word title
+   * (node P5-N100, criterion 1), kept in step with a fresh render's
+   * own attribute; removed once the skeleton answers none. */
+  function patchVerifyStatus(row, n) {
+    if (n.verifyStatus) {
+      row.setAttribute("data-verify-status", n.verifyStatus);
+      row.setAttribute(
+        "title",
+        VERIFY_STATUS_LABEL[n.verifyStatus] || n.verifyStatus,
+      );
+    } else {
+      row.removeAttribute("data-verify-status");
+      row.removeAttribute("title");
+    }
+  }
+
   /** Patches one row's always-present fields (mark, title) from its
    * skeleton entry, together with the marks the owner's attention and
    * D222's quasi-status depend on, and its own decision count
@@ -1140,6 +1283,7 @@ export const VIEW_APP_SCRIPT = `(function () {
     patchOwnQuasi(row, n);
     patchDecisionCount(row, n);
     patchAttention(row, n);
+    patchVerifyStatus(row, n);
   }
 
   /** Fetches the skeleton and patches the rendered rows against it in

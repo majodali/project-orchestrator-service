@@ -16,6 +16,11 @@ import {
 } from "./fences.js";
 import { boundAcceptanceOutput } from "./acceptanceOutput.js";
 import {
+  renderReviewFile,
+  reviewFilePath,
+  reviewRoundsOf,
+} from "./reviewFile.js";
+import {
   lastCloseTimestamp,
   type FiredLine,
   type FiredSessionLine,
@@ -24,17 +29,28 @@ import { NotFoundError, type WriteEvent } from "./store.js";
 import { parsePullRequestRef } from "../planRegister/pullRequests.js";
 import {
   ACCEPTANCE_OUTPUT_MAX_CHARS,
+  REPORT_MAX_CHARS,
   SUMMARY_MAX_WORDS,
+  TOOL_POINTS,
   type AcceptanceCheck,
   type AcceptanceRecord,
   type CostSource,
   type Decision,
+  type FindingEntry,
+  type ImprovementAbout,
+  type ImprovementEntry,
+  type ImprovementFrom,
+  type ImprovementPlace,
+  type ImprovementSource,
   type Node,
   type State,
   type Step,
   type Task,
   type TaskStatus,
   type Taken,
+  type ToolPoint,
+  type ToolRunResult,
+  type Tools,
 } from "./schema.js";
 
 /** A task open longer than this is closed as stale by `task_next`. */
@@ -191,6 +207,70 @@ export function deferredCauses(
  * refusal can both read it (P6-N008, criterion 9). */
 export function deferredReason(causes: readonly string[]): string {
   return `held for: ${causes.join("; ")}`;
+}
+
+/** The project's own default tools, one list per point (docs/plans/
+ * p6-n007-tool-points-on-a-node.md, The field). */
+export type ToolsSettings = Readonly<Record<ToolPoint, readonly string[]>>;
+
+export const EMPTY_TOOLS_SETTINGS: ToolsSettings = {
+  beforeClose: [],
+  atVerify: [],
+  afterMerge: [],
+};
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function workflowNamesOrEmpty(value: unknown): readonly string[] {
+  if (!Array.isArray(value) || value.length === 0) return [];
+  if (!value.every((v) => typeof v === "string" && v.length > 0)) return [];
+  return value;
+}
+
+/** `orchestration/orchestrator.json`'s own `tools` section (P6-N007,
+ * child A1, criterion 5), read the same way `src/fire/settings.ts`,
+ * `src/watch/settings.ts`, `src/triager/settings.ts` and
+ * `src/measure/settings.ts` read their own sections of the same
+ * file: absent, malformed, or wrongly typed all parse to the empty
+ * defaults. Never throws: a malformed settings file leaves every
+ * point without a project default rather than failing the write that
+ * read it. */
+export function parseToolsSettings(text: string | null): ToolsSettings {
+  if (text === null) return EMPTY_TOOLS_SETTINGS;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return EMPTY_TOOLS_SETTINGS;
+  }
+  if (!isPlainObject(raw) || !isPlainObject(raw.tools)) {
+    return EMPTY_TOOLS_SETTINGS;
+  }
+  const tools = raw.tools;
+  const out: Record<string, readonly string[]> = {};
+  for (const point of TOOL_POINTS)
+    out[point] = workflowNamesOrEmpty(tools[point]);
+  return out as ToolsSettings;
+}
+
+/** A tool point's effective list for a node (docs/plans/
+ * p6-n007-tool-points-on-a-node.md, The field): the node's own list
+ * when it gives that point, else the project's section for it, else
+ * empty, point by point — as `effectiveMergeRule` reads the merge
+ * rule's own setting. A point the node gives empty takes no project
+ * default. Pure, so every seam that starts a tool (A2, A3, A4) calls
+ * it with no I/O of its own; a caller that has not read the settings
+ * leaves `settings` out and gets only the node's own list. */
+export function effectiveTools(
+  node: Node,
+  point: ToolPoint,
+  settings?: ToolsSettings,
+): readonly string[] {
+  const nodeList = node.tools?.[point];
+  if (nodeList !== undefined) return nodeList;
+  return settings?.[point] ?? [];
 }
 
 /**
@@ -372,7 +452,10 @@ export function staleTasks(state: State, now: Date): Task[] {
   );
 }
 
-/** Closes the stale tasks at `now`; returns their identifiers. */
+/** Closes the stale tasks at `now`; returns their identifiers. Each
+ * closing is also one of the service's own symptoms (P5-N113,
+ * criterion 6): an entry naming the node, the step and the time it
+ * saw, in the same commit as the close itself. */
 export function closeStale(
   state: State,
   now: Date,
@@ -385,6 +468,16 @@ export function closeStale(
     t.status = "stale";
     t.closed = timestamp;
     ids.push(t.id);
+    addImprovementEntry(
+      state,
+      {
+        place: { node: t.node },
+        text: `${t.id} on ${t.node} (${t.step}) closed stale at ${timestamp}: open past the ${TASK_TIME_LIMIT_HOURS}-hour limit.`,
+        source: "service",
+        session: "service",
+      },
+      timestamp,
+    );
   }
   return ids;
 }
@@ -434,6 +527,18 @@ export function nextDecisionId(state: State): string {
     state.decisions.map((x) => x.id),
   );
   return `D${String(n + 1).padStart(3, "0")}`;
+}
+
+/** The next improvement entry identifier, `IE-1` upward (P5-N111,
+ * criterion 1): never padded, as the plan's own example writes it. */
+export function nextImprovementId(state: State): string {
+  const n = highest(
+    state,
+    "IE",
+    /^IE-(\d+)$/,
+    (state.improvements ?? []).map((x) => x.id),
+  );
+  return `IE-${n + 1}`;
 }
 
 /** Records removed identifiers' numbers, so none is minted again. */
@@ -708,8 +813,10 @@ export function scopeOf(node: Node): string {
     repository: node.repository,
     fence: node.fence ?? null,
     acceptanceCheck: node.acceptanceCheck ?? null,
+    tools: node.tools ?? null,
     after: node.after,
     docs: node.docs,
+    criteria: node.criteria ?? null,
   });
 }
 
@@ -901,6 +1008,14 @@ export interface CloseInput {
    * nothing committed unless every path is provably disjoint from the
    * node's fence. */
   acceptanceCheck?: AcceptanceCheck | null;
+  /** What a `plan` or `specify` step closing `closed` delivers as the
+   * node's criteria (docs/specs/p5-n092-criterion-status.md, The
+   * field), as it delivers `docs`, `fence` and `next`. */
+  criteria?: Node["criteria"];
+  /** The node's custom tools, delivered at a `specify` step's close
+   * with status `closed`, as `fence`, `docs` and `next` are (P6-N007,
+   * child A1): null, or an object of the three tool points. */
+  tools?: Tools | null;
   session?: string;
   /** The files or the report this task showcases (P5-N056): titles
    * and paths only, checked against the pull request's tree by the
@@ -912,6 +1027,13 @@ export interface CloseInput {
    * cannot do — this records whatever it is given and refuses only
    * the step. */
   findings?: Task["findings"];
+  /** Friction the closing session saw, at most `FAULT_MAX_ENTRIES`
+   * entries shaped as `findings` is (P5-N111, criterion 4): never
+   * stored on the task — each becomes one improvement entry on the
+   * task's node, `source: "session"`, in this same commit. On every
+   * step and every status; absent or empty is accepted and counted as
+   * none. */
+  faults?: FindingEntry[];
   /** What a verify close's command ran (P6-N006, child A2): refused,
    * on a `closed` close of a node with an `acceptanceCheck`, when
    * absent or when `command` is not character-identical to it; its
@@ -919,6 +1041,30 @@ export interface CloseInput {
    * outright over `ACCEPTANCE_OUTPUT_MAX_CHARS`. Refused on any step
    * but `verify`. Needs no I/O, so this runs the whole check itself. */
   acceptance?: AcceptanceRecord;
+  /** Each effective `atVerify` tool's result (P6-N007, child A3,
+   * criteria 4, 5 and 9): read by the caller through A2's own module
+   * before this runs (this needs no I/O), and recorded on the task
+   * whichever way a verdict falls (D610) — never refused, and never
+   * checked against the step here beyond where it is applied below.
+   * Refused on any step but `verify`, as `findings` and `acceptance`
+   * are. */
+  toolRuns?: ToolRunResult[];
+  /** The review round's full text (P6-N052): required at a verify
+   * close's `closed`, `blocked` and `needs-judgment`, refused over
+   * `REPORT_MAX_CHARS`. Refused on any step but `verify`. Written, in
+   * this same commit, to the state repository rather than kept on the
+   * task (./reviewFile.ts). */
+  report?: string;
+  /** The task, on the same node and in the same repository, whose
+   * pull request this close's own `pr` replaces (P2-N255): the
+   * caller has already read it through the App, found it not yet
+   * merged, and already posted the comment and closed it on GitHub
+   * (or recorded why that call was refused). Applied in this close's
+   * own commit, so the state file is right even if GitHub cannot be
+   * reached again. `taskToSupersede` finds the candidate; this only
+   * records the decision, and never overwrites an existing
+   * `supersededBy`. */
+  supersedes?: string;
 }
 
 export interface CloseResult {
@@ -977,11 +1123,27 @@ export function closeTask(
       `refused: acceptance is only for a verify close, not ${task.step}. Nothing was committed.`,
     );
   }
+  if (input.toolRuns !== undefined && task.step !== "verify") {
+    throw new NotFoundError(
+      `refused: toolRuns is only for a verify close, not ${task.step}. Nothing was committed.`,
+    );
+  }
+  if (input.report !== undefined && task.step !== "verify") {
+    throw new NotFoundError(
+      `refused: report is only for a verify close, not ${task.step}. Nothing was committed.`,
+    );
+  }
+  if (input.report !== undefined && input.report.length > REPORT_MAX_CHARS) {
+    throw new NotFoundError(
+      `refused: report is ${input.report.length} characters, over the ${REPORT_MAX_CHARS} cap. Nothing was committed.`,
+    );
+  }
 
   let status = input.status;
   let summary = input.summary;
   let stop: string | null = null;
   const moved: string[] = [];
+  let reportFile: { path: string; content: string } | undefined;
   const scopeChanged = scopeAtBase !== null && scopeAtBase !== scopeOf(node);
   if (scopeChanged) {
     status = "needs-judgment";
@@ -1005,8 +1167,30 @@ export function closeTask(
   task.summary = summary;
   if (input.pr !== undefined) task.pr = input.pr;
   if (input.ref !== undefined) task.ref = input.ref;
+  if (input.supersedes !== undefined && task.pr !== null) {
+    const earlier = state.tasks.find((t) => t.id === input.supersedes);
+    if (earlier && earlier.supersededBy === undefined) {
+      earlier.supersededBy = task.pr;
+    }
+  }
   if (input.showcase !== undefined) task.showcase = input.showcase;
   if (input.findings !== undefined) task.findings = input.findings;
+  if (input.toolRuns !== undefined) task.toolRuns = input.toolRuns;
+  // Criterion 4 (P5-N111): on every step and every status, before the
+  // ask-driven hold below, so a fault is recorded even when the close
+  // itself cannot finish the node.
+  for (const fault of input.faults ?? []) {
+    addImprovementEntry(
+      state,
+      {
+        place: { node: node.id },
+        text: fault.text,
+        source: "session",
+        session: input.session ?? task.session ?? "unknown",
+      },
+      timestamp,
+    );
+  }
   if (input.tokensIn !== undefined) task.tokens.in = input.tokensIn;
   if (input.tokensOut !== undefined) task.tokens.out = input.tokensOut;
   if (
@@ -1091,6 +1275,41 @@ export function closeTask(
       task.acceptanceAbsent = true;
     }
   }
+  // The review round as a file (P6-N052): required at closed, blocked
+  // and needs-judgment, never at a stale close, which no session
+  // makes (criterion 2). Written, in this same commit, to the state
+  // repository rather than kept on the task (./reviewFile.ts).
+  if (verifies !== undefined) {
+    if (
+      (status === "closed" ||
+        status === "blocked" ||
+        status === "needs-judgment") &&
+      input.report === undefined
+    ) {
+      throw new NotFoundError(
+        `refused: a ${status} verify close on ${verifies.id} needs report, the round's full text. Nothing was committed.`,
+      );
+    }
+    if (input.report !== undefined) {
+      const rounds = reviewRoundsOf(state, verifies, childrenOf(state));
+      const mine = rounds.find((r) => r.task.id === task.id);
+      const round = mine ? mine.round : rounds.length + 1;
+      reportFile = {
+        path: reviewFilePath(verifies.id, round, task.id),
+        content: renderReviewFile({
+          verifiedNodeId: verifies.id,
+          checkNodeId: node.id,
+          taskId: task.id,
+          status,
+          session: task.session,
+          model: task.model,
+          date: today,
+          pullRequests: pullRequestsOf(state, verifies.id),
+          report: input.report,
+        }),
+      };
+    }
+  }
   if (status === "closed") {
     if (input.title !== undefined) node.title = input.title;
     if (input.outcome !== undefined) node.outcome = input.outcome;
@@ -1114,6 +1333,15 @@ export function closeTask(
       (input.fence !== undefined || input.acceptanceCheck !== undefined)
     ) {
       assertAcceptanceCheckDisjoint(state, node);
+    }
+    if (
+      (task.step === "plan" || task.step === "specify") &&
+      input.criteria !== undefined
+    ) {
+      node.criteria = input.criteria;
+    }
+    if (task.step === "specify" && input.tools !== undefined) {
+      node.tools = input.tools;
     }
     // A verification's questions go on the node it verified: its own
     // check node is done now, and hidden. Opened before `closeOut`, so
@@ -1174,6 +1402,7 @@ export function closeTask(
       node: node.id,
       session: input.session ?? null,
       note: `task_close ${task.id} ${status}${moved.length > 0 ? ` (${moved.join("; ")})` : ""}: ${summary}`,
+      ...(reportFile ? { reportFile } : {}),
     },
   };
 }
@@ -1285,6 +1514,15 @@ export interface AddInput {
    * set (P6-N006, child A1). Refused with nothing committed unless
    * every path is provably disjoint from `fence`. */
   acceptanceCheck?: AcceptanceCheck | null;
+  /** The node's criteria, by id and text, or absent (the default): a
+   * `break down` step may enter a child with its criteria already
+   * set, as it may `fence` and `acceptanceCheck` (docs/specs/
+   * p5-n092-criterion-status.md, The field). */
+  criteria?: Node["criteria"];
+  /** The node's custom tools, by the three points, or null (the
+   * default): a `break down` step may enter a child with its tools
+   * already set (P6-N007, child A1). */
+  tools?: Tools | null;
   /** The run's stop condition (docs/process/runs.md): refused with a
    * budgeted ancestor, naming it (P6-N010, criterion 6) — a brand new
    * node has no descendants yet to carry one of its own. */
@@ -1355,6 +1593,8 @@ export function addNode(
     ...(input.acceptanceCheck !== undefined
       ? { acceptanceCheck: input.acceptanceCheck }
       : {}),
+    ...(input.criteria !== undefined ? { criteria: input.criteria } : {}),
+    ...(input.tools !== undefined ? { tools: input.tools } : {}),
     ...(input.budget !== undefined ? { budget: input.budget } : {}),
     ...(input.mergeRule !== undefined ? { mergeRule: input.mergeRule } : {}),
   };
@@ -1407,46 +1647,86 @@ export function pullRequestsOf(state: State, nodeId: string): string[] {
 }
 
 /**
- * Among a node's pull requests, the one that replaces each pull
- * request a later closed execute task on the same node named in its
- * place, within the same repository (P2-N146): a node's merge leaves
- * a replaced one out when it turns out closed and unmerged, rather
- * than refusing it. Within one repository, execute tasks are read in
- * the order they closed; each pull request but the last named there
- * maps to the one that follows it. Two repositories on one node are
- * judged separately, each by its own pull requests.
+ * A node's superseded pull requests (P2-N255): for each closed execute
+ * task of the node that carries `supersededBy`, its `pr` mapped to
+ * that value. Recorded on the task at the moment of supersession
+ * (`taskToSupersede`, applied by `closeTask` below), not derived from
+ * close order — the derivation this replaces (P2-N146) could not tell
+ * a replaced pull request from a second one a node legitimately
+ * carries in the same repository. Signature and callers unchanged.
  */
 export function supersededPullRequestsOf(
   state: State,
   nodeId: string,
 ): Map<string, string> {
-  const refs: string[] = [];
+  const out = new Map<string, string>();
   for (const t of state.tasks) {
     if (
       t.node === nodeId &&
       t.status === "closed" &&
       t.step === "execute" &&
       t.pr !== null &&
-      !refs.includes(t.pr)
+      t.supersededBy !== undefined
     ) {
-      refs.push(t.pr);
-    }
-  }
-  const byRepo = new Map<string, string[]>();
-  for (const ref of refs) {
-    const parsed = parsePullRequestRef(ref);
-    const repo = parsed ? `${parsed.owner}/${parsed.repo}` : ref;
-    const list = byRepo.get(repo);
-    if (list) list.push(ref);
-    else byRepo.set(repo, [ref]);
-  }
-  const out = new Map<string, string>();
-  for (const list of byRepo.values()) {
-    for (let i = 0; i < list.length - 1; i += 1) {
-      out.set(list[i]!, list[i + 1]!);
+      out.set(t.pr, t.supersededBy);
     }
   }
   return out;
+}
+
+/**
+ * A node's merge set (P2-N255, the specification, "The merge set"):
+ * its pull requests, less every superseded one — what must merge for
+ * it to be done. Every place that merges, or waits for a merge, reads
+ * this instead of `pullRequestsOf` alone, so a superseded pull
+ * request is left out whether it is open or closed.
+ */
+export function mergeSetOf(state: State, nodeId: string): string[] {
+  const superseded = supersededPullRequestsOf(state, nodeId);
+  return pullRequestsOf(state, nodeId).filter((ref) => !superseded.has(ref));
+}
+
+/**
+ * The task on `nodeId` whose pull request a new execute close's own
+ * pull request `pr` replaces (P2-N255): the most recently closed
+ * execute task of the node, in the same repository as `pr`, whose own
+ * pull request differs from it and carries no `supersededBy` yet.
+ * `undefined` when there is none — the node's first execute close, or
+ * one in a different repository. Pure: the caller still reads the
+ * candidate's own pull request through the App to tell whether it is
+ * already merged, which this never guesses.
+ */
+export function taskToSupersede(
+  state: State,
+  nodeId: string,
+  excludeTaskId: string,
+  pr: string,
+): Task | undefined {
+  const repo = parsePullRequestRef(pr);
+  if (!repo) return undefined;
+  const sameRepo = (ref: string): boolean => {
+    const parsed = parsePullRequestRef(ref);
+    return (
+      parsed !== null &&
+      parsed.owner === repo.owner &&
+      parsed.repo === repo.repo
+    );
+  };
+  const candidates = state.tasks.filter(
+    (t) =>
+      t.node === nodeId &&
+      t.id !== excludeTaskId &&
+      t.status === "closed" &&
+      t.step === "execute" &&
+      t.pr !== null &&
+      t.pr !== pr &&
+      t.supersededBy === undefined &&
+      sameRepo(t.pr),
+  );
+  if (candidates.length === 0) return undefined;
+  return candidates.reduce((a, b) =>
+    (a.closed ?? "") >= (b.closed ?? "") ? a : b,
+  );
 }
 
 const FULL_SHA = /^[0-9a-f]{40}$/;
@@ -1503,7 +1783,7 @@ export function mergesAtClose(
     if (parent && deferredCauses(state, parent, setting).length > 0) {
       return [];
     }
-    return pullRequestsOf(state, check.parent);
+    return mergeSetOf(state, check.parent);
   }
   return pr === null ? [] : [pr];
 }
@@ -1588,6 +1868,54 @@ export function setHighlights(
       node: null,
       session: input.session,
       note: `highlights_set: ${input.text.length} character(s)`,
+    },
+  };
+}
+
+export interface ImprovementInput {
+  place: ImprovementPlace;
+  text: string;
+  source: ImprovementSource;
+  session: string;
+  /** What the entry concerns (P5-N101, child 10, criterion 16): absent
+   * reads as this project's own product. */
+  about?: ImprovementAbout;
+  /** Present only on a copy routed in from another project's own list
+   * (criterion 16): names that project and the entry it came from. */
+  from?: ImprovementFrom;
+}
+
+/**
+ * Appends one entry to the project's improvement list and commits
+ * (P5-N111, criteria 1 and 2): declared as `setHighlights` is — needs
+ * no open task and no `ownerInstruction`, and adds and changes no
+ * node, task or decision. `session` fills the entry's `by` as well as
+ * the event's own `session`: the writer's own identifier, whichever
+ * of the three ways in wrote it.
+ */
+export function addImprovementEntry(
+  state: State,
+  input: ImprovementInput,
+  at: string,
+): { entry: ImprovementEntry; event: WriteEvent } {
+  const entry: ImprovementEntry = {
+    id: nextImprovementId(state),
+    at,
+    source: input.source,
+    by: input.session,
+    place: input.place,
+    text: input.text,
+    ...(input.about !== undefined ? { about: input.about } : {}),
+    ...(input.from !== undefined ? { from: input.from } : {}),
+  };
+  state.improvements = [...(state.improvements ?? []), entry];
+  return {
+    entry,
+    event: {
+      task: null,
+      node: input.place.node ?? null,
+      session: input.session,
+      note: `improvement_add ${entry.id}: ${entry.text}`,
     },
   };
 }

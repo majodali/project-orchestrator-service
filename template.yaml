@@ -133,13 +133,20 @@ Parameters:
       - "mirror"
       - "on"
     Description: >
-      The held state's cutover (node P2-N025, C4; criterion 17 — this
-      node, P2-N190, wires `off` and `mirror`; `on` is read but not
-      yet answered from). `off`, the default, is today's path
-      exactly: nothing below this deploys differently. `mirror` runs
-      the store and its queue consumer end to end beside today's git
-      write, proving them against real traffic with no change to what
-      a caller is answered. Set by scripts/deploy.sh from the
+      The held state's cutover (node P2-N025, C4; criterion 17 — P2-N190
+      wired `off` and `mirror`; P2-N195 wires `on`). `off`, the default,
+      is today's path exactly: nothing below this deploys differently.
+      `mirror` runs the store and its queue consumer end to end beside
+      today's git write, proving them against real traffic with no
+      change to what a caller is answered. `on` answers a write from
+      the held state with no GitHub call in that path, mirroring the
+      commit asynchronously; turning it on for a project that has
+      never run `mirror` is refused (`HeldStateNotMirroredError`), so
+      the cutover never opens a window where neither copy is
+      trustworthy — set it to `mirror` first, confirm a mirrored
+      version exists (`docs/runbook.md`, "The held state's resources"),
+      then `on`; turning it back to `off` or `mirror` restores the
+      path it had before. Set by scripts/deploy.sh from the
       HELD_STATE environment variable when given, defaulting to `off`
       otherwise — so an ordinary deploy that does not name it leaves
       the cutover exactly where it was.
@@ -841,6 +848,15 @@ Resources:
       RouteKey: "GET /view/{owner}/{repo}/task/{id}"
       Target: !Sub "integrations/${McpIntegration}"
 
+  # node P5-N111 — the improvement list: the project's open entries,
+  # newest first. Same integration, same reasoning as the two above.
+  ViewProjectImprovementsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "GET /view/{owner}/{repo}/improvements"
+      Target: !Sub "integrations/${McpIntegration}"
+
   # node P5-N017 — the node panel beside the tree (X1), fetched by the
   # tree page's script in place of a navigation to ViewProjectNodeRoute.
   # Born under the full `/<surface>/<owner>/<repo>/<resource>/<id>`
@@ -985,6 +1001,56 @@ Resources:
     Properties:
       ApiId: !Ref HttpApi
       RouteKey: "POST /view/{owner}/{repo}/node/{id}/operation"
+      Target: !Sub "integrations/${McpIntegration}"
+
+  # node P5-N111 — "Note friction here": one improvement entry on the
+  # node, its answer shown as an operation's is. Same route shape as
+  # the operation route above.
+  ViewNodeNoticeRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "POST /view/{owner}/{repo}/node/{id}/notice"
+      Target: !Sub "integrations/${McpIntegration}"
+
+  # node P5-N112 — the same notice control on the decision panel, on a
+  # task and on every other page: three more routes of the same shape.
+  ViewDecisionNoticeRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "POST /view/{owner}/{repo}/decision/{id}/notice"
+      Target: !Sub "integrations/${McpIntegration}"
+
+  ViewTaskNoticeRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "POST /view/{owner}/{repo}/task/{id}/notice"
+      Target: !Sub "integrations/${McpIntegration}"
+
+  ViewProjectNoticeRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "POST /view/{owner}/{repo}/notice"
+      Target: !Sub "integrations/${McpIntegration}"
+
+  ViewImprovementsNoticeRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "POST /view/{owner}/{repo}/improvements/notice"
+      Target: !Sub "integrations/${McpIntegration}"
+
+  # node P5-N100 — the "Fire again" button: a journal-only write
+  # through src/fire/run.ts's runFireAgain, never
+  # orchestration/state.json, the same route shape as the four above.
+  ViewNodeFireAgainRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "POST /view/{owner}/{repo}/node/{id}/fire-again"
       Target: !Sub "integrations/${McpIntegration}"
 
   # node P5-N056 — a showcase entry's own bytes, authenticated by its
