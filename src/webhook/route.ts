@@ -34,6 +34,7 @@ import { findProject, loadProjectList } from "../projects.js";
 import type { Project } from "../projects.js";
 import { getDefaultVersionMarker } from "../marker/default.js";
 import type { VersionMarker } from "../marker/s3Marker.js";
+import { logServiceError } from "../model/writeLog.js";
 import { getWebhookSecret } from "./secret.js";
 import { verifySignature } from "./verify.js";
 import {
@@ -71,10 +72,11 @@ export function registerWebhookRoutes(
         ? await options.secret()
         : await getWebhookSecret();
     } catch (err) {
-      console.error(
-        "webhook secret read failed:",
-        err instanceof Error ? err.message : String(err),
-      );
+      // No project is known yet — the signature has not even been
+      // checked, so there is nothing to name one from — and this
+      // route makes no commit of its own to append a journal line
+      // through: logged only (node P2-N266, criterion 1).
+      logServiceError("webhook-secret-read", err);
       return c.json(
         {
           error: "server_misconfigured",

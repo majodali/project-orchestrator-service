@@ -301,6 +301,11 @@ import {
   improvementsPagePath,
   renderImprovementsPage,
 } from "./improvementsPage.js";
+import { errorsPagePath, renderErrorsPage } from "./errorsPage.js";
+import {
+  countWithinWindow,
+  parseServiceErrorLines,
+} from "../model/serviceErrorLedger.js";
 import { flowsPagePath, renderFlowsPage } from "./flowsPage.js";
 import { measuresPagePath, renderMeasuresPage } from "./measuresPage.js";
 import { renderNodeMain, renderNodePage } from "./nodePage.js";
@@ -330,6 +335,7 @@ import {
   viewCookieHeader,
   viewTokenMatches,
 } from "./viewAuth.js";
+import { recordServiceError } from "../model/writeLog.js";
 
 /** A test's override for one project (P2-N057): a project this does
  * not name falls back to `ViewOptions`' own singular fields (below),
@@ -906,9 +912,12 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     try {
       return await marker.presignedUrl(owner, repo);
     } catch (err) {
-      console.error(
-        "version marker presign failed:",
-        err instanceof Error ? err.message : String(err),
+      await recordServiceError(
+        (message, buildLine) =>
+          projectStoreFn(owner, repo).appendJournalLine(message, buildLine),
+        "marker-presign",
+        err,
+        { project: `${owner}/${repo}` },
       );
       return undefined;
     }
@@ -1086,9 +1095,11 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     try {
       preRead = await runFireCheck(store, runtime, { session: VIEW_SESSION });
     } catch (err) {
-      console.error(
-        "fire check failed:",
-        err instanceof Error ? err.message : String(err),
+      await recordServiceError(
+        (message, buildLine) => store.appendJournalLine(message, buildLine),
+        "fire-check",
+        err,
+        { project: `${owner}/${repo}` },
       );
     }
     // The merge watch (P2-N080): its own export, run at this same
@@ -1105,9 +1116,11 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         preRead ?? undefined,
       );
     } catch (err) {
-      console.error(
-        "merge watch check failed:",
-        err instanceof Error ? err.message : String(err),
+      await recordServiceError(
+        (message, buildLine) => store.appendJournalLine(message, buildLine),
+        "merge-watch-check",
+        err,
+        { project: `${owner}/${repo}` },
       );
     }
     // The after-merge tool point's own lazy verdict read (P6-N007,
@@ -1120,9 +1133,11 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         preRead ?? undefined,
       );
     } catch (err) {
-      console.error(
-        "after-merge tool check failed:",
-        err instanceof Error ? err.message : String(err),
+      await recordServiceError(
+        (message, buildLine) => store.appendJournalLine(message, buildLine),
+        "after-merge-tool-check",
+        err,
+        { project: `${owner}/${repo}` },
       );
     }
   };
@@ -1192,16 +1207,8 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     return openFailedWatches(journalText, state.decisions);
   }
 
-  async function failedWatchesOf(
-    source: CommitReader,
-    page: PageFiles,
-    state: State | null,
-  ): Promise<FailedWatch[]> {
-    return failedWatchesFrom(await readJournalTextOf(source, page), state);
-  }
-
   /** A node's own live watches (P5-N043, criterion 11), from the same
-   * journal text `failedWatchesOf` already read for this page (one
+   * journal text `failedWatchesFrom` already read for this page (one
    * read, not two, since `readJournalTextOf`'s own cache does not
    * cover a 404'd previous-month file): nothing when `journalText` is
    * null (the journal could not be read) or empty. */
@@ -1399,9 +1406,12 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     try {
       return (await marker.read(owner, repo))?.unexpected ?? null;
     } catch (err) {
-      console.error(
-        "version marker read failed:",
-        err instanceof Error ? err.message : String(err),
+      await recordServiceError(
+        (message, buildLine) =>
+          projectStoreFn(owner, repo).appendJournalLine(message, buildLine),
+        "marker-read",
+        err,
+        { project: `${owner}/${repo}` },
       );
       return undefined;
     }
@@ -1641,11 +1651,20 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     if (!read.ok) return read.response;
     const state = stateAtPage(read.page.files.get(STATE_PATH)!);
     const mode = openMode(c.req.query("open") || undefined);
-    const failedWatches = await failedWatchesOf(
-      read.source,
-      read.page,
-      state.state,
-    );
+    // One journal read for both the failed-watches banner and the
+    // landing page's own 24-hour error count (node P2-N266,
+    // specification §5): `null` when the journal could not be read,
+    // so the band shows no count rather than a wrong zero.
+    const journalText = await readJournalTextOf(read.source, read.page);
+    const failedWatches = failedWatchesFrom(journalText, state.state);
+    const errorCount24h =
+      journalText === null
+        ? null
+        : countWithinWindow(
+            parseServiceErrorLines(journalText),
+            Date.parse(read.commit.fetchedAt),
+            24 * 3600_000,
+          );
     return htmlResponse(
       c,
       renderTreePage(
@@ -1655,6 +1674,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         mode,
         committedQuery(c),
         failedWatches,
+        errorCount24h,
       ),
       200,
     );
@@ -2456,9 +2476,12 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
               );
             }
           } catch (err) {
-            console.error(
-              "after-merge tool dispatch failed:",
-              err instanceof Error ? err.message : String(err),
+            await recordServiceError(
+              (message, buildLine) =>
+                store.appendJournalLine(message, buildLine),
+              "after-merge-tool-dispatch",
+              err,
+              { node: mergedNode.id },
             );
           }
         }
@@ -3154,6 +3177,48 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     return htmlResponse(
       c,
       renderImprovementsPage(state, read.commit, resolved.projects),
+      200,
+    );
+  });
+
+  // The errors page (node P2-N266, specification §5): every
+  // service-error journal line, newest first.
+  app.get("/view/:owner/:repo/errors", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) {
+      return simplePage(
+        c,
+        resolved.status === 500 ? "The view is not configured" : "Not found",
+        resolved.message,
+        resolved.status,
+      );
+    }
+    const requestedRef = c.req.query("ref") || undefined;
+    const selfPath = errorsPagePath(owner, repo);
+    const read = await statePage(
+      c,
+      owner,
+      repo,
+      requestedRef,
+      selfPath,
+      resolved.projects,
+    );
+    if (!read.ok) return read.response;
+    const { state } = stateAtPage(read.page.files.get(STATE_PATH)!);
+    const journalText = await readJournalTextOf(read.source, read.page);
+    const entries =
+      journalText === null ? [] : parseServiceErrorLines(journalText);
+    return htmlResponse(
+      c,
+      renderErrorsPage(
+        state,
+        entries,
+        journalText === null,
+        read.commit,
+        resolved.projects,
+      ),
       200,
     );
   });

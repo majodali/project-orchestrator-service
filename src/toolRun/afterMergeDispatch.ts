@@ -34,6 +34,7 @@ import {
   toolRunIdentifier,
 } from "./ledger.js";
 import { ensureToolRun } from "./run.js";
+import { recordServiceError } from "../model/writeLog.js";
 
 export interface AfterMergeDispatchDeps {
   readonly getToolRun: (
@@ -69,10 +70,6 @@ export interface AfterMergeDispatchAttributes {
   readonly acceptanceCheck: ToolAttributesAcceptanceCheck | null;
 }
 
-function describeError(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
-
 function isoSeconds(date: Date): string {
   return date.toISOString().replace(/\.\d{3}Z$/, "Z");
 }
@@ -92,10 +89,15 @@ async function recordUnstarted(
   identifier: string,
   node: string,
   workflow: string,
-  detail: string,
+  err: unknown,
 ): Promise<void> {
-  console.error(
-    `after-merge tool ${workflow} could not be started for ${node}: ${detail}`,
+  await recordServiceError(
+    deps.appendJournalLine,
+    "after-merge-tool-dispatch",
+    err,
+    {
+      node,
+    },
   );
   const journal = parseToolRunJournal(await deps.readJournal());
   const { open } = findToolRun(journal, identifier);
@@ -143,7 +145,7 @@ export async function dispatchAfterMergeTools(
           toolRunIdentifier(node.id, "afterMerge", workflow, mc.sha),
           node.id,
           workflow,
-          `could not read ${attributes.repository}'s default branch: ${describeError(err)}`,
+          err,
         );
       }
     }
@@ -192,7 +194,7 @@ export async function dispatchAfterMergeTools(
           toolRunIdentifier(node.id, "afterMerge", workflow, mc.sha),
           node.id,
           workflow,
-          describeError(err),
+          err,
         );
       }
     }

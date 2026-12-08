@@ -159,6 +159,11 @@ describe("StateStore.write and the held state (HELD_STATE=mirror)", () => {
   });
 
   it("never throws, and still returns the commit, when the held writer fails", async () => {
+    // Node P2-N266 (criteria 1 and 3) changed this failure's own
+    // record: a structured `service-error` line on `console.log`
+    // rather than free text on `console.error`, and one more commit
+    // — the journal line that error appends alongside it (never a
+    // second `state.json` write).
     const repo = repoWithState();
     const failingHeld = {
       recordMirrored: vi
@@ -171,7 +176,10 @@ describe("StateStore.write and the held state (HELD_STATE=mirror)", () => {
       now: () => NOW,
       held: failingHeld,
     });
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const logged: unknown[] = [];
+    const logSpy = vi.spyOn(console, "log").mockImplementation((line) => {
+      logged.push(JSON.parse(String(line)));
+    });
 
     const result = await store.write("a write", (state) => {
       state.nodes[0]!.note = "touched";
@@ -179,9 +187,11 @@ describe("StateStore.write and the held state (HELD_STATE=mirror)", () => {
     });
 
     expect(result.sha).toBeDefined();
-    expect(repo.commits).toHaveLength(1);
-    expect(errorSpy).toHaveBeenCalled();
-    errorSpy.mockRestore();
+    expect(repo.commits).toHaveLength(2);
+    expect(logged).toContainEqual(
+      expect.objectContaining({ event: "service-error", step: "held-state" }),
+    );
+    logSpy.mockRestore();
   });
 
   it("takes a held-state version for a journal-only appendJournalLine commit too (P2-N226, criterion 1)", async () => {
@@ -231,6 +241,9 @@ describe("StateStore.write and the held state (HELD_STATE=mirror)", () => {
   });
 
   it("never throws, and still commits the journal, when the held writer fails on an appendJournalLine commit", async () => {
+    // Node P2-N266 (criteria 1 and 3): see the `store.write` case
+    // above for why this now carries two commits and a `console.log`
+    // line rather than one commit and a `console.error` call.
     const repo = repoWithState();
     const failingHeld = {
       recordMirrored: vi
@@ -243,16 +256,21 @@ describe("StateStore.write and the held state (HELD_STATE=mirror)", () => {
       now: () => NOW,
       held: failingHeld,
     });
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const logged: unknown[] = [];
+    const logSpy = vi.spyOn(console, "log").mockImplementation((line) => {
+      logged.push(JSON.parse(String(line)));
+    });
 
     const result = await store.appendJournalLine("a journal-only write", () =>
       JSON.stringify({ event: "fired" }),
     );
 
     expect(result.sha).toBeDefined();
-    expect(repo.commits).toHaveLength(1);
-    expect(errorSpy).toHaveBeenCalled();
-    errorSpy.mockRestore();
+    expect(repo.commits).toHaveLength(2);
+    expect(logged).toContainEqual(
+      expect.objectContaining({ event: "service-error", step: "held-state" }),
+    );
+    logSpy.mockRestore();
   });
 
   it("criterion 4: a write, a journal-only action and another write mirror three consecutive versions in order", async () => {
