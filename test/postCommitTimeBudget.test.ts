@@ -189,4 +189,48 @@ describe("the marker and the held-state write run under a time budget too (P2-N2
     expect(result.markerDeferred).toBeUndefined();
     expect(result.heldStateDeferred).toBeUndefined();
   });
+
+  it("answers the commit, neither flag deferred, when the marker write throws rather than hangs", async () => {
+    const repo = repoWithState();
+    const marker = new FakeVersionMarker();
+    marker.failNextWrite = "write throttled";
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+      marker,
+      getRemainingTimeMs: () => 29000,
+    });
+
+    const result = await doWrite(store);
+
+    expect(result.sha).toBeDefined();
+    expect(repo.commits).toHaveLength(1);
+    // The failure finished (quickly) within budget; it is logged and
+    // swallowed (writeMarker's own try/catch), never left running, so
+    // it is not the budget-ran-out case `markerDeferred` reports.
+    expect(result.markerDeferred).toBeUndefined();
+    expect(marker.writes).toHaveLength(0);
+  });
+
+  it("answers the commit, neither flag deferred, when the held-state record throws rather than hangs", async () => {
+    const repo = repoWithState();
+    const held = {
+      recordMirrored: vi.fn().mockRejectedValue(new Error("dynamo down")),
+    };
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+      held,
+      getRemainingTimeMs: () => 29000,
+    });
+
+    const result = await doWrite(store);
+
+    expect(result.sha).toBeDefined();
+    expect(repo.commits).toHaveLength(1);
+    expect(result.heldStateDeferred).toBeUndefined();
+    expect(held.recordMirrored).toHaveBeenCalledTimes(1);
+  });
 });

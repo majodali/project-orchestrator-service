@@ -35,6 +35,7 @@ import {
   raceWithTimeout,
   remainingBudgetMs,
 } from "./checkBudget.js";
+import { logWriteStep } from "./writeLog.js";
 
 export const STATE_PATH = "orchestration/state.json";
 export const SETTINGS_PATH = "orchestration/orchestrator.json";
@@ -464,16 +465,34 @@ export class StateStore {
    * `false` when the budget was already spent or ran out first —
    * `fn` keeps running in the background either way (nothing here
    * cancels it), but nothing further here waits on it. */
-  private async withinTimeBudget(fn: () => Promise<void>): Promise<boolean> {
+  /** `step` and `fields` name this call for `logWriteStep` (node
+   * P2-N258, criterion 7): one line per best-effort post-commit step,
+   * naming it and how long it ran, `deferred: true` when the budget
+   * was already spent or ran out before `fn` finished — never a
+   * secret, never file content. */
+  private async withinTimeBudget(
+    step: string,
+    fields: { sha?: string | null },
+    fn: () => Promise<void>,
+  ): Promise<boolean> {
     const budget = remainingBudgetMs(
       this.getRemainingTimeMs,
       CHECK_TIME_MARGIN_MS,
     );
-    if (budget <= 0) return false;
-    return raceWithTimeout(async () => {
+    if (budget <= 0) {
+      logWriteStep(step, 0, { ...fields, deferred: true });
+      return false;
+    }
+    const startedAt = Date.now();
+    const finished = await raceWithTimeout(async () => {
       await fn();
       return true;
     }, budget);
+    logWriteStep(step, Date.now() - startedAt, {
+      ...fields,
+      deferred: !finished,
+    });
+    return finished;
   }
 
   /** Writes the version marker for the commit `write` or
@@ -491,7 +510,7 @@ export class StateStore {
    * never that it failed. */
   private async writeMarker(sha: string, version?: number): Promise<boolean> {
     if (!this.marker) return true;
-    return this.withinTimeBudget(async () => {
+    return this.withinTimeBudget("marker", { sha }, async () => {
       try {
         await this.marker!.write(this.reader.owner, this.reader.repo, {
           sha,
@@ -543,7 +562,7 @@ export class StateStore {
   private async readHeldStatus(): Promise<HeldStateItem | null> {
     if (!this.held?.status) return null;
     let result: HeldStateItem | null = null;
-    await this.withinTimeBudget(async () => {
+    await this.withinTimeBudget("held-status", {}, async () => {
       try {
         result = await this.held!.status!(this.reader.owner, this.reader.repo);
       } catch (err) {
@@ -575,7 +594,7 @@ export class StateStore {
     message: string,
   ): Promise<boolean> {
     if (!this.held) return true;
-    return this.withinTimeBudget(async () => {
+    return this.withinTimeBudget("held-state", { sha }, async () => {
       try {
         await this.held!.recordMirrored(this.reader.owner, this.reader.repo, {
           state: stateText,
@@ -763,6 +782,7 @@ export class StateStore {
     stepRan: { done: boolean },
   ): Promise<WriteResult> {
     await this.refuseIfPending();
+    const readStartedAt = Date.now();
     const resolved = await this.reader.resolveRef();
     const branch = resolved.ref;
     const baseSha = resolved.sha;
@@ -773,6 +793,7 @@ export class StateStore {
     }
     const journalPath = journalPathFor(this.now());
     const journal = await this.readOptional(baseSha, journalPath);
+    logWriteStep("read", Date.now() - readStartedAt, { sha: baseSha });
 
     if (step !== undefined) {
       const trial = structuredClone(parsed.state);
@@ -827,12 +848,14 @@ export class StateStore {
         throw new Error(`refusing to write ${path}: not on the allowlist`);
       }
     }
+    const commitStartedAt = Date.now();
     const result = await this.writer.commitFiles({
       branch,
       expectedHeadSha: baseSha,
       message,
       files,
     });
+    logWriteStep("commit", Date.now() - commitStartedAt, { sha: result.sha });
     const markerFinished = await this.writeMarker(result.sha);
     const heldStateFinished = await this.writeHeldState(
       files.get(STATE_PATH)!,
@@ -900,6 +923,7 @@ export class StateStore {
     await this.refuseIfPending();
     const owner = this.reader.owner;
     const repo = this.reader.repo;
+    const readStartedAt = Date.now();
     const current = await this.held!.currentState!(owner, repo);
     if (!current || current.item.lastMirroredSha === null) {
       throw new HeldStateNotMirroredError(owner, repo);
@@ -910,6 +934,7 @@ export class StateStore {
       throw new StateUnreadableError(baseSha, parsed.findings);
     }
     const journalPath = journalPathFor(this.now());
+    logWriteStep("read", Date.now() - readStartedAt, { sha: baseSha });
 
     if (step !== undefined) {
       const trial = structuredClone(parsed.state);
@@ -950,12 +975,14 @@ export class StateStore {
       kind: event.kind,
     });
 
+    const commitStartedAt = Date.now();
     const { version } = await this.held!.takePending!(owner, repo, {
       state: formatState(next),
       journalPath,
       journalLine: line,
       message,
     });
+    logWriteStep("commit", Date.now() - commitStartedAt, { sha: baseSha });
     const markerFinished = await this.writeMarker(baseSha, version);
 
     const warningFindings = findings.filter((f) => f.severity === "warning");
@@ -1054,11 +1081,15 @@ export class StateStore {
           throw new Error(`refusing to write ${path}: not on the allowlist`);
         }
       }
+      const commitStartedAt = Date.now();
       const result = await this.writer.commitFiles({
         branch,
         expectedHeadSha: baseSha,
         message,
         files,
+      });
+      logWriteStep("commit", Date.now() - commitStartedAt, {
+        sha: result.sha,
       });
       const markerFinished = await this.writeMarker(result.sha);
       const heldStateFinished = await this.writeHeldState(

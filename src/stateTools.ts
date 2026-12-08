@@ -253,6 +253,7 @@ import {
   latestIdempotentResultLine,
   parseIdempotentResults,
 } from "./model/idempotency.js";
+import { logWriteStep } from "./model/writeLog.js";
 
 /** What every enlisted session is told when it connects: the loop's
  * protocol, since nothing else reaches a session that was simply
@@ -1290,14 +1291,24 @@ export function registerStateTools(
    * check keeps running in the background when the clock, not the
    * check, is what answers first — nothing here cancels it — but
    * nothing further here waits on it. */
-  const runOrDefer = (
+  const runOrDefer = async (
     kind: CheckKind,
     sha: { sha: string; parentSha: string; session: string | null },
   ): Promise<boolean> => {
     const budget = checkBudgetMs();
-    if (budget <= 0) return Promise.resolve(false);
-    if (!Number.isFinite(budget)) return runOneCheck(kind, sha);
-    return raceWithTimeout(() => runOneCheck(kind, sha), budget);
+    if (budget <= 0) {
+      logWriteStep(`check:${kind}`, 0, { sha: sha.sha, deferred: true });
+      return false;
+    }
+    const startedAt = Date.now();
+    const finished = Number.isFinite(budget)
+      ? await raceWithTimeout(() => runOneCheck(kind, sha), budget)
+      : await runOneCheck(kind, sha);
+    logWriteStep(`check:${kind}`, Date.now() - startedAt, {
+      sha: sha.sha,
+      deferred: !finished,
+    });
+    return finished;
   };
 
   /** Resumes whatever an earlier write's checks could not finish
