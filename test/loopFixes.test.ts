@@ -800,15 +800,26 @@ describe("a superseded pull request left out of a node's merge (P2-N146)", () =>
   const PR_OTHER_REPO_OLD = "majodali/other-repo#5";
   const PR_OTHER_REPO_NEW = "majodali/other-repo#7";
 
-  it("names, per repository, the pull request that replaces each one a later closed execute task on the node opened", () => {
+  // Changed under P2-N255 (D603): this named, per repository, the pull
+  // request each later closed execute task's own pull request derived
+  // as replacing an earlier one, by close order alone. P2-N255 reads
+  // `supersededBy` instead, recorded on the task at the moment of
+  // supersession rather than derived, so this now asserts that a task
+  // carrying it is read into the map and one without it is not.
+  it("maps each closed execute task's pull request to its own `supersededBy`, across repositories, and skips a task carrying none", () => {
     const state: State = {
       schema: 0,
       project: "majodali/project-orchestrator",
       nodes: [],
       decisions: [],
       tasks: [
-        task({ id: "T001", node: "P1-N002", pr: PR_OLD }),
-        task({ id: "T002", node: "P1-N002", pr: PR_OTHER_REPO_OLD }),
+        task({ id: "T001", node: "P1-N002", pr: PR_OLD, supersededBy: PR_NEW }),
+        task({
+          id: "T002",
+          node: "P1-N002",
+          pr: PR_OTHER_REPO_OLD,
+          supersededBy: PR_OTHER_REPO_NEW,
+        }),
         task({ id: "T003", node: "P1-N002", pr: PR_NEW }),
         task({ id: "T004", node: "P1-N002", pr: PR_OTHER_REPO_NEW }),
         // A task on another node, and an open one, name nothing here.
@@ -816,6 +827,7 @@ describe("a superseded pull request left out of a node's merge (P2-N146)", () =>
           id: "T005",
           node: "P1-N003",
           pr: "majodali/project-orchestrator#8",
+          supersededBy: "majodali/project-orchestrator#9",
         }),
         task({ id: "T006", node: "P1-N002", status: "open", pr: null }),
       ],
@@ -867,8 +879,9 @@ describe("a superseded pull request left out of a node's merge (P2-N146)", () =>
       summary: "No tests.",
       report: "The outcome is not met: no tests cover the new code.",
     });
-    // The old pull request's branch cannot take a push; the rework
-    // opens a new one and closes the old one, unmerged, on GitHub.
+    // The old pull request's branch cannot take a push (P2-N255); the
+    // rework opens a new one of its own, and this close marks the old
+    // one superseded and closes it on GitHub itself.
     await call(app, "task_open", { nodeId: "P1-N002", step: "execute" });
     return call(app, "task_close", {
       taskId: "T003",
@@ -878,13 +891,27 @@ describe("a superseded pull request left out of a node's merge (P2-N146)", () =>
     });
   }
 
-  it("merges the pull request that replaced a superseded one, leaves the old one out, and names both in the close answer and the journal", async () => {
+  // Changed under P2-N255 (D603): the service now records the
+  // supersession itself, at the rework's own close, rather than
+  // leaving a closed-unmerged pull request found only by derivation at
+  // the final merge. So `leftOut` at the final verify close is now
+  // empty — the superseded pull request is out of the merge set
+  // before `ensureMerged` ever sees it — and the journal's own note of
+  // the supersession moves to the rework's close.
+  it("marks the old pull request superseded and closes it at the rework's own close, and merges only the new one at verify, naming neither as left out", async () => {
     const prs = new FakePullRequests();
     const repo = repoWith(plan());
     const app = appOver(repo, prs);
     const reworked = await rework(app);
     expect(reworked.isError).toBeUndefined();
-    prs.set(PR_OLD, { open: false, merged: false });
+    expect(reworked.structuredContent!.supersededPullRequest).toBe(PR_OLD);
+    expect(prs.closed).toEqual([PR_OLD]);
+    expect(prs.comments).toHaveLength(1);
+    expect(prs.comments[0]!.ref).toBe(PR_OLD);
+    expect(prs.comments[0]!.body).toContain(PR_NEW);
+    expect(
+      stateAtHead(repo).tasks.find((t) => t.id === "T001")!.supersededBy,
+    ).toBe(PR_NEW);
     await call(app, "task_open", { nodeId: "P1-N004", step: "verify" });
     const verified = await call(app, "task_close", {
       taskId: "T004",
@@ -894,9 +921,7 @@ describe("a superseded pull request left out of a node's merge (P2-N146)", () =>
     });
     expect(verified.isError).toBeFalsy();
     expect(verified.structuredContent!.merged).toEqual([PR_NEW]);
-    expect(verified.structuredContent!.leftOut).toEqual([
-      { ref: PR_OLD, replacedBy: PR_NEW },
-    ]);
+    expect(verified.structuredContent!.leftOut).toEqual([]);
     expect(prs.merges).toEqual([PR_NEW]);
     expect(stateAtHead(repo).nodes.find((n) => n.id === "P1-N002")!.stage).toBe(
       "done",
@@ -907,10 +932,62 @@ describe("a superseded pull request left out of a node's merge (P2-N146)", () =>
       .trim()
       .split("\n")
       .map((l) => JSON.parse(l) as { task?: string | null; note?: string });
-    const closeLine = events.find((e) => e.note?.startsWith("task_close T004"));
-    expect(closeLine!.note).toContain(
-      `left out ${PR_OLD} (superseded by ${PR_NEW})`,
+    const closeLine = events.find((e) => e.note?.startsWith("task_close T003"));
+    expect(closeLine!.note).toContain(`${PR_OLD} superseded by ${PR_NEW}`);
+    const verifyLine = events.find((e) =>
+      e.note?.startsWith("task_close T004"),
     );
+    expect(verifyLine!.note).not.toContain("left out");
+  });
+
+  it("leaves a still-open superseded pull request out of the merge when GitHub refuses the close, naming the refusal (P2-N255)", async () => {
+    const prs = new FakePullRequests();
+    const repo = repoWith(plan());
+    const app = appOver(repo, prs);
+    prs.failCommentOrClose(PR_OLD);
+    await call(app, "task_open", { nodeId: "P1-N002", step: "execute" });
+    await call(app, "task_close", {
+      taskId: "T001",
+      status: "closed",
+      summary: "Built.",
+      pr: PR_OLD,
+    });
+    await call(app, "task_open", { nodeId: "P1-N004", step: "verify" });
+    await call(app, "task_close", {
+      taskId: "T002",
+      status: "blocked",
+      summary: "No tests.",
+      report: "The outcome is not met: no tests cover the new code.",
+    });
+    await call(app, "task_open", { nodeId: "P1-N002", step: "execute" });
+    const reworked = await call(app, "task_close", {
+      taskId: "T003",
+      status: "closed",
+      summary: "Opened a new pull request; the old one is superseded.",
+      pr: PR_NEW,
+    });
+    expect(reworked.isError).toBeUndefined();
+    expect(reworked.structuredContent!.supersededPullRequest).toBe(PR_OLD);
+    expect(reworked.structuredContent!.supersedeGithubError).toBeDefined();
+    // The record stands even though the GitHub close call was
+    // refused: PR_OLD stays open in the fake, but is already out of
+    // the merge set.
+    expect(
+      stateAtHead(repo).tasks.find((t) => t.id === "T001")!.supersededBy,
+    ).toBe(PR_NEW);
+    expect(prs.closed).toEqual([]);
+
+    await call(app, "task_open", { nodeId: "P1-N004", step: "verify" });
+    const verified = await call(app, "task_close", {
+      taskId: "T004",
+      status: "closed",
+      summary: "Verified.",
+      report: "Checked every criterion by hand, this round.",
+    });
+    expect(verified.isError).toBeFalsy();
+    expect(verified.structuredContent!.merged).toEqual([PR_NEW]);
+    expect(verified.structuredContent!.leftOut).toEqual([]);
+    expect(prs.merges).toEqual([PR_NEW]);
   });
 
   it("merges on the owner's acceptance in the view the same way, leaving the superseded pull request out", async () => {
@@ -918,7 +995,6 @@ describe("a superseded pull request left out of a node's merge (P2-N146)", () =>
     const repo = repoWith(plan());
     const app = appOver(repo, prs);
     await rework(app);
-    prs.set(PR_OLD, { open: false, merged: false });
     const res = await app.request(
       `/view/${OWNER}/${REPO}/node/P1-N002/action`,
       {
@@ -1373,7 +1449,7 @@ describe("GithubAppPullRequests", () => {
 });
 
 describe("what a session is told", () => {
-  it("sends the loop's protocol as the server's instructions, and lists twenty-eight tools", async () => {
+  it("sends the loop's protocol as the server's instructions, and lists thirty-one tools", async () => {
     const app = appOver(repoWith(plan()));
     const init = await rpc(app, "initialize", {
       protocolVersion: "2025-03-26",
@@ -1392,7 +1468,7 @@ describe("what a session is told", () => {
       expect(SERVER_INSTRUCTIONS).toContain(word);
     }
     const tools = await rpc(app, "tools/list", {});
-    expect((tools.result.tools as unknown[]).length).toBe(28);
+    expect((tools.result.tools as unknown[]).length).toBe(31);
   });
 });
 
@@ -1612,6 +1688,242 @@ describe("task_close faults (P5-N111, criterion 4)", () => {
     });
     expect(result.isError).toBeUndefined();
     expect(stateAtHead(repo).improvements).toBeUndefined();
+  });
+});
+
+describe("improvement_group (P5-N101, child 5, criteria 8 and 9)", () => {
+  function repoWithSettings(
+    state: State,
+    settings?: Record<string, unknown>,
+  ): FakeRepository {
+    const repo = repoWith(state);
+    if (settings !== undefined) {
+      repo.setFile(
+        SHA_A,
+        "orchestration/orchestrator.json",
+        JSON.stringify(settings),
+      );
+    }
+    return repo;
+  }
+
+  async function addEntry(
+    app: ReturnType<typeof createApp>,
+    text: string,
+    place: Record<string, unknown> = { node: "P1-N002" },
+  ): Promise<string> {
+    const added = await call(app, "improvement_add", {
+      place,
+      text,
+      source: "owner",
+      session: "the owner, in the view",
+    });
+    if (added.isError) {
+      throw new Error(`improvement_add failed: ${added.content[0]?.text}`);
+    }
+    return (added.structuredContent as { entry: string }).entry;
+  }
+
+  it("leaves one entry ungrouped of a node below the threshold", async () => {
+    const repo = repoWithSettings(plan(), {
+      improve: { causeParent: "P1-N001" },
+    });
+    const app = appOver(repo);
+    const id = await addEntry(app, "The fire check retried once.");
+    const result = await call(app, "improvement_group", {
+      entryIds: [id],
+      cause: "fire-retry",
+      reason: "The fire check keeps retrying on this node.",
+      session: "session_triager",
+    });
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toMatchObject({
+      cause: "fire-retry",
+      entries: [id],
+      node: null,
+      nodeCreated: false,
+      causeParentMissing: false,
+      reviewDueNow: false,
+    });
+    const s = stateAtHead(repo);
+    expect(s.improvements).toEqual([
+      expect.objectContaining({
+        id,
+        cause: "fire-retry",
+        causeReason: "The fire check keeps retrying on this node.",
+      }),
+    ]);
+    expect(s.improvements![0].node).toBeUndefined();
+    expect(checkState(s).findings).toEqual([]);
+    expect(isCanonical(repo)).toBe(true);
+  });
+
+  it("proposes exactly one node, identified and start: approve, once a cause repeats, naming it on both entries", async () => {
+    const repo = repoWithSettings(plan(), {
+      improve: { causeParent: "P1-N001" },
+    });
+    const app = appOver(repo);
+    const first = await addEntry(app, "The fire check retried once.");
+    const second = await addEntry(app, "The fire check retried again.");
+    const result = await call(app, "improvement_group", {
+      entryIds: [first, second],
+      cause: "fire-retry",
+      reason: "The fire check keeps retrying on this node.",
+      session: "session_triager",
+    });
+    expect(result.isError).toBeUndefined();
+    const content = result.structuredContent as {
+      node: string;
+      nodeCreated: boolean;
+    };
+    expect(content.nodeCreated).toBe(true);
+    expect(content.node).toMatch(/^P1-N\d+$/);
+    const s = stateAtHead(repo);
+    const proposed = s.nodes.find((n) => n.id === content.node)!;
+    expect(proposed).toMatchObject({
+      parent: "P1-N001",
+      stage: "identified",
+      start: "approve",
+      title: "Repeat cause: fire-retry",
+    });
+    for (const entry of s.improvements!) {
+      expect(entry.node).toBe(content.node);
+      expect(entry.cause).toBe("fire-retry");
+    }
+    expect(checkState(s).findings).toEqual([]);
+    expect(isCanonical(repo)).toBe(true);
+  });
+
+  it("reuses the node an earlier call already proposed for the same cause", async () => {
+    const repo = repoWithSettings(plan(), {
+      improve: { causeParent: "P1-N001" },
+    });
+    const app = appOver(repo);
+    const first = await addEntry(app, "The fire check retried once.");
+    const second = await addEntry(app, "The fire check retried again.");
+    const firstCall = await call(app, "improvement_group", {
+      entryIds: [first, second],
+      cause: "fire-retry",
+      reason: "The fire check keeps retrying on this node.",
+      session: "session_triager",
+    });
+    const nodeId = (firstCall.structuredContent as { node: string }).node;
+
+    const third = await addEntry(app, "A third fire retry on this node.");
+    const secondCall = await call(app, "improvement_group", {
+      entryIds: [third],
+      cause: "fire-retry",
+      reason: "The fire check keeps retrying on this node.",
+      session: "session_triager",
+    });
+    expect(secondCall.isError).toBeUndefined();
+    expect(secondCall.structuredContent).toMatchObject({
+      node: nodeId,
+      nodeCreated: false,
+    });
+    const s = stateAtHead(repo);
+    expect(
+      s.nodes.filter((n) => n.title === "Repeat cause: fire-retry"),
+    ).toHaveLength(1);
+    expect(s.improvements!.every((e) => e.node === nodeId)).toBe(true);
+  });
+
+  it("answers causeParentMissing and proposes no node when improve.causeParent is not set", async () => {
+    const repo = repoWithSettings(plan());
+    const app = appOver(repo);
+    const first = await addEntry(app, "The fire check retried once.");
+    const second = await addEntry(app, "The fire check retried again.");
+    const result = await call(app, "improvement_group", {
+      entryIds: [first, second],
+      cause: "fire-retry",
+      reason: "The fire check keeps retrying on this node.",
+      session: "session_triager",
+    });
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toMatchObject({
+      node: null,
+      nodeCreated: false,
+      causeParentMissing: true,
+    });
+    const s = stateAtHead(repo);
+    expect(s.nodes.some((n) => n.title.startsWith("Repeat cause:"))).toBe(
+      false,
+    );
+  });
+
+  it("proposes a node for a single entry whose place stopped a task, and marks a review due now", async () => {
+    const withBlockedTask: State = {
+      ...plan(),
+      tasks: [
+        task({
+          id: "T001",
+          node: "P1-N002",
+          status: "blocked",
+        }),
+      ],
+    };
+    const repo = repoWithSettings(withBlockedTask, {
+      improve: { causeParent: "P1-N001" },
+    });
+    repo.setFile(SHA_A, journalPathFor(NOW), "");
+    const app = appOver(repo);
+    const entry = await addEntry(app, "This stopped the task.", {
+      task: "T001",
+    });
+    const result = await call(app, "improvement_group", {
+      entryIds: [entry],
+      cause: "task-stopper",
+      reason: "This kind of entry keeps blocking its task.",
+      session: "session_triager",
+    });
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toMatchObject({
+      nodeCreated: true,
+      reviewDueNow: true,
+    });
+    const journalText = repo.files
+      .get(repo.heads.get("main")!)!
+      .get(journalPathFor(NOW))!;
+    expect(journalText).toContain('"event":"review-due"');
+    expect(journalText).toContain('"cause":"task-stopper"');
+  });
+
+  it("refuses naming the entry when one is not open", async () => {
+    const repo = repoWithSettings(plan(), {
+      improve: { causeParent: "P1-N001" },
+    });
+    const app = appOver(repo);
+    const result = await call(app, "improvement_group", {
+      entryIds: ["IE-9"],
+      cause: "fire-retry",
+      reason: "No such entry.",
+      session: "session_triager",
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("IE-9");
+    expect(repo.commits).toHaveLength(0);
+  });
+
+  it("refuses moving an entry already grouped under a different cause", async () => {
+    const repo = repoWithSettings(plan(), {
+      improve: { causeParent: "P1-N001" },
+    });
+    const app = appOver(repo);
+    const id = await addEntry(app, "The fire check retried once.");
+    await call(app, "improvement_group", {
+      entryIds: [id],
+      cause: "fire-retry",
+      reason: "The fire check keeps retrying on this node.",
+      session: "session_triager",
+    });
+    const result = await call(app, "improvement_group", {
+      entryIds: [id],
+      cause: "something-else",
+      reason: "A different reading.",
+      session: "session_triager",
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("fire-retry");
   });
 });
 

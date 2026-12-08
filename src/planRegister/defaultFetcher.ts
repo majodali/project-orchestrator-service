@@ -39,6 +39,8 @@ import { GithubAppPreviewDispatch } from "./previewDispatch.js";
 import type { PreviewDispatch } from "./previewDispatch.js";
 import { GithubAppRerunFailedRun } from "./rerunFailedRun.js";
 import type { RerunFailedRun } from "./rerunFailedRun.js";
+import { GithubAppToolRun } from "./toolRunClient.js";
+import type { ToolDispatch, ToolRunReader } from "./toolRunClient.js";
 import { GithubAppRegisterFetcher } from "./registerFetcher.js";
 import type { CommitReader, RegisterFetcher } from "./registerFetcher.js";
 import { GithubAppShowcaseFiles } from "./showcaseFiles.js";
@@ -241,6 +243,33 @@ export function getDefaultPreviewDispatch(
   );
   previewDispatchCache.set(key, dispatch);
   return dispatch;
+}
+
+const toolRunCache = new Map<string, GithubAppToolRun>();
+
+/** The tool-run client for one repository: its own App token, the
+ * same permission the preview dispatcher already needs (P6-N007,
+ * child A2, D152). Dispatch and verdict reading share one client
+ * and one cache entry, as `GithubAppCommitChecks` doubles as a
+ * `CheckRunsReader`. */
+export function getDefaultToolRun(
+  owner: string,
+  repo: string,
+  env: NodeJS.ProcessEnv = process.env,
+): ToolDispatch & ToolRunReader {
+  const key = repoKey(owner, repo);
+  const cached = toolRunCache.get(key);
+  if (cached) return cached;
+  const result = loadGithubAppConfig(env);
+  if (!result.ok) {
+    throw new GithubAppNotConfiguredError(result.missing);
+  }
+  const client = new GithubAppToolRun(
+    sharedTokenProvider(owner, repo, result.config),
+    instrumentedFetch,
+  );
+  toolRunCache.set(key, client);
+  return client;
 }
 
 const rerunFailedRunCache = new Map<string, GithubAppRerunFailedRun>();

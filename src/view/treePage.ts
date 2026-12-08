@@ -112,6 +112,7 @@ import {
   type NodeClass,
 } from "../model/check.js";
 import { lineOf } from "../model/loop.js";
+import { sortLineIds } from "../model/lines.js";
 import type { Decision, Node, State } from "../model/schema.js";
 import type { Project } from "../projects.js";
 import {
@@ -586,10 +587,10 @@ function lineGroupedRows(
     if (group) group.push(root);
     else rootsByLine.set(line, [root]);
   }
-  // Once the section exists, the lines sort ascending (criterion 8).
-  const lineIds = [...rootsByLine.keys()].sort(
-    (a, b) => Number(a.slice(1)) - Number(b.slice(1)),
-  );
+  // Once the section exists, the lines sort by `state.lineOrder` when
+  // it is given, else ascending (criterion 8, and the owner's further
+  // criterion).
+  const lineIds = sortLineIds([...rootsByLine.keys()], state.lineOrder);
   const rows: string[] = [];
   for (const lineId of lineIds) {
     const entry = state.lines?.[lineId];

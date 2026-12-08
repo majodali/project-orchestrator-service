@@ -220,6 +220,7 @@ import {
   addImprovementEntry,
   effectiveMergeRule,
   expectedHeads,
+  mergeSetOf,
   offerOn,
   parseMergeRuleSetting,
   pullRequestsOf,
@@ -2327,7 +2328,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
               await requirePendingDocs(store, pullRequests, state, id);
               const ensured = await ensureMerged(
                 pullRequests,
-                pullRequestsOf(state, id),
+                mergeSetOf(state, id),
                 undefined,
                 expectedHeads(state, id),
                 supersededPullRequestsOf(state, id),

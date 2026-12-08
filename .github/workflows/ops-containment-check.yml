@@ -1,0 +1,63 @@
+name: Ops containment check
+
+# Criterion 12 of node P2-N223 (C1b, docs/specs/p2-n223-iam-in-source-control.md):
+# the containment is shown, not asserted. Runs the four live attempts
+# against the real account and records AWS's own answer to each,
+# whichever way it falls (RU-019) — the operations role calling an
+# action outside its boundary, calling iam:PutRolePolicy on a third
+# role, calling iam:DeleteRolePermissionsBoundary on the production
+# deploy role, and the operations-read role calling iam:PutRolePolicy.
+# scripts/ops-containment-check.sh has the four attempts themselves.
+#
+# `workflow_dispatch` only, like oidc-preflight.yml — this is a check
+# the owner runs by hand (D599), never a trigger on any push or pull
+# request. Needs the owner's O12 bootstrap first (docs/runbook.md):
+# the throwaway role that stands in as attempt 2's "third role", and
+# the repository variable naming it.
+
+"on":
+  workflow_dispatch: {}
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  apply-role-attempts:
+    name: Attempts 1-3 (operations role)
+    runs-on: ubuntu-latest
+    environment: operations
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Configure AWS credentials (operations)
+        uses: aws-actions/configure-aws-credentials@cbe3b392738ccf3f987d68400dafcf4b0624a56c # v6.2.4
+        with:
+          role-to-assume: ${{ vars.AWS_OPS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Run attempts 1-3
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          PROD_DEPLOY_ROLE_NAME: project-orchestrator-service-deploy
+          THROWAWAY_ROLE_NAME: ${{ vars.AWS_OPS_CONTAINMENT_TEST_ROLE_NAME }}
+        run: ./scripts/ops-containment-check.sh apply-role-attempts
+
+  read-role-attempt:
+    name: Attempt 4 (operations-read role)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Configure AWS credentials (operations-read)
+        uses: aws-actions/configure-aws-credentials@cbe3b392738ccf3f987d68400dafcf4b0624a56c # v6.2.4
+        with:
+          role-to-assume: ${{ vars.AWS_OPS_READ_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Run attempt 4
+        env:
+          PROD_DEPLOY_ROLE_NAME: project-orchestrator-service-deploy
+        run: ./scripts/ops-containment-check.sh read-role-attempt

@@ -1,10 +1,15 @@
 /**
  * Reads a node's criteria list from its note, by one stated rule
  * (node P5-N091, docs/specs/p5-n091-criteria-table.md, "The rule").
- * This is the only module in the view that parses a criterion: it
- * answers either a list — each entry the number as written and the
- * criterion's text — or no list with one of four reasons:
+ * It answers either a list — each entry the number as written and
+ * the criterion's text — or no list with one of four reasons:
  * `no-criteria-line`, `points-elsewhere`, `numbering`, `over-20`.
+ *
+ * The one place this rule is written (node P5-N126, docs/specs/
+ * p5-n092-criterion-status.md, "The note migration"): called by
+ * `criteria_from_notes` to write the `criteria` field, and still by
+ * the view for a node that carries none, so that node's panel keeps
+ * showing what it showed before the field existed.
  *
  * Notes are not rewritten to fit the rule. The rule fits the notes.
  */

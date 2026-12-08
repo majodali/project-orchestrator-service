@@ -1987,6 +1987,12 @@ message this node's code writes ever carries a token (criterion 8) —
 only the dispatch call itself, over HTTPS, ever sees the App's
 installation token.
 
+**A node's own custom tools (P6-N007) need no further grant.** The
+three tool points — before an execute close, at verification, after
+the merge — dispatch a workflow the same way, through the same App
+and the same `Actions: Read and write` permission above; no new
+owner action this section's O-prev-6 does not already cover.
+
 **O-prev-6 — the owner action this node cannot finish without
 (D152).** Grant the production App `Actions: Read and write` on
 `majodali/project-orchestrator-service` as above, and set the
@@ -2715,3 +2721,79 @@ four deploy-role documents without erroring; its `apply` job waits for
 a review in the `operations` environment rather than running
 immediately. C1b (P2-N233) is the node that runs this for the first
 time and records what it shows.
+
+## A throwaway role for the containment check: owner action O12 (node P2-N223, C1b)
+
+Criterion 12 of
+[the IAM documents in source control](https://github.com/majodali/project-orchestrator/blob/main/docs/specs/p2-n223-iam-in-source-control.md)
+runs four live attempts against the real account and records AWS's
+own answer to each (RU-019): the operations role calling an action
+outside its boundary, calling `iam:PutRolePolicy` on a third role,
+calling `iam:DeleteRolePermissionsBoundary` on the production deploy
+role, and the operations-read role calling `iam:PutRolePolicy`.
+`.github/workflows/ops-containment-check.yml` runs the four, but the
+second attempt needs a role to aim at that is not one of the two
+deploy roles — a role dedicated to this test alone, so that even an
+unexpected success grants nothing real (D599, D631). O11 above does
+not create it; do O12 once O11 is done and C1b's pull request exists.
+
+1. IAM → Roles → **Create role** → **Custom trust policy** → paste
+   the trust policy below (account ID substituted). It trusts nothing
+   that will ever actually assume it — this role is written to by the
+   containment check, never assumed by anything — but IAM requires
+   every role to carry a trust policy, so this names the account's own
+   root user, the ordinary placeholder for a role nothing assumes.
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {
+         "Effect": "Allow",
+         "Principal": {
+           "AWS": "arn:aws:iam::<ACCOUNT_ID>:root"
+         },
+         "Action": "sts:AssumeRole"
+       }
+     ]
+   }
+   ```
+
+2. **Add permissions**: skip — attach nothing, ever. This role stays
+   empty for as long as the containment check exists; that emptiness
+   is the whole point of using it as attempt 2's target. Under **Set
+   permissions boundary**, leave it unset — it is not one of the four
+   roles the operations boundary governs, and needs no boundary of its
+   own to stay harmless when it carries no permissions at all →
+   **Create role**.
+3. Name it `ops-containment-check-throwaway` — deliberately outside
+   both the `project-orchestrator-service-*` prefix the deploy roles'
+   own `iam:` reach covers and the `ops-*` names the two operations
+   roles carry, so it is unmistakably neither (same reasoning as "Why
+   the operations roles are not named like a deploy role" above).
+
+**Verify:** the role's **Permissions** tab shows no attached or inline
+policy and no permissions boundary.
+
+4. `majodali/project-orchestrator-service` → **Settings** → **Secrets
+   and variables** → **Actions** → **Variables** tab → **New
+   repository variable**. Not a secret: an IAM role name carries no
+   account number and names nothing but this role (the same category
+   as O11(f)'s two ARNs, one step more public still).
+
+   | Repository variable name             | Value                                     |
+   | ------------------------------------ | ----------------------------------------- |
+   | `AWS_OPS_CONTAINMENT_TEST_ROLE_NAME` | `ops-containment-check-throwaway` (above) |
+
+**Verify O12 as a whole:** the repository variable
+`AWS_OPS_CONTAINMENT_TEST_ROLE_NAME` is set, and the role it names
+exists, carries the trust policy above, and nothing else. Dispatch
+`.github/workflows/ops-containment-check.yml` (**Actions** →
+**Ops containment check** → **Run workflow**) and approve the
+`operations` environment when it waits; its "Attempts 1-3" job
+summary and "Attempt 4" job summary together show all four attempts
+denied. C1b (P2-N233) records what they show. If any attempt shows
+**ALLOWED (unexpected)** instead, the job's own log names what to do
+right away — re-attach the production deploy role's permissions
+boundary first if attempt 3 is the one that succeeded — and tell the
+assistant session regardless of which attempt it was.

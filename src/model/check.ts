@@ -11,6 +11,7 @@ import path from "node:path";
 import picomatch from "picomatch";
 import type { ZodError } from "zod";
 
+import { sortLineIds } from "./lines.js";
 import { lineOf } from "./loop.js";
 import { isOrdered, orderSiblingsByDependency } from "./order.js";
 import { renderBacklog, renderPlan, renderRegister } from "./render.js";
@@ -378,8 +379,10 @@ export function tasksClosedWithinDays(
 /** Work nodes done against their total, grouped by the `P<n>` prefix
  * of the identifier (the progress strip, P5-N066, criterion 1, "Where
  * each figure comes from": "the same, grouped by the `P<n>` prefix of
- * the identifier"), in line order. Check nodes count in no total, the
- * same convention the view's own summary uses. */
+ * the identifier"), ordered by `sortLineIds` against `state.lineOrder`
+ * — the same order the tree and `docs/plan.md` show (P5-N099,
+ * criterion 5). Check nodes count in no total, the same convention
+ * the view's own summary uses. */
 export interface LineProgress {
   line: string;
   done: number;
@@ -401,9 +404,10 @@ export function nodesDoneByLine(
     if (classes.get(n.id) === "done") entry.done += 1;
     byLine.set(line, entry);
   }
-  return [...byLine.entries()]
-    .sort(([a], [b]) => Number(a.slice(1)) - Number(b.slice(1)))
-    .map(([line, counts]) => ({ line, ...counts }));
+  return sortLineIds([...byLine.keys()], state.lineOrder).map((line) => ({
+    line,
+    ...byLine.get(line)!,
+  }));
 }
 
 /** Work nodes' `done` dates, bucketed by calendar day, the `days`
@@ -1139,6 +1143,23 @@ export function checkState(value: unknown): {
       null,
       `the improvement list carries ${state.improvements!.length} open entries`,
     );
+  }
+
+  // 19. Criteria (docs/specs/p5-n092-criterion-status.md, The field):
+  // an id repeated within one node's list is a violation naming the
+  // node — not a schema refinement, since a schema failure answers
+  // `subject: null` (`zodFindings`), which cannot. The bound of 20
+  // entries stays in the schema.
+  for (const n of state.nodes) {
+    if (!n.criteria) continue;
+    const seen = new Set<string>();
+    for (const c of n.criteria) {
+      if (seen.has(c.id)) {
+        find("violation", 19, n.id, `criteria id ${c.id} is repeated`);
+        break;
+      }
+      seen.add(c.id);
+    }
   }
 
   // 10. Siblings follow the siblings they depend on.

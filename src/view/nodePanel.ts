@@ -82,7 +82,7 @@ import {
   type FailedWatch,
 } from "./mergeWatchFailures.js";
 import type { PageCommit } from "./html.js";
-import { criteriaOf, type Criterion } from "./criteria.js";
+import { criteriaOf } from "../model/criteriaFromNote.js";
 import { blobUrl, escapeHtml, richText } from "./html.js";
 import {
   classBadge,
@@ -528,18 +528,19 @@ function verifyJudgementOf(
   };
 }
 
-/** One row of the criteria table (node P5-N091, "The table"): the
- * number as written and the text, the text cell wrapping anywhere so
- * a criterion with no spaces in it (the longest today is 560
- * characters, on P2-N218) cannot push the page sideways. */
-function criterionRow(c: Criterion): string {
-  return `<tr data-criterion="${escapeHtml(c.number)}"><td>${escapeHtml(c.number)}</td><td>${richText(c.text)}</td></tr>`;
+/** One row of the criteria table (node P5-N091, "The table"), from
+ * either source the table reads (node P5-N126, child A): the field's
+ * own entries, or a note's items mapped to the same `id`/`text`
+ * shape. The text cell wraps anywhere so a criterion with no spaces
+ * in it (the longest today is 560 characters, on P2-N218) cannot
+ * push the page sideways. */
+function criterionRow(c: { id: string; text: string }): string {
+  return `<tr data-criterion="${escapeHtml(c.id)}"><td>${escapeHtml(c.id)}</td><td>${richText(c.text)}</td></tr>`;
 }
 
 /** The criteria table (node P5-N091, "The table"): two columns, no
- * status, tick or evidence column — those are the next chunk, and
- * ./criteria.ts is the only place that changes when they come. */
-function criteriaTable(items: readonly Criterion[]): string {
+ * status, tick or evidence column yet — those are the next chunk. */
+function criteriaTable(items: readonly { id: string; text: string }[]): string {
   return [
     '<div class="table-wrap"><table class="criteria" data-criteria-table>',
     "<thead><tr><th>#</th><th>Criterion</th></tr></thead>",
@@ -568,18 +569,27 @@ function documentLine(
   };
 }
 
-/** Section 2's criteria part, the four branches node P5-N091's
- * specification sets out ("Section 2, branch by branch"):
- * `data-criteria-source` keeps exactly its three values `note`,
- * `document` and `none` so the assertions from before this node
- * stand; where no list is answered, `data-criteria-reason` carries
- * the reason the rule gave (./criteria.ts), the fact the next
- * chunk's status needs, recorded rather than announced at the owner. */
+/** Section 2's criteria part: a node whose `criteria` field is
+ * present and non-empty shows the table built from it,
+ * `data-criteria-source="field"` (node P5-N126, child A), above node
+ * P5-N091's four branches ("Section 2, branch by branch"), kept
+ * unchanged for a node with no field: `data-criteria-source` keeps
+ * its `note`, `document` and `none` values so the assertions from
+ * before this node stand; where no list is answered,
+ * `data-criteria-reason` carries the reason the rule gave
+ * (../model/criteriaFromNote.ts), the fact the next chunk's status
+ * needs, recorded rather than announced at the owner. */
 function criteriaPart(node: Node, commit: PageCommit): string {
-  const result = criteriaOf(node.note);
   const document = documentLine(node, commit);
+  if (node.criteria !== undefined && node.criteria.length > 0) {
+    const table = criteriaTable(node.criteria);
+    return `<div data-criteria-source="field">${table}${document ? document.html : ""}</div>`;
+  }
+  const result = criteriaOf(node.note);
   if (result.kind === "list") {
-    const table = criteriaTable(result.items);
+    const table = criteriaTable(
+      result.items.map((i) => ({ id: i.number, text: i.text })),
+    );
     return `<div data-criteria-source="note">${table}${document ? document.html : ""}</div>`;
   }
   if (document) {
