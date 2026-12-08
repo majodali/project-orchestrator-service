@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SQSClient } from "@aws-sdk/client-sqs";
 
 import { createApp } from "../src/httpApp.js";
 import type { CreateAppOptions } from "../src/httpApp.js";
@@ -8,6 +9,7 @@ import type {
   ChecksMessageBody,
   ChecksQueueSender,
 } from "../src/checks/queue.js";
+import { resetDefaultChecksQueueForTests } from "../src/checks/default.js";
 import { sampleState } from "./support/states.js";
 import {
   FAKE_MCP_TOKEN,
@@ -148,6 +150,8 @@ function deferredLines(repo: FakeRepository): Array<Record<string, unknown>> {
 beforeEach(() => viewEnv());
 afterEach(() => {
   process.env = { ...ORIGINAL_ENV };
+  resetDefaultChecksQueueForTests();
+  vi.restoreAllMocks();
 });
 
 describe("a committed write queues its checks and answers at once (criterion 1)", () => {
@@ -253,5 +257,32 @@ describe("the in-request fallback (criterion 8)", () => {
     );
     const errorLines = logged.filter((l) => l.event === "service-error");
     expect(errorLines.some((l) => l.step === "checks-send")).toBe(false);
+  });
+
+  it("runs in the request, leaves the caller's answer unchanged, and logs one service-error line naming the sha, when the real send's three attempts are all exhausted", async () => {
+    process.env.CHECKS_QUEUE_URL = "https://example/queue";
+    vi.spyOn(SQSClient.prototype, "send").mockRejectedValue(new Error("boom"));
+    const repo = repoWith(sampleState());
+    const app = appOver(repo); // no checksQueue option: reads CHECKS_QUEUE_URL
+    const { logSpy, logged } = spyOnLog();
+
+    const result = await call(app, "node_update", {
+      nodeId: "P1-N006",
+      stage: "executing",
+      reason: "work started",
+      session: "test-session",
+      ownerInstruction: "the owner dictated this change",
+    });
+    logSpy.mockRestore();
+
+    expect(result.isError).toBeUndefined();
+    const lines = writeStepLines(logged);
+    expect(lines.some((l) => l.step === "check:fire")).toBe(true);
+    const sha = repo.commits[0]!.sha;
+    const sendErrorLines = logged.filter(
+      (l) => l.event === "service-error" && l.step === "checks-send",
+    );
+    expect(sendErrorLines).toHaveLength(1);
+    expect(sendErrorLines[0]!.sha).toBe(sha);
   });
 });
