@@ -19,8 +19,10 @@
  */
 
 import { changedNodesSince } from "../model/check.js";
+import { closeStale, staleTasks } from "../model/loop.js";
 import type { State } from "../model/schema.js";
 import type { StateStore } from "../model/store.js";
+import { parseTaskLivenessSettings } from "../model/taskLiveness.js";
 import type { CommitReader } from "../planRegister/registerFetcher.js";
 import { readSettingsText } from "../settingsFile.js";
 import { FireHttpError, type FireFn } from "../fire/client.js";
@@ -268,17 +270,58 @@ export async function runTaskQuietCheck(
   store: StateStore,
   runtime: TriagerRuntime,
 ): Promise<readonly QuietTask[]> {
-  const read = await store.read();
+  let read = await store.read();
+  if (read.state === null) return [];
+  const now = runtime.now();
+
+  const settingsText = await readSettingsText(runtime.settingsReader, read.sha);
+  const triagerSettings = parseTriagerSettings(settingsText);
+  const taskLivenessSettings = parseTaskLivenessSettings(settingsText);
+
+  let journalText = await store.readJournalAt(read.sha);
+  let lastWriteByTask = lastStateWriteTimestampsByTask(journalText);
+
+  // The deadline close (P2-N271, specification §7): the guaranteed,
+  // timer-based backstop for a plan with no session calling
+  // `task_next`, gated on `taskLiveness.enabled` alone — never on
+  // `triager.enabled` or `triager.events`, so the two quiet paths
+  // never again disagree about whether the rule itself is on (the
+  // plan's own observation 4).
+  if (taskLivenessSettings.enabled) {
+    const due = staleTasks(
+      read.state,
+      now,
+      lastWriteByTask,
+      taskLivenessSettings,
+    );
+    if (due.length > 0) {
+      await store.write("stale tasks closed by task_check_quiet", (state) => {
+        const ids = closeStale(
+          state,
+          now,
+          isoNoMillis(now),
+          lastWriteByTask,
+          taskLivenessSettings,
+        );
+        return {
+          task: null,
+          node: null,
+          session: null,
+          note: `task_check_quiet closed ${ids.join(", ")} as stale`,
+        };
+      });
+      read = await store.read();
+      if (read.state === null) return [];
+      journalText = await store.readJournalAt(read.sha);
+      lastWriteByTask = lastStateWriteTimestampsByTask(journalText);
+    }
+  }
+
+  if (!triagerSettings.enabled) return [];
   if (read.state === null) return [];
   const state: State = read.state;
 
-  const settings = await readSettingsAt(runtime.settingsReader, read.sha);
-  if (!settings.enabled) return [];
-  const now = runtime.now();
-
-  const journalText = await store.readJournalAt(read.sha);
   const { taskQuietRaised } = parseTriagerJournal(journalText);
-  const lastWriteByTask = lastStateWriteTimestampsByTask(journalText);
   const taskQuietRaisedTs = lastTaskQuietRaisedTimestamps(taskQuietRaised);
 
   const quiet = tasksGoneQuiet(
@@ -286,7 +329,7 @@ export async function runTaskQuietCheck(
     now,
     lastWriteByTask,
     taskQuietRaisedTs,
-    settings.quietMinutes,
+    triagerSettings.quietMinutes,
   );
   await recordTaskQuietRaises(store, now, quiet);
   return quiet;

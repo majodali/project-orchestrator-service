@@ -43,6 +43,7 @@ import {
   REPORT_MAX_CHARS,
   STAGES,
   STEPS,
+  TASK_PROGRESS_NOTE_MAX_CHARS,
   TASK_STATUSES,
   TAKEN_VALUES,
   acceptanceRecordSchema,
@@ -84,6 +85,7 @@ import {
   mergeSetOf,
   nextDecisionId,
   nextTaskId,
+  notOpenTaskMessage,
   offerOn,
   openParkedDecisions,
   openTask,
@@ -235,6 +237,7 @@ import { getFireToken } from "./fire/secrets.js";
 import {
   activePreviewReservation,
   answeredFires,
+  lastStateWriteTimestampsByTask,
   matchFiredFor,
   parseJournal,
   parseTaskOpens,
@@ -246,6 +249,12 @@ import {
   type PreviewReleasedLine,
   type PreviewReservedLine,
 } from "./fire/ledger.js";
+import { parseTaskLivenessSettings } from "./model/taskLiveness.js";
+import {
+  taskDeadline,
+  TASK_TIME_LIMIT_HOURS,
+  type Deadline,
+} from "./model/taskDeadline.js";
 import { buildRunMeasures } from "./model/runMeasures.js";
 import { reduceRunMeasures } from "./model/runFiguresBudget.js";
 import {
@@ -503,9 +512,7 @@ function authorize(
     const task = state.tasks.find((t) => t.id === input.task);
     if (!task) throw new NotFoundError(`no task ${input.task}`);
     if (task.status !== "open") {
-      throw new NotFoundError(
-        `task ${input.task} is ${task.status}, not open; a write needs an open task: claim the node with task_open`,
-      );
+      throw new NotFoundError(notOpenTaskMessage(task));
     }
     return { task: task.id, note: "" };
   }
@@ -635,6 +642,14 @@ function today(now: () => Date): string {
 
 function timestamp(now: () => Date): string {
   return now()
+    .toISOString()
+    .replace(/\.\d{3}Z$/, "Z");
+}
+
+/** `ts` plus `minutes`, in this file's own timestamp format — no
+ * milliseconds, matching `timestamp` above (P2-N271). */
+function plusMinutes(ts: string, minutes: number): string {
+  return new Date(new Date(ts).getTime() + minutes * 60_000)
     .toISOString()
     .replace(/\.\d{3}Z$/, "Z");
 }
@@ -2539,6 +2554,11 @@ export function registerStateTools(
           .describe(
             "Raises or clears the node's own merge rule, past the project's setting. A session under a task may only raise it to owner-approves; lowering it to on-green, or clearing it, needs the owner's instruction or the view. Not part of the node's scope.",
           ),
+        estimateMinutes: nodeSchema.shape.estimateMinutes
+          .nullable()
+          .describe(
+            "The execute step's own estimate, in whole minutes, 1 to 1440, or null to clear it. Advisory, like budget and mergeRule: not part of the node's scope.",
+          ),
         ...authorityFields,
         session: sessionField,
         idempotencyKey: idempotencyField,
@@ -3319,40 +3339,67 @@ export function registerStateTools(
             `orchestration/state.json at ${read.sha} does not validate:\n${findingsText(read.findings)}`,
           );
         }
+        // The deadline rule (P2-N271) needs the settings and the
+        // journal *before* it can tell whether any task is past its
+        // deadline — unlike the plain 24-hour cap this replaces, which
+        // read neither. Both are read once, here, only when there is
+        // an open task to weigh or the caller's own session parses a
+        // body `firedFor` could match against; the same journal text
+        // then serves `firedFor` below too, so this is one read for
+        // two readers, never two (specification §7).
         let staleClosed: string[] = [];
-        if (staleTasks(read.state, now()).length > 0) {
-          const staleResult = await store().write(
-            "stale tasks closed by task_next",
-            (state) => {
-              staleClosed = closeStale(state, now(), timestamp(now));
-              return {
-                task: null,
-                node: null,
-                session: input.session ?? null,
-                note: `task_next closed ${staleClosed.join(", ")} as stale`,
-              };
-            },
+        const sessionParses =
+          input.session !== undefined && sessionBody(input.session) !== null;
+        const hasOpenTask = read.state.tasks.some((t) => t.status === "open");
+        let journalText: string | null = null;
+        if (hasOpenTask || sessionParses) {
+          const settings = parseTaskLivenessSettings(
+            await store().readSettingsAt(read.sha),
           );
-          // A stale close can itself make a step newly offered (the
-          // node's open task is gone), so it gets the same fire check
-          // every other write does, and the same watch check: a
-          // `task` watch narrowed to `stale` matches it too.
-          await checkFire(input.session);
-          await checkWatches(staleResult);
-          read = await store().read();
-          if (read.state === null) {
-            return toolError(
-              `orchestration/state.json at ${read.sha} does not validate:\n${findingsText(read.findings)}`,
+          journalText = await store().readJournalAt(read.sha);
+          const lastWriteByTask = lastStateWriteTimestampsByTask(journalText);
+
+          if (
+            staleTasks(read.state, now(), lastWriteByTask, settings).length > 0
+          ) {
+            const staleResult = await store().write(
+              "stale tasks closed by task_next",
+              (state) => {
+                staleClosed = closeStale(
+                  state,
+                  now(),
+                  timestamp(now),
+                  lastWriteByTask,
+                  settings,
+                );
+                return {
+                  task: null,
+                  node: null,
+                  session: input.session ?? null,
+                  note: `task_next closed ${staleClosed.join(", ")} as stale`,
+                };
+              },
             );
+            // A stale close can itself make a step newly offered (the
+            // node's open task is gone), so it gets the same fire check
+            // every other write does, and the same watch check: a
+            // `task` watch narrowed to `stale` matches it too.
+            await checkFire(input.session);
+            await checkWatches(staleResult);
+            read = await store().read();
+            if (read.state === null) {
+              return toolError(
+                `orchestration/state.json at ${read.sha} does not validate:\n${findingsText(read.findings)}`,
+              );
+            }
           }
         }
         const state = read.state;
         const found = candidates(state, input.role, input.repository);
 
-        // `firedFor` (P2-N122): read the journal at most once, at the
-        // sha this answer carries, after the stale-close branch above
-        // — and only when the caller's own session parses a body to
-        // match against (criterion 7).
+        // `firedFor` (P2-N122): the journal text read above, read at
+        // most once per call — only when the caller's own session
+        // parses a body to match against (criterion 7).
         let firedFor:
           | {
               node: string;
@@ -3362,11 +3409,7 @@ export function registerStateTools(
               detail?: string;
             }
           | undefined;
-        if (
-          input.session !== undefined &&
-          sessionBody(input.session) !== null
-        ) {
-          const journalText = await store().readJournalAt(read.sha);
+        if (sessionParses && journalText !== null) {
           const match = matchFiredFor(
             parseJournal(journalText).firedSession,
             input.session,
@@ -3925,6 +3968,12 @@ export function registerStateTools(
           "What a `plan` or `specify` step closing `closed` delivers as " +
             "the node's criteria, by id and text, as it delivers `docs`, " +
             "`title` and `outcome`.",
+        ),
+        estimateMinutes: nodeSchema.shape.estimateMinutes.describe(
+          "The execute step's own estimate, in whole minutes, 1 to " +
+            "1440, delivered at a `plan` or `specify` step's close with " +
+            "status `closed`, as `title`, `outcome` and `docs` are. " +
+            "Advisory, like budget and mergeRule: not part of the node's scope.",
         ),
         complexity: levelInputSchema
           .optional()
@@ -4884,6 +4933,182 @@ export function registerStateTools(
         }
         return result;
       }),
+  );
+
+  server.registerTool(
+    "task_progress",
+    {
+      title: "A progress report",
+      description:
+        "Records one progress report on an open task (P2-N271): the task, the " +
+        "calling session, a note of what is happening and what may be blocking " +
+        "it, and an optional ETA in whole minutes from now. Replaces the task's " +
+        "`lastUpdate` whole and moves its deadline. A report sent within " +
+        "`minReportMinutes` of the last one is accepted and commits nothing, " +
+        "answering `recorded: false`, the deadline as it stands, and " +
+        "`nextReportAt`. Refused when there is no such task, when it is not " +
+        "open (naming its status, and, where it closed stale, the deadline it " +
+        "passed and when), or when the task's own session differs from the " +
+        "caller's, naming both.",
+      inputSchema: {
+        taskId: z.string().regex(/^T\d{3,}$/),
+        session: z
+          .string()
+          .min(1)
+          .describe(
+            "The task's own calling session: required and non-empty, unlike " +
+              "every other tool's `session` — a report whose writer is unknown " +
+              "is no liveness signal.",
+          ),
+        note: z
+          .string()
+          .min(1)
+          .max(TASK_PROGRESS_NOTE_MAX_CHARS)
+          .describe(
+            "What is happening and what may be blocking it, at most " +
+              `${TASK_PROGRESS_NOTE_MAX_CHARS} characters.`,
+          ),
+        etaMinutes: z
+          .number()
+          .int()
+          .min(1)
+          .max(1440)
+          .optional()
+          .describe(
+            "An ETA in whole minutes from now. Never pushes the task past " +
+              "its 24-hour limit, which stays absolute (D653); the answer " +
+              "says so when it was cut back.",
+          ),
+        idempotencyKey: idempotencyField,
+      },
+    },
+    async (input) =>
+      run(() =>
+        withIdempotency(
+          "task_progress",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            const read = await store().read();
+            if (read.state === null) {
+              return toolError(
+                `orchestration/state.json at ${read.sha} does not validate:\n${findingsText(read.findings)}`,
+              );
+            }
+            const existing = read.state.tasks.find(
+              (t) => t.id === input.taskId,
+            );
+            if (!existing) {
+              throw new NotFoundError(`no task ${input.taskId}`);
+            }
+            if (existing.status !== "open") {
+              throw new NotFoundError(notOpenTaskMessage(existing));
+            }
+            if (
+              existing.session !== null &&
+              existing.session !== input.session
+            ) {
+              throw new NotFoundError(
+                `task ${existing.id}'s session is ${JSON.stringify(existing.session)}, ` +
+                  `not ${JSON.stringify(input.session)}: a progress report must come ` +
+                  "from the task's own session.",
+              );
+            }
+
+            const settings = parseTaskLivenessSettings(
+              await store().readSettingsAt(read.sha),
+            );
+            const journalText = await store().readJournalAt(read.sha);
+            const lastWriteByTask = lastStateWriteTimestampsByTask(journalText);
+            const node = read.state.nodes.find((n) => n.id === existing.node);
+
+            // The no-op (specification §6): a report within
+            // `minReportMinutes` of the last one commits nothing — a
+            // refusal would stop the session, and the deadline it holds
+            // is already fresh.
+            if (existing.lastUpdate !== undefined) {
+              const minutesSince =
+                (now().getTime() - new Date(existing.lastUpdate.at).getTime()) /
+                60_000;
+              if (minutesSince < settings.minReportMinutes) {
+                const deadline = taskDeadline(
+                  existing,
+                  node,
+                  lastWriteByTask,
+                  settings,
+                );
+                return ok({
+                  task: existing.id,
+                  recorded: false,
+                  at: existing.lastUpdate.at,
+                  note: existing.lastUpdate.note,
+                  etaAt: existing.lastUpdate.etaAt,
+                  deadline,
+                  nextReportAt: plusMinutes(
+                    existing.lastUpdate.at,
+                    settings.minReportMinutes,
+                  ),
+                });
+              }
+            }
+
+            const ts = timestamp(now);
+            const etaAt =
+              input.etaMinutes !== undefined
+                ? plusMinutes(ts, input.etaMinutes)
+                : null;
+            let deadline: Deadline | null = null;
+
+            const result = await store().write(
+              `${input.taskId}: progress reported`,
+              (state) => {
+                const t = state.tasks.find((x) => x.id === input.taskId)!;
+                t.lastUpdate = { at: ts, note: input.note, etaAt };
+                deadline = taskDeadline(
+                  t,
+                  state.nodes.find((n) => n.id === t.node),
+                  lastWriteByTask,
+                  settings,
+                );
+                return {
+                  task: t.id,
+                  node: t.node,
+                  session: input.session,
+                  note: `task_progress ${t.id}: ${input.note}`,
+                };
+              },
+            );
+
+            // D653: an ETA never pushes the task past its 24-hour cap —
+            // absent for a task with no `opened` (none here, since the
+            // task is open), named so `task_progress`'s own answer says
+            // when (criterion 10).
+            const capAt =
+              existing.opened !== null
+                ? plusMinutes(existing.opened, TASK_TIME_LIMIT_HOURS * 60)
+                : null;
+            const cappedAt24Hours =
+              etaAt !== null && capAt !== null && etaAt > capAt
+                ? `The 24-hour limit still closes this task at ${capAt}.`
+                : undefined;
+
+            return afterWrite(
+              result,
+              {
+                task: existing.id,
+                recorded: true,
+                at: ts,
+                note: input.note,
+                etaAt,
+                deadline,
+                ...(cappedAt24Hours !== undefined ? { cappedAt24Hours } : {}),
+              },
+              input.session,
+              idempotencyFor("task_progress", input.idempotencyKey, argsHash),
+            );
+          },
+        ),
+      ),
   );
 
   /** At most this many nodes `merge_rule_check` examines a pass

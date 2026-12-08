@@ -1506,6 +1506,7 @@ describe("what a session is told", () => {
       "task_cost",
       "task_next",
       "task_open",
+      "task_progress",
       "wake_mailbox_probe",
       "watch_cancel",
       "watch_check_quiet",
