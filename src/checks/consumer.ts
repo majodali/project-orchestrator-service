@@ -18,6 +18,13 @@
  * dead-lettered message carries returns to the ledger the *next* run
  * drains rather than dying in the dead-letter queue with it — "no
  * check is lost for good" survives the DLQ.
+ *
+ * A re-run cannot fire twice or append a duplicate journal line, and
+ * cannot wake a non-repeating watch twice (`liveWatches`,
+ * `src/watch/ledger.ts`, drops one already in `watch-fired`, committed
+ * before the mailbox post). A **repeating** watch can wake again on a
+ * redelivery: today's resume path has the same exposure, so this node
+ * does not add it — recorded here rather than left to be found.
  */
 
 import { runWithRequestScope } from "../model/requestScope.js";
