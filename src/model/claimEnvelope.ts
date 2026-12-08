@@ -24,6 +24,10 @@
 import { ANSWER_BUDGETS, answerBytes } from "./answerBudgets.js";
 import { decisionsForTask, standingDecisions } from "./mutations.js";
 import type { State, Task, ToolRunResult } from "./schema.js";
+import {
+  withholdDecisionRecord,
+  type DecisionWithholding,
+} from "./workerAccount.js";
 
 const MAX_TASKS = 5;
 const ANCESTOR_QUESTION_CUT = 120;
@@ -65,6 +69,18 @@ export interface EnvelopeDecision {
   /** Present only when this decision no longer governs (P2-N129):
    * names the decision that does. */
   replacedBy?: string;
+  /** Present only on a worker-raised decision of the verified node, in
+   * a blind verify claim (P6-N069, criterion 4): `question`, `chosen`
+   * and these three, all `WITHHELD`, with `parked` kept beside
+   * `decided` and `source` above. */
+  options?: string;
+  default?: string;
+  rationale?: string;
+  ownerWords?: string;
+  parked?: boolean;
+  /** Present only when a worker-raised decision's own origin could not
+   * be read (criterion 3): why it was withheld fail closed. */
+  originUnreadable?: string;
 }
 
 export interface EnvelopeStanding {
@@ -105,19 +121,49 @@ export function allTasks(state: State, nodeId: string): EnvelopeTask[] {
 
 /** The ancestors' decisions this node's claim reads first, leaned: a
  * decision that is also a standing precedent is left out, since
- * `standing` already answers it (F10). */
-function leanDecisions(state: State, nodeId: string): EnvelopeDecision[] {
+ * `standing` already answers it (F10). `workerRaised`, present only
+ * on a blind verify claim (P6-N069), carries the verified node's own
+ * worker-raised decisions, already classified by `classifyDecisions`:
+ * each is marked withheld here (criterion 4) instead of leaned; every
+ * other decision — the owner's, the planner's asks, the ancestors'
+ * — is leaned exactly as before (criterion 5). */
+function leanDecisions(
+  state: State,
+  nodeId: string,
+  workerRaised?: ReadonlyMap<string, DecisionWithholding>,
+): EnvelopeDecision[] {
   return decisionsForTask(state, nodeId)
     .filter((d) => !d.standing)
-    .map((d) => ({
-      id: d.id,
-      node: d.node,
-      question: cut(d.question, ANCESTOR_QUESTION_CUT),
-      chosen: cut(d.chosen!, ANCESTOR_CHOSEN_CUT),
-      decided: d.decided,
-      source: d.source,
-      ...(d.replacedBy ? { replacedBy: d.replacedBy } : {}),
-    }));
+    .map((d) => {
+      const mark = workerRaised?.get(d.id);
+      if (mark?.withhold) {
+        return withholdDecisionRecord(
+          {
+            id: d.id,
+            node: d.node,
+            decided: d.decided,
+            source: d.source,
+            ...(d.parked !== undefined ? { parked: d.parked } : {}),
+            question: d.question,
+            options: d.options,
+            default: d.default,
+            chosen: d.chosen,
+            rationale: d.rationale,
+            ownerWords: d.ownerWords,
+          },
+          mark.reason,
+        ) as unknown as EnvelopeDecision;
+      }
+      return {
+        id: d.id,
+        node: d.node,
+        question: cut(d.question, ANCESTOR_QUESTION_CUT),
+        chosen: cut(d.chosen!, ANCESTOR_CHOSEN_CUT),
+        decided: d.decided,
+        source: d.source,
+        ...(d.replacedBy ? { replacedBy: d.replacedBy } : {}),
+      };
+    });
 }
 
 function leanStanding(state: State): EnvelopeStanding[] {
@@ -156,13 +202,18 @@ export function buildEnvelope(
    * check node's own and capped and reduced the same way — never a
    * separate, uncapped field. Empty for every other claim. */
   extraTasks: readonly EnvelopeTask[] = [],
+  /** A blind verify claim's own addition (P6-N069, criterion 4): the
+   * verified node's own decisions, already classified worker-raised
+   * or not. `undefined` for every other claim, and for one off the
+   * setting never withholds. */
+  workerRaisedDecisions?: ReadonlyMap<string, DecisionWithholding>,
 ): Envelope {
   const tasksInFull = [...allTasks(state, nodeId), ...extraTasks].sort(
     (a, b) => taskNumber(b.id) - taskNumber(a.id),
   );
   let tasks = tasksInFull.slice(0, MAX_TASKS);
   let tasksOmitted = tasksInFull.length - tasks.length;
-  let decisions = leanDecisions(state, nodeId);
+  let decisions = leanDecisions(state, nodeId, workerRaisedDecisions);
   let standing = leanStanding(state);
   const shortened: string[] = [];
 
