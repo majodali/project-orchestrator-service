@@ -125,7 +125,7 @@ describe("GithubAppToolRun.readVerdict", () => {
     });
     const client = new GithubAppToolRun(async () => "token", fetchImpl);
     const result = await client.readVerdict(BASE_INPUT);
-    expect(result).toEqual({ state: "pending" });
+    expect(result).toEqual({ state: "pending", found: false });
     expect(calls).toHaveLength(1);
     const url = new URL(calls[0]!);
     expect(url.pathname).toBe(
@@ -206,7 +206,7 @@ describe("GithubAppToolRun.readVerdict", () => {
       );
       const client = new GithubAppToolRun(async () => "token", fetchImpl);
       const result = await client.readVerdict(BASE_INPUT);
-      expect(result).toEqual({ state: "pending" });
+      expect(result).toEqual({ state: "pending", found: true });
     }
   });
 
@@ -226,7 +226,7 @@ describe("GithubAppToolRun.readVerdict", () => {
     );
     const client = new GithubAppToolRun(async () => "token", fetchImpl);
     const result = await client.readVerdict(BASE_INPUT);
-    expect(result).toEqual({ state: "pending" });
+    expect(result).toEqual({ state: "pending", found: false });
   });
 
   it("prefers a run whose display_title or name contains the identifier over a newer one", async () => {

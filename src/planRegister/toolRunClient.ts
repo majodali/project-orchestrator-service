@@ -37,7 +37,12 @@ export type ToolRunReadResult =
       readonly runUrl: string | null;
       readonly conclusion: string;
     }
-  | { readonly state: "pending" };
+  /** `found` is `true` when at least one eligible run (created at or
+   * after the dispatch) exists but has not completed, `false` when
+   * none does — the distinction the after-merge tool point needs
+   * (P6-N007, child A4) between a run still running and one never
+   * found at all; `beforeClose` and `atVerify` read only `state`. */
+  | { readonly state: "pending"; readonly found: boolean };
 
 export interface ToolRunReader {
   /** The verdict of the run matching `identifier`, or, failing that,
@@ -191,7 +196,7 @@ export class GithubAppToolRun implements ToolDispatch, ToolRunReader {
         return r.created_at > newest.created_at ? r : newest;
       }, undefined);
     if (chosen === undefined || chosen.status !== "completed") {
-      return { state: "pending" };
+      return { state: "pending", found: eligible.length > 0 };
     }
     const runUrl = chosen.html_url ?? null;
     if (chosen.conclusion === "success") {

@@ -147,7 +147,7 @@ import {
   previousMonth,
   type WriteResult,
 } from "../model/store.js";
-import type { State } from "../model/schema.js";
+import type { Node, State } from "../model/schema.js";
 import { remainingTimeMs } from "../lambdaRemainingTime.js";
 import { GithubAppAuthError } from "../planRegister/githubAppAuth.js";
 import {
@@ -159,8 +159,11 @@ import {
   getDefaultPullRequests,
   getDefaultRerunFailedRun,
   getDefaultShowcaseFiles,
+  getDefaultToolRun,
   isGithubAllowanceLow,
 } from "../planRegister/defaultFetcher.js";
+import { resolveFence } from "../model/fences.js";
+import { dispatchAfterMergeTools } from "../toolRun/afterMergeDispatch.js";
 import type { RerunFailedRun } from "../planRegister/rerunFailedRun.js";
 import { isOperation, operationStartedLine } from "./operations.js";
 import {
@@ -219,11 +222,14 @@ import type {
 import {
   addImprovementEntry,
   effectiveMergeRule,
+  effectiveTools,
   expectedHeads,
   mergeSetOf,
   offerOn,
   parseMergeRuleSetting,
+  parseToolsSettings,
   pullRequestsOf,
+  repositoryOf,
   supersededPullRequestsOf,
   type MergeRule,
 } from "../model/loop.js";
@@ -248,6 +254,7 @@ import { parseMeasureSettings } from "../measure/settings.js";
 import { readSettingsText } from "../settingsFile.js";
 import {
   appendMergeWatchLines,
+  runAfterMergeToolCheck,
   runFireAgain,
   runFireCheck,
   runMergeWatchCheck,
@@ -1098,6 +1105,21 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     } catch (err) {
       console.error(
         "merge watch check failed:",
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+    // The after-merge tool point's own lazy verdict read (P6-N007,
+    // child A4): run at this same place, beside the merge watch.
+    try {
+      await runAfterMergeToolCheck(
+        store,
+        runtime,
+        { session: VIEW_SESSION },
+        preRead ?? undefined,
+      );
+    } catch (err) {
+      console.error(
+        "after-merge tool check failed:",
         err instanceof Error ? err.message : String(err),
       );
     }
@@ -2376,6 +2398,68 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
           VIEW_SESSION,
           now(),
         );
+        const mergedNode = written!.nodes.find((n: Node) => n.id === id);
+        if (mergedNode !== undefined) {
+          try {
+            const settings = parseToolsSettings(
+              await store.readOrchestratorSettingsAt(await store.headSha()),
+            );
+            const workflows = effectiveTools(
+              mergedNode,
+              "afterMerge",
+              settings,
+            );
+            if (workflows.length > 0) {
+              const nodeRepository = repositoryOf(mergedNode, written!);
+              const resolvedFence = mergedNode.fence
+                ? resolveFence(written!, mergedNode.fence)
+                : null;
+              const [toolOwner, toolRepo] = nodeRepository.split("/") as [
+                string,
+                string,
+              ];
+              const runtime = fireRuntimeFn(toolOwner, toolRepo);
+              await dispatchAfterMergeTools(
+                {
+                  getToolRun: runtime?.getToolRun ?? getDefaultToolRun,
+                  defaultBranch: (repo2) => pullRequests().defaultBranch(repo2),
+                  readJournal: async () =>
+                    store.readJournalAt(await store.headSha()),
+                  appendJournalLine: (message, buildLine) =>
+                    store.appendJournalLine(message, buildLine),
+                  now,
+                },
+                mergeCommits,
+                {
+                  id: mergedNode.id,
+                  title: mergedNode.title,
+                  stage: mergedNode.stage,
+                },
+                workflows,
+                null,
+                {
+                  project: `${owner}/${repo}`,
+                  repository: nodeRepository,
+                  fence: resolvedFence
+                    ? {
+                        name: mergedNode.fence!,
+                        include: resolvedFence.include,
+                        exclude: resolvedFence.exclude,
+                      }
+                    : null,
+                  acceptanceCheck: mergedNode.acceptanceCheck
+                    ? { paths: mergedNode.acceptanceCheck.paths }
+                    : null,
+                },
+              );
+            }
+          } catch (err) {
+            console.error(
+              "after-merge tool dispatch failed:",
+              err instanceof Error ? err.message : String(err),
+            );
+          }
+        }
       }
       if (wasOwnerApproves) {
         await appendMergeRuleFinishedLine(

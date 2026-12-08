@@ -139,6 +139,7 @@ import {
   readToolRunStatus,
   type ToolCheckOutcome,
 } from "./toolRun/run.js";
+import { dispatchAfterMergeTools } from "./toolRun/afterMergeDispatch.js";
 import { getDefaultVersionMarker } from "./marker/default.js";
 import { getDefaultHeldStateWriter } from "./heldState/default.js";
 import { readHeldStateMode } from "./heldState/settings.js";
@@ -234,6 +235,7 @@ import { buildProjectMeasuresOverWindows } from "./model/projectMeasures.js";
 import { VIEW_SESSION } from "./view/parts.js";
 import {
   appendMergeWatchLines,
+  runAfterMergeToolCheck,
   runFireCheck,
   runMergeWatchCheck,
   type FireCheckPreRead,
@@ -946,6 +948,62 @@ export function registerStateTools(
   const toolRun = (owner: string, repo: string): ToolDispatch & ToolRunReader =>
     options.toolRun ?? getDefaultToolRun(owner, repo);
 
+  /** The merged node's `afterMerge` tools, dispatched beside
+   * `appendMergeWatchLines` at each of the three merges this file
+   * makes (P6-N007, child A4, criterion 1): one dispatch per merge
+   * commit and effective tool, through A2's own module. Never lets a
+   * dispatch failure affect the merge, which already committed
+   * (criterion 3) — caught and logged here, as `dispatchAfterMergeTools`
+   * itself already does for one tool's own failure; this catches
+   * anything above that, such as the settings read. */
+  const dispatchAfterMergeToolsFor = async (
+    state: State,
+    node: Node,
+    mergeCommits: readonly { ref: string; sha: string }[],
+    task: string | null,
+  ): Promise<void> => {
+    if (mergeCommits.length === 0) return;
+    try {
+      const settings = await toolsSettings();
+      const workflows = effectiveTools(node, "afterMerge", settings);
+      if (workflows.length === 0) return;
+      const { owner: projectOwner, repo: projectRepo } = requireProject();
+      const nodeRepository = repositoryOf(node, state);
+      const resolvedFence = node.fence ? resolveFence(state, node.fence) : null;
+      await dispatchAfterMergeTools(
+        {
+          getToolRun: toolRun,
+          defaultBranch: (repo) => pullRequests().defaultBranch(repo),
+          readJournal: async () =>
+            store().readJournalAt(await store().headSha()),
+          appendJournalLine: (message, buildLine) =>
+            store().appendJournalLine(message, buildLine),
+          now,
+        },
+        mergeCommits,
+        { id: node.id, title: node.title, stage: node.stage },
+        workflows,
+        task,
+        {
+          project: `${projectOwner}/${projectRepo}`,
+          repository: nodeRepository,
+          fence: resolvedFence
+            ? {
+                name: node.fence!,
+                include: resolvedFence.include,
+                exclude: resolvedFence.exclude,
+              }
+            : null,
+          acceptanceCheck: node.acceptanceCheck
+            ? { paths: node.acceptanceCheck.paths }
+            : null,
+        },
+      );
+    } catch (err) {
+      console.error("after-merge tool dispatch failed:", describeError(err));
+    }
+  };
+
   const previewReadRuntime = (): PreviewReadRuntime =>
     options.previewRead ?? {
       getToken: (secretName: string) => getFireToken(secretName),
@@ -1136,6 +1194,21 @@ export function registerStateTools(
       );
     } catch (err) {
       console.error("merge watch check failed:", describeError(err));
+      ok = false;
+    }
+    // The after-merge tool point's own lazy verdict read (P6-N007,
+    // child A4): its own export, run at this same place, beside the
+    // merge watch and on the same terms — never gated by the fire
+    // settings' `enabled`, and never on a timer (D218).
+    try {
+      await runAfterMergeToolCheck(
+        store(),
+        runtime,
+        { session: session ?? null },
+        preRead ?? undefined,
+      );
+    } catch (err) {
+      console.error("after-merge tool check failed:", describeError(err));
       ok = false;
     }
     await recordBareFireSymptoms(preRead);
@@ -2274,6 +2347,8 @@ export function registerStateTools(
             let mergeCommits: Array<{ ref: string; sha: string }> = [];
             let leftOut: Array<{ ref: string; replacedBy: string }> = [];
             let finishedRule: MergeRule | undefined;
+            let mergedNode: Node | undefined;
+            let mergedState: State | undefined;
             const paths = [input.docs?.plan, input.docs?.spec].filter(
               (p): p is string => typeof p === "string",
             );
@@ -2330,6 +2405,8 @@ export function registerStateTools(
                   if (input.stage === "done") {
                     const n = state.nodes.find((x) => x.id === input.nodeId)!;
                     finishedRule = effectiveMergeRule(n, mergeRuleSetting);
+                    mergedNode = n;
+                    mergedState = state;
                   }
                   return applied.event;
                 },
@@ -2366,6 +2443,14 @@ export function registerStateTools(
                 input.nodeId,
                 "pull request merged",
               );
+              if (mergedNode !== undefined && mergedState !== undefined) {
+                await dispatchAfterMergeToolsFor(
+                  mergedState,
+                  mergedNode,
+                  mergeCommits,
+                  input.task ?? null,
+                );
+              }
             }
             if (finishedRule === "owner-approves" && input.ownerInstruction) {
               await appendMergeRuleFinishedLine(
@@ -3767,6 +3852,8 @@ export function registerStateTools(
             let mergeCommits: Array<{ ref: string; sha: string }> = [];
             let leftOut: Array<{ ref: string; replacedBy: string }> = [];
             let mergedNodeId: string | undefined;
+            let mergedNodeForTools: Node | undefined;
+            let mergedStateForTools: State | undefined;
             let headAtClose: string | undefined;
             // Criterion 8 (P6-N008): true only when every one of the
             // verified node's pull requests is already merged on
@@ -4354,6 +4441,10 @@ export function registerStateTools(
               // it throws still names the node a refused merge was for
               // (P2-N163).
               mergedNodeId = verified ?? headNode.id;
+              mergedNodeForTools = state.nodes.find(
+                (n) => n.id === mergedNodeId,
+              );
+              mergedStateForTools = state;
               if (verified !== null) {
                 await requirePendingDocs(
                   store(),
@@ -4461,6 +4552,17 @@ export function registerStateTools(
                 mergedNodeId!,
                 "pull request merged",
               );
+              if (
+                mergedNodeForTools !== undefined &&
+                mergedStateForTools !== undefined
+              ) {
+                await dispatchAfterMergeToolsFor(
+                  mergedStateForTools,
+                  mergedNodeForTools,
+                  mergeCommits,
+                  input.taskId,
+                );
+              }
             }
             return afterWrite(
               result,
@@ -5632,6 +5734,8 @@ export function registerStateTools(
             let merged: string[] = [];
             let mergeCommits: Array<{ ref: string; sha: string }> = [];
             let leftOut: Array<{ ref: string; replacedBy: string }> = [];
+            let mergedNodeForTools: Node | undefined;
+            let mergedStateForTools: State | undefined;
             const mergeRuleSetting = await readMergeRuleSettingAt(read.sha);
             const decisionNode =
               decision?.node !== null && decision?.node !== undefined
@@ -5678,6 +5782,8 @@ export function registerStateTools(
                   merged = ensured.merged;
                   mergeCommits = ensured.mergeCommits;
                   leftOut = ensured.leftOut;
+                  mergedNodeForTools = state.nodes.find((n) => n.id === nodeId);
+                  mergedStateForTools = state;
                 }
               : undefined;
             let result: WriteResult;
@@ -5731,6 +5837,17 @@ export function registerStateTools(
                 now(),
               );
               await checkPullRequestWatches(node!, "pull request merged");
+              if (
+                mergedNodeForTools !== undefined &&
+                mergedStateForTools !== undefined
+              ) {
+                await dispatchAfterMergeToolsFor(
+                  mergedStateForTools,
+                  mergedNodeForTools,
+                  mergeCommits,
+                  input.task ?? null,
+                );
+              }
             }
             return afterWrite(
               result,

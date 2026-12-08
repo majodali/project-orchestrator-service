@@ -27,7 +27,12 @@
  */
 
 import { childrenOf, nodesById, openTaskByNode } from "../model/check.js";
-import { nextDecisionId, offerOn, repositoryForStep } from "../model/loop.js";
+import {
+  nextDecisionId,
+  offerOn,
+  repositoryForStep,
+  repositoryOf,
+} from "../model/loop.js";
 import type { Decision, State, Step } from "../model/schema.js";
 import type { StateStore } from "../model/store.js";
 import type { RunEndedLine, RunStartedLine } from "../model/runLedger.js";
@@ -35,9 +40,21 @@ import type { CheckRunsReader } from "../planRegister/commitChecks.js";
 import {
   getDefaultCommitChecks,
   getDefaultCommitReader,
+  getDefaultToolRun,
 } from "../planRegister/defaultFetcher.js";
 import { parsePullRequestRef } from "../planRegister/pullRequests.js";
 import type { CommitReader } from "../planRegister/registerFetcher.js";
+import type {
+  ToolDispatch,
+  ToolRunReader,
+} from "../planRegister/toolRunClient.js";
+import {
+  AFTER_MERGE_TOOL_READ_CAP,
+  openAfterMergeToolRuns,
+  toolRunAgeMinutes,
+} from "../toolRun/afterMerge.js";
+import { parseToolRunJournal, toolRunClosedLine } from "../toolRun/ledger.js";
+import { ensureToolRun } from "../toolRun/run.js";
 import {
   ACKNOWLEDGE_ANSWER,
   decideFires,
@@ -59,6 +76,7 @@ import {
 import {
   ageMinutes,
   decideWatches,
+  MERGE_WATCH_GRACE_MINUTES,
   MERGE_WATCH_READ_CAP,
   MERGE_WATCH_VERDICT_BOUND_MINUTES,
   openMergeWatches,
@@ -89,6 +107,14 @@ export interface FireRuntime {
     owner: string,
     repo: string,
   ) => MailboxComments;
+  /** The after-merge tool point's own re-read of an already-dispatched
+   * run (P6-N007, child A4), one repository at a time, defaulting to
+   * the production, GitHub-App-backed client the same way
+   * `getCommitChecks` and `getCommitReader` do. */
+  readonly getToolRun?: (
+    owner: string,
+    repo: string,
+  ) => ToolDispatch & ToolRunReader;
 }
 
 /** The text a fire carries (P2-N145): the node, the step and the
@@ -1054,4 +1080,203 @@ async function closeWatch(
       decision: decisionId,
     }),
   );
+}
+
+/**
+ * The after-merge tool point's own lazy verdict read (P6-N007, child
+ * A4; docs/specs/p6-n007-tool-points-in-the-service.md, Criteria of
+ * child A4, criteria 4 to 7). Runs at the same two places
+ * `runMergeWatchCheck` runs — after a committing write, and on the
+ * view's own write — and nowhere else, never gated by the fire
+ * settings' `enabled`, for the same reason the merge watch is not.
+ * The open runs derive from the tool-run journal alone, dispatched
+ * earlier by `dispatchAfterMergeTools`
+ * (`src/toolRun/afterMergeDispatch.ts`) beside `appendMergeWatchLines`;
+ * nothing here ever dispatches. `preRead`, when given, saves this
+ * check its own head resolution, state and (when set) journal read,
+ * the same way `runMergeWatchCheck`'s own does.
+ */
+
+/** The start of the question a failed or unread after-merge tool's
+ * own report opens as a decision, so the owner's view and the
+ * triager can tell it apart from a merge watch's own
+ * `FAILED_PREFIX`/`UNREAD_PREFIX` report, which is about the
+ * repository's own checks, not a custom tool. */
+export const TOOL_FAILED_PREFIX = "Post-merge tool failed";
+export const TOOL_UNREAD_PREFIX = "Post-merge tool unread";
+
+/** One decision with no single node, for the after-merge tool read
+ * cap's own report (criterion 7): several runs, on nodes that need
+ * not share one, left unread by the cap — the merge watch's own
+ * `openMergeWatchCapReport`, worded for a tool run rather than a
+ * check. */
+async function openAfterMergeToolCapReport(
+  store: StateStore,
+  count: number,
+  session: string | null,
+): Promise<void> {
+  const question = `${TOOL_UNREAD_PREFIX}: the read cap (at most ${AFTER_MERGE_TOOL_READ_CAP} per check) left ${count} after-merge tool run(s) unread past the verdict bound, with no GitHub call made for them`;
+  await store.write(`merge watch: read cap reported`, (state) => {
+    const decision: Decision = {
+      id: nextDecisionId(state),
+      node: null,
+      question,
+      options: [ACKNOWLEDGE_ANSWER],
+      default: ACKNOWLEDGE_ANSWER,
+      chosen: null,
+      decided: null,
+      rationale:
+        "Opened by the service's after-merge tool check (P6-N007, child A4, criterion 7).",
+      standing: false,
+      source: null,
+    };
+    state.decisions.push(decision);
+    return {
+      task: null,
+      node: null,
+      session,
+      note: `after-merge tool read cap reported (${decision.id}): ${count} unread`,
+    };
+  });
+}
+
+export async function runAfterMergeToolCheck(
+  store: StateStore,
+  runtime: FireRuntime,
+  trigger: { session: string | null },
+  preRead?: FireCheckPreRead,
+): Promise<void> {
+  let state: State;
+  if (preRead) {
+    state = preRead.state;
+  } else {
+    const read = await store.read();
+    if (read.state === null) return;
+    state = read.state;
+  }
+
+  const journalText =
+    preRead?.journalText ?? (await store.readJournalAt(await store.headSha()));
+  const { opens, closes } = parseToolRunJournal(journalText);
+  const openRuns = openAfterMergeToolRuns(opens, closes);
+  if (openRuns.length === 0) return; // no run open: no GitHub call (criterion 8)
+
+  const now = runtime.now();
+  const getToolRunClient = runtime.getToolRun ?? getDefaultToolRun;
+
+  const admitted = openRuns.slice(0, AFTER_MERGE_TOOL_READ_CAP);
+  const overflow = openRuns.slice(AFTER_MERGE_TOOL_READ_CAP);
+
+  for (const run of admitted) {
+    const age = toolRunAgeMinutes(run, now);
+    // Below the grace, a run just dispatched this same request has had
+    // no time to register on GitHub yet (the same reason the merge
+    // watch's own grace exists): left for a later check, with no read
+    // spent on it this time.
+    if (age < MERGE_WATCH_GRACE_MINUTES) continue;
+    const node = state.nodes.find((n) => n.id === run.node);
+    if (node === undefined) continue; // the node is gone; nothing to report against
+    const repository = repositoryOf(node, state);
+    const { owner, repo } = splitRepository(repository);
+    const client = getToolRunClient(owner, repo);
+    let outcome;
+    try {
+      outcome = await ensureToolRun(
+        {
+          dispatch: client,
+          read: client,
+          readJournal: async () => journalText,
+          appendJournalLine: (message, buildLine) =>
+            store.appendJournalLine(message, buildLine),
+          now: () => now,
+        },
+        {
+          owner,
+          repo,
+          workflowFile: run.workflow,
+          node: run.node,
+          task: run.task,
+          point: "afterMerge",
+          subjectCommit: run.subjectCommit,
+          dispatchedRef: run.dispatchedRef,
+        },
+      );
+    } catch (err) {
+      console.error("after-merge tool check failed:", describeFireErr(err));
+      continue; // left open; the next check tries again
+    }
+    if (outcome.kind === "passed") continue; // ensureToolRun already closed it
+    if (outcome.kind === "failed") {
+      // ensureToolRun already wrote the `failed` close; this opens the
+      // one decision it carries (criterion 5).
+      const question =
+        `${TOOL_FAILED_PREFIX}: repository ${repository}, workflow ${run.workflow}, ` +
+        `run ${outcome.runUrl ?? "no run URL"}, conclusion ${outcome.conclusion}. ` +
+        `Node ${run.node} merged.`;
+      await openMergeWatchReport(
+        store,
+        run.node,
+        question,
+        "Opened by the service's after-merge tool check (P6-N007, child A4, criterion 5).",
+        trigger.session,
+      );
+      continue;
+    }
+    // Still pending: nothing closes before the verdict bound (criterion
+    // 4), as the merge watch's own grace and bound keep it from closing
+    // too early either.
+    if (age < MERGE_WATCH_VERDICT_BOUND_MINUTES) continue;
+    const ts = isoNoMillis(now);
+    if (outcome.found) {
+      const question =
+        `${TOOL_UNREAD_PREFIX}: repository ${repository}, workflow ${run.workflow}. ` +
+        `Node ${run.node} merged. Its run was still running ` +
+        `${MERGE_WATCH_VERDICT_BOUND_MINUTES} minutes after the merge.`;
+      await openMergeWatchReport(
+        store,
+        run.node,
+        question,
+        "Opened by the service's after-merge tool check (P6-N007, child A4, criterion 6).",
+        trigger.session,
+      );
+      await store.appendJournalLine(`${run.node}: tool run closed`, () =>
+        toolRunClosedLine({
+          ts,
+          identifier: run.identifier,
+          verdict: "unread",
+        }),
+      );
+    } else {
+      await store.appendJournalLine(`${run.node}: tool run closed`, () =>
+        toolRunClosedLine({ ts, identifier: run.identifier, verdict: "none" }),
+      );
+    }
+  }
+
+  // The read cap leaves `overflow` unread; one left past the verdict
+  // bound closes with no GitHub call, batched into one report
+  // (criterion 7) rather than one per run.
+  const cappedUnread = overflow.filter(
+    (r) => toolRunAgeMinutes(r, now) >= MERGE_WATCH_VERDICT_BOUND_MINUTES,
+  );
+  for (const run of cappedUnread) {
+    await store.appendJournalLine(`${run.node}: tool run unread (cap)`, () =>
+      toolRunClosedLine({
+        ts: isoNoMillis(now),
+        identifier: run.identifier,
+        verdict: "unread",
+      }),
+    );
+  }
+  if (cappedUnread.length > 0) {
+    await openAfterMergeToolCapReport(
+      store,
+      cappedUnread.length,
+      trigger.session,
+    );
+  }
+}
+
+function describeFireErr(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
