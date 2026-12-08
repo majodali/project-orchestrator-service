@@ -117,11 +117,12 @@ function fileAtHead(repo: FakeRepository, path: string): string | undefined {
 async function openVerify(
   app: ReturnType<typeof createApp>,
   nodeId: string,
+  session = "session-a",
 ): Promise<string> {
   const opened = await call(app, "task_open", {
     nodeId,
     step: "verify",
-    session: "session-a",
+    session,
     model: "claude-sonnet-5",
     taken: "assistant",
   });
@@ -292,7 +293,10 @@ describe("verify close: the review round as a file (criteria 1-5)", () => {
       "orchestration/state.json",
       stateJson(state),
     );
-    const secondTaskId = await openVerify(app, "P1-N003");
+    // A mend is read by another reviewer (P6-N009, child A2,
+    // criterion 1): the second round's session must differ from the
+    // first's, or task_open refuses it.
+    const secondTaskId = await openVerify(app, "P1-N003", "session-b");
     expect(secondTaskId).not.toBe(firstTaskId);
     const closed = await call(app, "task_close", {
       taskId: secondTaskId,

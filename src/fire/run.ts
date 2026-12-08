@@ -97,7 +97,14 @@ export interface FireRuntime {
  * served nothing and read, to a session in the step's own repository,
  * as a commit there. */
 function fireText(attempt: FireAttempt): string {
-  return `Node ${attempt.node.id}, step ${attempt.step}, repository ${attempt.repository}.`;
+  const base = `Node ${attempt.node.id}, step ${attempt.step}, repository ${attempt.repository}.`;
+  // A higher review's own line (P6-N009, child A2, criterion 10):
+  // names the target this fire actually used, `reviewer-higher` or
+  // its `reviewer` fallback, so the fired session's own report is
+  // never the only place that says which one ran.
+  return attempt.higherReviewTarget === undefined
+    ? base
+    : `${base} This is a higher review, fired through the ${attempt.higherReviewTarget} target.`;
 }
 
 function isoNoMillis(date: Date): string {

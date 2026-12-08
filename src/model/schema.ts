@@ -164,6 +164,12 @@ export const CRITERION_TEXT_MAX_CHARS = 2000;
 /** A node's `criteria`: at most this many entries. */
 export const CRITERIA_MAX_ENTRIES = 20;
 
+/** A node's `questions`: 1 to this many entries, each at most
+ * `QUESTION_MAX_CHARS` characters (P6-N009, child A2). */
+export const QUESTIONS_MIN_ENTRIES = 1;
+export const QUESTIONS_MAX_ENTRIES = 10;
+export const QUESTION_MAX_CHARS = 200;
+
 /** One entry of a node's `criteria` (docs/specs/
  * p5-n092-criterion-status.md, The field): `id`, the number as
  * written, unique within the node (invariant 19); `text`, the
@@ -275,6 +281,20 @@ export const nodeSchema = z.object({
    * `.optional()` with no default, so no existing record migrates and
    * a file without the key validates. */
   criteria: z.array(criterionSchema).max(CRITERIA_MAX_ENTRIES).optional(),
+  /** A node's questions (P6-N009, child A2): absent, or 1 to
+   * `QUESTIONS_MAX_ENTRIES` strings of at most `QUESTION_MAX_CHARS`
+   * characters each — what a higher review (the check node of a
+   * parent with work children) reads the node against, in place of
+   * criteria. Written at the specify close, beside `fence`,
+   * `acceptanceCheck`, `docs` and `next`, and by `node_add` and
+   * `node_update` under an open task; counts as the node's scope.
+   * `.optional()` with no default, so no existing record migrates and
+   * a file without the key validates. */
+  questions: z
+    .array(z.string().min(1).max(QUESTION_MAX_CHARS))
+    .min(QUESTIONS_MIN_ENTRIES)
+    .max(QUESTIONS_MAX_ENTRIES)
+    .optional(),
   /** A node's custom tools (docs/plans/p6-n007-tool-points-on-a-node.md,
    * The field; P6-N007, child A1): null, or an object of the three
    * tool points, each absent or a list of workflow file names. A

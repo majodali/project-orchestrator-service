@@ -654,6 +654,18 @@ export function applyDocsOnMerge(state: State, nodeId: string): string[] {
   return moved;
 }
 
+/** True when `node` is a check node whose parent has at least one
+ * work child: a higher review (P6-N009, child A2), derived here and
+ * at the fire (`src/fire/decide.ts`) alike, carrying no field of its
+ * own. A check node of a leaf node's `execute` close has no work
+ * sibling and so is never one. */
+export function isHigherReview(node: Node, state: State): boolean {
+  if (node.kind !== "check" || node.parent === null) return false;
+  return state.nodes.some(
+    (c) => c.parent === node.parent && c.kind !== "check",
+  );
+}
+
 /** A broken-down node whose work children are all done or parked, and
  * which has at least one, enters verifying with a check node. */
 export function climb(state: State, parent: Node): string[] {
@@ -817,6 +829,7 @@ export function scopeOf(node: Node): string {
     after: node.after,
     docs: node.docs,
     criteria: node.criteria ?? null,
+    questions: node.questions ?? null,
   });
 }
 
@@ -839,6 +852,83 @@ export interface OpenResult {
   task: Task;
   event: WriteEvent;
   moved: string[];
+  /** Present only for a `verify` claim: what the refusal of a second
+   * verify by one session (P6-N009, child A2) read on this check
+   * node, and the case it found — named whether or not it refused,
+   * so a claim that goes on to open the task still says what the
+   * check saw. */
+  verifyRefusalCheck?: {
+    read: string | null;
+    case:
+      | "first round"
+      | "previous verify closed stale"
+      | "previous verify's session is null"
+      | "previous verify closed by another session"
+      | "previous verify closed by this same session";
+  };
+}
+
+/** The closed, non-stale `verify` task on `checkNodeId`, latest by
+ * closing time (P6-N009, child A2): the "previous verify" rule 3
+ * refuses a second one of to the same session. A task closed `stale`
+ * is never it — the service closed it, no session did — so this
+ * reads straight past one to whatever closed, non-stale round stands
+ * before it. */
+export function previousVerifyTask(
+  state: State,
+  checkNodeId: string,
+): Task | undefined {
+  const closed = state.tasks.filter(
+    (t) =>
+      t.node === checkNodeId &&
+      t.step === "verify" &&
+      t.status !== "open" &&
+      t.status !== "stale" &&
+      t.closed !== null,
+  );
+  return closed.reduce<Task | undefined>((latest, t) => {
+    if (latest === undefined) return t;
+    return t.closed! > latest.closed! ? t : latest;
+  }, undefined);
+}
+
+/** Rule 3 (the plan, "The refusal of a second verify by one session"):
+ * a mend is read by another reviewer. Refuses nothing itself — the
+ * caller (`openTask`) throws on the one case this answers
+ * `"previous verify closed by this same session"`; every other case
+ * is informational, named in the claim's answer either way. No
+ * setting turns this off and no project is exempt (criterion 3). */
+export function checkVerifyRefusal(
+  state: State,
+  checkNodeId: string,
+  session: string | undefined,
+): NonNullable<OpenResult["verifyRefusalCheck"]> {
+  const previous = previousVerifyTask(state, checkNodeId);
+  if (previous === undefined) {
+    // A stale close never counts as "the previous verify" (above), but
+    // one having happened at all is still worth naming over a true
+    // first round, where no verify task on this check node ever closed.
+    const anyStale = state.tasks.some(
+      (t) =>
+        t.node === checkNodeId && t.step === "verify" && t.status === "stale",
+    );
+    return anyStale
+      ? { read: null, case: "previous verify closed stale" }
+      : { read: null, case: "first round" };
+  }
+  if (previous.session === null) {
+    return { read: previous.id, case: "previous verify's session is null" };
+  }
+  if (session !== undefined && previous.session === session) {
+    return {
+      read: previous.id,
+      case: "previous verify closed by this same session",
+    };
+  }
+  return {
+    read: previous.id,
+    case: "previous verify closed by another session",
+  };
 }
 
 /** True when a `fired` or `fired-session` event for `nodeId` and
@@ -898,6 +988,20 @@ export function openTask(
       `${node.id} is ${node.stage} and offers ${offer.steps.join(" or ")}, not ${input.step}`,
     );
   }
+  // Rule 3, unconditional for every project (P6-N009, child A2,
+  // criteria 1 to 3): a mend is read by another reviewer.
+  let verifyRefusalCheck: OpenResult["verifyRefusalCheck"];
+  if (input.step === "verify") {
+    verifyRefusalCheck = checkVerifyRefusal(state, node.id, input.session);
+    if (
+      verifyRefusalCheck.case === "previous verify closed by this same session"
+    ) {
+      const previous = previousVerifyTask(state, node.id)!;
+      throw new NotFoundError(
+        `${node.id} offers no verify to session ${previous.session}: it closed ${previous.id}, this check node's previous verify, at ${previous.closed}. A mend is read by another reviewer.`,
+      );
+    }
+  }
   let taken: Taken;
   if (input.taken !== undefined) {
     taken = input.taken;
@@ -937,6 +1041,7 @@ export function openTask(
   return {
     task,
     moved,
+    ...(verifyRefusalCheck !== undefined ? { verifyRefusalCheck } : {}),
     event: {
       task: task.id,
       node: node.id,
@@ -1012,6 +1117,13 @@ export interface CloseInput {
    * node's criteria (docs/specs/p5-n092-criterion-status.md, The
    * field), as it delivers `docs`, `fence` and `next`. */
   criteria?: Node["criteria"];
+  /** The node's questions, delivered at a `specify` step's close with
+   * status `closed`, as `criteria` is (P6-N009, child A2): absent, or
+   * 1 to 10 strings. A `closed` close with `next: "break down"` is
+   * refused unless the node carries questions once this close's own
+   * fields are applied: an interior node's check node has criteria to
+   * read nowhere else. */
+  questions?: Node["questions"];
   /** The node's custom tools, delivered at a `specify` step's close
    * with status `closed`, as `fence`, `docs` and `next` are (P6-N007,
    * child A1): null, or an object of the three tool points. */
@@ -1112,6 +1224,19 @@ export function closeTask(
     throw new NotFoundError(
       "a specify step closing closed must give `next`, `execute` or `break down`: what the node offers once specified",
     );
+  }
+  if (
+    input.status === "closed" &&
+    task.step === "specify" &&
+    input.next === "break down"
+  ) {
+    const questionsAfter =
+      input.questions !== undefined ? input.questions : node.questions;
+    if (questionsAfter === undefined || questionsAfter.length === 0) {
+      throw new NotFoundError(
+        `refused: a specify step closing closed with next "break down" must leave ${node.id} carrying questions: an interior node's check node has criteria to read nowhere else. Nothing was committed.`,
+      );
+    }
   }
   if (input.findings !== undefined && task.step !== "verify") {
     throw new NotFoundError(
@@ -1340,6 +1465,9 @@ export function closeTask(
     ) {
       node.criteria = input.criteria;
     }
+    if (task.step === "specify" && input.questions !== undefined) {
+      node.questions = input.questions;
+    }
     if (task.step === "specify" && input.tools !== undefined) {
       node.tools = input.tools;
     }
@@ -1519,6 +1647,10 @@ export interface AddInput {
    * set, as it may `fence` and `acceptanceCheck` (docs/specs/
    * p5-n092-criterion-status.md, The field). */
   criteria?: Node["criteria"];
+  /** The node's questions, by string, or absent (the default): a
+   * `break down` step may enter a child with its questions already
+   * set, as it may `criteria` (P6-N009, child A2). */
+  questions?: Node["questions"];
   /** The node's custom tools, by the three points, or null (the
    * default): a `break down` step may enter a child with its tools
    * already set (P6-N007, child A1). */
@@ -1594,6 +1726,7 @@ export function addNode(
       ? { acceptanceCheck: input.acceptanceCheck }
       : {}),
     ...(input.criteria !== undefined ? { criteria: input.criteria } : {}),
+    ...(input.questions !== undefined ? { questions: input.questions } : {}),
     ...(input.tools !== undefined ? { tools: input.tools } : {}),
     ...(input.budget !== undefined ? { budget: input.budget } : {}),
     ...(input.mergeRule !== undefined ? { mergeRule: input.mergeRule } : {}),

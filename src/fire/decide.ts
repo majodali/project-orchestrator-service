@@ -22,7 +22,11 @@
  * every write after that one is unaffected.
  */
 
-import { candidates, repositoryForStep } from "../model/loop.js";
+import {
+  candidates,
+  isHigherReview,
+  repositoryForStep,
+} from "../model/loop.js";
 import type { Node, State, Step } from "../model/schema.js";
 import {
   answeredFires,
@@ -34,7 +38,12 @@ import {
   type FiredSessionLine,
   type TaskOpenLine,
 } from "./ledger.js";
-import type { FireRole, FireSettings, FireTaskRef } from "./settings.js";
+import type {
+  FireRole,
+  FireSettings,
+  FireTargetKey,
+  FireTaskRef,
+} from "./settings.js";
 
 /** At most two fires leave one write (criterion 5). */
 export const MAX_FIRES_PER_WRITE = 2;
@@ -45,6 +54,12 @@ export interface FireAttempt {
   readonly role: FireRole;
   readonly repository: string;
   readonly ref: FireTaskRef;
+  /** The target actually fired, when the node is a higher review's
+   * check node (P6-N009, child A2): `reviewer-higher` when that
+   * target is configured for `repository`, or `reviewer` naming the
+   * fallback when it is not. Absent for an ordinary fire, whose
+   * target is always `role`. */
+  readonly higherReviewTarget?: FireTargetKey;
 }
 
 export type ReportReason = "no-task-configured" | "too-many-attempts";
@@ -240,7 +255,22 @@ export function decideFires(
     // three values are exactly FireRole's.
     const role = candidate.role as FireRole;
     const repository = repositoryForStep(candidate.node, candidate.step, state);
-    const ref = settings.repositories.get(repository)?.[role];
+    // A higher review's verify fires through its own `reviewer-higher`
+    // target first, falling back to `reviewer` when none is configured
+    // (P6-N009, child A2, criteria 10 and 11): read exactly as the
+    // other targets are, never throwing.
+    const higherReview =
+      candidate.step === "verify" && isHigherReview(candidate.node, state);
+    let ref: FireTaskRef | undefined;
+    let higherReviewTarget: FireTargetKey | undefined;
+    if (higherReview) {
+      ref = settings.repositories.get(repository)?.["reviewer-higher"];
+      higherReviewTarget = ref !== undefined ? "reviewer-higher" : "reviewer";
+      if (ref === undefined)
+        ref = settings.repositories.get(repository)?.[role];
+    } else {
+      ref = settings.repositories.get(repository)?.[role];
+    }
     if (ref === undefined) {
       reports.push({
         node: candidate.node,
@@ -325,6 +355,7 @@ export function decideFires(
       role,
       repository,
       ref,
+      ...(higherReviewTarget !== undefined ? { higherReviewTarget } : {}),
     });
     perTaskCount.set(ref.trig, (perTaskCount.get(ref.trig) ?? 0) + 1);
     perAccountHourlyCount += 1;

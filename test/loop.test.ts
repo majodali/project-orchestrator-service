@@ -443,6 +443,10 @@ describe("the step's repository and the break down offer (P2-N111)", () => {
       status: "closed",
       summary: "Specified.",
       next: "break down",
+      // A `break down` close needs questions, since an interior
+      // node's check node has criteria to read nowhere else (P6-N009,
+      // child A2, criterion 7).
+      questions: ["Does the plan's cut still make sense?"],
     });
     expect(closed.isError).toBeUndefined();
     expect(
@@ -909,6 +913,7 @@ describe("the claim and the close-out", () => {
       summary: "Specified.",
       docs: { spec: "docs/specs/fourth.md" },
       next: "break down",
+      questions: ["Does the plan's cut still make sense?"],
     });
     expect(
       stateAtHead(repo).nodes.find((n) => n.id === "P1-N004"),
