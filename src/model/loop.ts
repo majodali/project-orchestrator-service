@@ -533,7 +533,7 @@ function staleCloseText(
 ): string {
   const head = `${task.id} on ${task.node} (${task.step}) closed stale at ${closedAt}:`;
   if (deadline.from === "cap") {
-    return `${head} open past the ${TASK_TIME_LIMIT_HOURS}-hour limit.`;
+    return `${head} past its deadline ${deadline.at}, the ${TASK_TIME_LIMIT_HOURS}-hour limit.`;
   }
   const estimateClause =
     deadline.estimateFrom === "node"
