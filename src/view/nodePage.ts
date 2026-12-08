@@ -24,6 +24,8 @@ import {
   quietTaskBadges,
   type QuietTaskBadge,
 } from "../model/quietTaskBadges.js";
+import { openTaskDeadlines, type Deadline } from "../model/taskDeadline.js";
+import type { TaskLivenessSettings } from "../model/taskLiveness.js";
 import type { Project } from "../projects.js";
 import {
   committedLine,
@@ -46,6 +48,7 @@ import {
 } from "./html.js";
 import {
   classBadge,
+  elapsedSince,
   failedWatchesSection,
   liveWatchesSection,
   nodeHref,
@@ -185,6 +188,42 @@ function quietBadge(badge: QuietTaskBadge | undefined): string {
   return ` <span class="badge c-blocked" data-quiet-badge>quiet ${escapeHtml(String(badge.minutesQuiet))}m${badge.session ? ` (${escapeHtml(badge.session)})` : ""}</span>`;
 }
 
+/** An open task's last activity, its `lastUpdate` note and ETA, and
+ * the deadline it will close at (P2-N272, criterion 1), beside
+ * `quietBadge` above (criterion 3): `deadline` absent for everything
+ * but an open task with a clock (criterion 4), and `t.lastUpdate`
+ * absent until the session reports progress (also criterion 4) —
+ * each renders only the facts it has, never an empty one. */
+function taskDeadlineFacts(
+  t: Task,
+  deadline: Deadline,
+  nowIso: string,
+): string {
+  return [
+    `Last activity ${escapeHtml(elapsedSince(deadline.lastActivity, nowIso))} ago.`,
+    t.lastUpdate ? richText(t.lastUpdate.note) : "",
+    t.lastUpdate?.etaAt ? `ETA ${escapeHtml(t.lastUpdate.etaAt)}.` : "",
+    `Deadline ${escapeHtml(deadline.at)} (${escapeHtml(deadline.from)}).`,
+  ]
+    .filter((s) => s !== "")
+    .join(" ");
+}
+
+/** The detail row under an open task's own row in the tasks table
+ * (P2-N272, criterion 1), colspan across every column — the same
+ * `<tr><td colspan>` convention `./flowsPage.ts` already uses for its
+ * own empty-state row. Nothing when `deadline` is absent: the task is
+ * not open, or carries no clock (criterion 4). */
+function taskDeadlineRow(
+  t: Task,
+  deadline: Deadline | undefined,
+  nowIso: string,
+  columns: number,
+): string {
+  if (!deadline) return "";
+  return `<tr data-task-deadline-for="${escapeHtml(t.id)}"><td colspan="${columns}" class="note pre" data-task-deadline data-deadline-at="${escapeHtml(deadline.at)}" data-deadline-from="${escapeHtml(deadline.from)}">${taskDeadlineFacts(t, deadline, nowIso)}</td></tr>`;
+}
+
 function taskRow(t: Task, commit: PageCommit, quiet?: QuietTaskBadge): string {
   const pr = t.pr ? pullRequestUrl(t.pr) : null;
   const prCell = t.pr
@@ -257,11 +296,15 @@ function tasksSection(
   state: State,
   commit: PageCommit,
   journalText?: string | null,
+  taskLivenessSettings?: TaskLivenessSettings,
 ): string {
   const own = state.tasks
     .filter((t) => t.node === node.id)
     .sort((a, b) => a.id.localeCompare(b.id));
   const quiet = quietTaskBadges(journalText ?? null, own);
+  const deadlines = taskLivenessSettings
+    ? openTaskDeadlines(own, node, journalText ?? null, taskLivenessSettings)
+    : new Map<string, Deadline>();
   const body =
     own.length === 0
       ? '<p class="note" data-empty>No task has run on this node.</p>'
@@ -269,7 +312,10 @@ function tasksSection(
           '<div class="table-wrap"><table class="tasks">',
           "<thead><tr><th>Task</th><th>Step</th><th>Status</th><th>Opened</th><th>Closed</th><th>Pull request</th><th>Session</th><th>Summary</th></tr></thead>",
           "<tbody>",
-          ...own.map((t) => taskRow(t, commit, quiet.get(t.id))),
+          ...own.flatMap((t) => [
+            taskRow(t, commit, quiet.get(t.id)),
+            taskDeadlineRow(t, deadlines.get(t.id), commit.fetchedAt, 8),
+          ]),
           "</tbody></table></div>",
         ].join("\n");
   return ["<section data-tasks>", "<h2>Tasks</h2>", body, "</section>"].join(
@@ -294,6 +340,7 @@ export function renderNodeMain(
   setting?: MergeRule,
   journalText?: string | null,
   failedWatches: readonly FailedWatch[] = [],
+  taskLivenessSettings?: TaskLivenessSettings,
 ): string {
   const byId = nodesById(state);
   const classes = classifyAll(state);
@@ -393,7 +440,7 @@ export function renderNodeMain(
     nodeActionsSection(node, state, commit.owner, commit.repo, setting),
     nodeNoticeSection(node, commit.owner, commit.repo),
     decisionsSection(node, state, commit.owner, commit.repo, failedWatches),
-    tasksSection(node, state, commit, journalText),
+    tasksSection(node, state, commit, journalText, taskLivenessSettings),
     reviewRoundsSection(node, state, commit, children),
     liveWatchesSection(liveWatches),
   ].join("\n");
@@ -413,6 +460,7 @@ export function renderNodePage(
   liveWatches: readonly LiveWatch[] = [],
   setting?: MergeRule,
   journalText?: string | null,
+  taskLivenessSettings?: TaskLivenessSettings,
 ): string {
   const body = [
     pageHeader(commit, nodePagePath(commit.owner, commit.repo, node.id), true),
@@ -429,6 +477,7 @@ export function renderNodePage(
       setting,
       journalText,
       failedWatches,
+      taskLivenessSettings,
     ),
     "</main>",
   ].join("\n");
