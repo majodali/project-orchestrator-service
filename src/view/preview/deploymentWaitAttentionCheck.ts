@@ -272,7 +272,11 @@ async function main(): Promise<void> {
     ]);
     const page = await context.newPage();
     const res = await page.goto(`${base}/view/${OWNER}/${REPO}`);
-    check("the tree page loads", res?.status() === 200, `status=${res?.status()}`);
+    check(
+      "the tree page loads",
+      res?.status() === 200,
+      `status=${res?.status()}`,
+    );
 
     const html = await page.content();
 
@@ -321,7 +325,9 @@ async function main(): Promise<void> {
 
     // The node's own full page carries the same line while the wait
     // stands, as it already shows its failed watches.
-    const pageRes = await page.goto(`${base}/view/${OWNER}/${REPO}/node/${NODE_ID}`);
+    const pageRes = await page.goto(
+      `${base}/view/${OWNER}/${REPO}/node/${NODE_ID}`,
+    );
     check(
       "the node's own page loads",
       pageRes?.status() === 200,
@@ -358,7 +364,9 @@ async function main(): Promise<void> {
     );
     const chipListNamesMatched = await page.evaluate((id: string) => {
       const list = document.querySelector('[data-chip-list="owner"]');
-      return !!list && list.textContent !== null && list.textContent.includes(id);
+      return (
+        !!list && list.textContent !== null && list.textContent.includes(id)
+      );
     }, NODE_ID);
     check(
       'the "needs you" chip\'s own dropdown list names the matched node',
