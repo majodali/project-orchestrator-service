@@ -236,7 +236,16 @@ Globals:
     Runtime: nodejs22.x
     Architectures:
       - arm64
-    MemorySize: 256
+    # Raised from 256 to 1024 (node P2-N258, criterion 6): Lambda scales
+    # CPU with memory, and six timed-out requests (the node's own note)
+    # each stalled 15-19s in post-commit work at 256 MB, with memory
+    # already near the ceiling (176-179 MB on a normal run, against a
+    # 2.8 MB state file and a 4.0 MB month's journal held in memory at
+    # once) — more headroom here, not only the time-budget fix above,
+    # guards against the same stall recurring under load this node's
+    # fix cannot bound (synchronous JSON/Markdown work runs on the one
+    # thread the budget's own timer needs CPU to fire on).
+    MemorySize: 1024
     # `service_identity` (chunk 1 child B) answers well inside 10s
     # alone. `plan_read` (chunk 1 child C, node P2-N009) adds up to
     # four sequential GitHub API round trips (mint/reuse an

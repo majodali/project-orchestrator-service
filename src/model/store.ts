@@ -32,6 +32,12 @@ import {
   type HeldStateWriter,
 } from "../heldState/heldStateStore.js";
 import { type HeldStateMode } from "../heldState/settings.js";
+import {
+  CHECK_TIME_MARGIN_MS,
+  raceWithTimeout,
+  remainingBudgetMs,
+} from "./checkBudget.js";
+import { logWriteStep } from "./writeLog.js";
 
 export const STATE_PATH = "orchestration/state.json";
 export const SETTINGS_PATH = "orchestration/orchestrator.json";
@@ -148,6 +154,15 @@ export interface WriteResult {
    * assuming the mirror is never behind. */
   heldVersion?: number;
   heldMirrored?: boolean;
+  /** The marker write, or the held-state record, was abandoned because
+   * the caller's own remaining time ran out before it finished (node
+   * P2-N258, criterion 2): never set when neither is configured or
+   * both finished (whether they then succeeded or failed — a thrown
+   * failure is still only logged, as it always was). The write itself
+   * already committed; only this best-effort follow-up was left
+   * running in the background, or never attempted. */
+  markerDeferred?: boolean;
+  heldStateDeferred?: boolean;
 }
 
 /** `held`'s wider shape once a deployment's own `HeldStateStore`
@@ -439,6 +454,49 @@ export class StateStore {
     }
   }
 
+  /** Bounds a best-effort post-commit step — the marker write, the
+   * held-state record, the held-state status read — to what remains
+   * of the caller's own time budget (node P2-N258, criterion 2): the
+   * same margin and race the post-commit checks use
+   * (src/model/checkBudget.ts), so a step that hangs or simply runs
+   * long can no longer carry the whole write past the gateway's own
+   * time limit with it — the commit this step follows already
+   * succeeded, and that answer must still reach the caller. `fn`
+   * catches and logs its own failure, same as before this node;
+   * answers `true` once `fn` has run to completion within budget,
+   * `false` when the budget was already spent or ran out first —
+   * `fn` keeps running in the background either way (nothing here
+   * cancels it), but nothing further here waits on it. */
+  /** `step` and `fields` name this call for `logWriteStep` (node
+   * P2-N258, criterion 7): one line per best-effort post-commit step,
+   * naming it and how long it ran, `deferred: true` when the budget
+   * was already spent or ran out before `fn` finished — never a
+   * secret, never file content. */
+  private async withinTimeBudget(
+    step: string,
+    fields: { sha?: string | null },
+    fn: () => Promise<void>,
+  ): Promise<boolean> {
+    const budget = remainingBudgetMs(
+      this.getRemainingTimeMs,
+      CHECK_TIME_MARGIN_MS,
+    );
+    if (budget <= 0) {
+      logWriteStep(step, 0, { ...fields, deferred: true });
+      return false;
+    }
+    const startedAt = Date.now();
+    const finished = await raceWithTimeout(async () => {
+      await fn();
+      return true;
+    }, budget);
+    logWriteStep(step, Date.now() - startedAt, {
+      ...fields,
+      deferred: !finished,
+    });
+    return finished;
+  }
+
   /** Writes the version marker for the commit `write` or
    * `appendJournalLine` just made, best-effort: the record (git) is
    * already committed by the time this runs, so a marker failure
@@ -448,22 +506,27 @@ export class StateStore {
    * (src/marker/s3Marker.ts). `version`, when given, is
    * `attemptHeldFirst`'s own pending version (node P2-N025, C4; this
    * node, P2-N195): every other caller leaves it out, so the marker
-   * answers `null` there as before. */
-  private async writeMarker(sha: string, version?: number): Promise<void> {
-    if (!this.marker) return;
-    try {
-      await this.marker.write(this.reader.owner, this.reader.repo, {
-        sha,
-        writtenAt: this.now().toISOString(),
-        serviceSha: sha,
-        ...(version !== undefined ? { version } : {}),
-      });
-    } catch (err) {
-      console.error(
-        "version marker write failed:",
-        err instanceof Error ? err.message : String(err),
-      );
-    }
+   * answers `null` there as before. Answers whether the attempt
+   * finished within the caller's remaining time (node P2-N258,
+   * criterion 2): `false` means it is left running in the background,
+   * never that it failed. */
+  private async writeMarker(sha: string, version?: number): Promise<boolean> {
+    if (!this.marker) return true;
+    return this.withinTimeBudget("marker", { sha }, async () => {
+      try {
+        await this.marker!.write(this.reader.owner, this.reader.repo, {
+          sha,
+          writtenAt: this.now().toISOString(),
+          serviceSha: sha,
+          ...(version !== undefined ? { version } : {}),
+        });
+      } catch (err) {
+        console.error(
+          "version marker write failed:",
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    });
   }
 
   /** Refuses while this project's last taken version has not reached
@@ -492,20 +555,26 @@ export class StateStore {
   /** The project's held-state item for this write's own answer
    * (P2-N193, criterion 13): best-effort, like `writeMarker` and
    * `writeHeldState` below — the commit this call follows already
-   * succeeded, and a failed read here never fails it, only leaves the
-   * answer silent on the version. `null` with no held state
-   * configured, no `status`, or no item yet. */
+   * succeeded, and a failed or abandoned read here never fails it,
+   * only leaves the answer silent on the version. `null` with no held
+   * state configured, no `status`, no item yet, a thrown failure, or
+   * the caller's remaining time running out first (node P2-N258,
+   * criterion 2) — indistinguishable from "no item yet" on purpose:
+   * the answer was already silent on the version in that case too. */
   private async readHeldStatus(): Promise<HeldStateItem | null> {
     if (!this.held?.status) return null;
-    try {
-      return await this.held.status(this.reader.owner, this.reader.repo);
-    } catch (err) {
-      console.error(
-        "held state status read failed:",
-        err instanceof Error ? err.message : String(err),
-      );
-      return null;
-    }
+    let result: HeldStateItem | null = null;
+    await this.withinTimeBudget("held-status", {}, async () => {
+      try {
+        result = await this.held!.status!(this.reader.owner, this.reader.repo);
+      } catch (err) {
+        console.error(
+          "held state status read failed:",
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    });
+    return result;
   }
 
   /** Records the commit `write` or `appendJournalLine` just made in
@@ -515,29 +584,34 @@ export class StateStore {
    * `stateText` is the state file's content as it stands in that
    * commit: `write` passes the state it just formatted and committed;
    * `appendJournalLine` changes no state, so it passes the unchanged
-   * text already at the branch head, read before its own commit. */
+   * text already at the branch head, read before its own commit.
+   * Answers whether the attempt finished within the caller's
+   * remaining time (node P2-N258, criterion 2): `false` means it is
+   * left running in the background, never that it failed. */
   private async writeHeldState(
     stateText: string,
     sha: string,
     journalPath: string,
     journalLine: string,
     message: string,
-  ): Promise<void> {
-    if (!this.held) return;
-    try {
-      await this.held.recordMirrored(this.reader.owner, this.reader.repo, {
-        state: stateText,
-        journalPath,
-        journalLine,
-        message,
-        sha,
-      });
-    } catch (err) {
-      console.error(
-        "held state record failed:",
-        err instanceof Error ? err.message : String(err),
-      );
-    }
+  ): Promise<boolean> {
+    if (!this.held) return true;
+    return this.withinTimeBudget("held-state", { sha }, async () => {
+      try {
+        await this.held!.recordMirrored(this.reader.owner, this.reader.repo, {
+          state: stateText,
+          journalPath,
+          journalLine,
+          message,
+          sha,
+        });
+      } catch (err) {
+        console.error(
+          "held state record failed:",
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    });
   }
 
   /**
@@ -710,6 +784,7 @@ export class StateStore {
     stepRan: { done: boolean },
   ): Promise<WriteResult> {
     await this.refuseIfPending();
+    const readStartedAt = Date.now();
     const resolved = await this.reader.resolveRef();
     const branch = resolved.ref;
     const baseSha = resolved.sha;
@@ -720,6 +795,7 @@ export class StateStore {
     }
     const journalPath = journalPathFor(this.now());
     const journal = await this.readOptional(baseSha, journalPath);
+    logWriteStep("read", Date.now() - readStartedAt, { sha: baseSha });
 
     if (step !== undefined) {
       const trial = structuredClone(parsed.state);
@@ -785,14 +861,16 @@ export class StateStore {
         throw new Error(`refusing to write ${path}: not on the allowlist`);
       }
     }
+    const commitStartedAt = Date.now();
     const result = await this.writer.commitFiles({
       branch,
       expectedHeadSha: baseSha,
       message,
       files,
     });
-    await this.writeMarker(result.sha);
-    await this.writeHeldState(
+    logWriteStep("commit", Date.now() - commitStartedAt, { sha: result.sha });
+    const markerFinished = await this.writeMarker(result.sha);
+    const heldStateFinished = await this.writeHeldState(
       files.get(STATE_PATH)!,
       result.sha,
       journalPath,
@@ -819,6 +897,8 @@ export class StateStore {
             heldMirrored: heldStatus.mirroredVersion >= heldStatus.version,
           }
         : {}),
+      ...(markerFinished ? {} : { markerDeferred: true }),
+      ...(heldStateFinished ? {} : { heldStateDeferred: true }),
     };
   }
 
@@ -856,6 +936,7 @@ export class StateStore {
     await this.refuseIfPending();
     const owner = this.reader.owner;
     const repo = this.reader.repo;
+    const readStartedAt = Date.now();
     const current = await this.held!.currentState!(owner, repo);
     if (!current || current.item.lastMirroredSha === null) {
       throw new HeldStateNotMirroredError(owner, repo);
@@ -866,6 +947,7 @@ export class StateStore {
       throw new StateUnreadableError(baseSha, parsed.findings);
     }
     const journalPath = journalPathFor(this.now());
+    logWriteStep("read", Date.now() - readStartedAt, { sha: baseSha });
 
     if (step !== undefined) {
       const trial = structuredClone(parsed.state);
@@ -912,13 +994,15 @@ export class StateStore {
     );
     const journalLine = [line, ...stepOfferedLines].join("\n");
 
+    const commitStartedAt = Date.now();
     const { version } = await this.held!.takePending!(owner, repo, {
       state: formatState(next),
       journalPath,
       journalLine,
       message,
     });
-    await this.writeMarker(baseSha, version);
+    logWriteStep("commit", Date.now() - commitStartedAt, { sha: baseSha });
+    const markerFinished = await this.writeMarker(baseSha, version);
 
     const warningFindings = findings.filter((f) => f.severity === "warning");
     const scope =
@@ -935,6 +1019,7 @@ export class StateStore {
       ),
       heldVersion: version,
       heldMirrored: false,
+      ...(markerFinished ? {} : { markerDeferred: true }),
     };
   }
 
@@ -1015,14 +1100,18 @@ export class StateStore {
           throw new Error(`refusing to write ${path}: not on the allowlist`);
         }
       }
+      const commitStartedAt = Date.now();
       const result = await this.writer.commitFiles({
         branch,
         expectedHeadSha: baseSha,
         message,
         files,
       });
-      await this.writeMarker(result.sha);
-      await this.writeHeldState(
+      logWriteStep("commit", Date.now() - commitStartedAt, {
+        sha: result.sha,
+      });
+      const markerFinished = await this.writeMarker(result.sha);
+      const heldStateFinished = await this.writeHeldState(
         files.get(STATE_PATH)!,
         result.sha,
         currentMonthPath,
@@ -1035,6 +1124,8 @@ export class StateStore {
         branch,
         warnings: [],
         warningsElsewhere: [],
+        ...(markerFinished ? {} : { markerDeferred: true }),
+        ...(heldStateFinished ? {} : { heldStateDeferred: true }),
       };
     });
   }
@@ -1121,22 +1212,25 @@ export class StateStore {
         message,
         files,
       });
-      await this.writeMarker(result.sha);
-      if (stateText !== null) {
-        await this.writeHeldState(
-          stateText,
-          result.sha,
-          journalPath,
-          line,
-          message,
-        );
-      }
+      const markerFinished = await this.writeMarker(result.sha);
+      const heldStateFinished =
+        stateText !== null
+          ? await this.writeHeldState(
+              stateText,
+              result.sha,
+              journalPath,
+              line,
+              message,
+            )
+          : true;
       return {
         sha: result.sha,
         parentSha: baseSha,
         branch,
         warnings: [],
         warningsElsewhere: [],
+        ...(markerFinished ? {} : { markerDeferred: true }),
+        ...(heldStateFinished ? {} : { heldStateDeferred: true }),
       };
     });
   }
