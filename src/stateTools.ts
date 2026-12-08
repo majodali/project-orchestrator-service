@@ -48,6 +48,7 @@ import {
   holdSchema,
   improvementAboutSchema,
   improvementPlaceSchema,
+  levelInputSchema,
   lineOrderField,
   lineSchema,
   nodeSchema,
@@ -2274,6 +2275,24 @@ export function registerStateTools(
             "The node's criteria, by id and text, or null to clear them. " +
               "Counts as the node's scope, like title and outcome.",
           ),
+        complexity: levelInputSchema
+          .optional()
+          .describe(
+            "The node's complexity, by level (1 to 5) and basis. Refused " +
+              "under a task while the node's stage is past identified, " +
+              "planned or specified, naming the stage; the owner's own " +
+              "write (ownerInstruction, no task) is never refused. Not " +
+              "part of the node's scope.",
+          ),
+        value: levelInputSchema
+          .optional()
+          .describe(
+            "The node's delivered value, by level (1 to 5) and basis. " +
+              "Written only by the owner — ownerInstruction, with no " +
+              "task — and only while the node is verifying or done; a " +
+              "session's write under a task is refused, naming who may " +
+              "write it. Not part of the node's scope.",
+          ),
         questions: nodeSchema.shape.questions
           .nullable()
           .optional()
@@ -2399,6 +2418,7 @@ export function registerStateTools(
                     state,
                     input,
                     today(now),
+                    timestamp(now),
                     mergeRuleSetting,
                   );
                   changes = applied.changes;
@@ -3694,6 +3714,13 @@ export function registerStateTools(
             "the node's criteria, by id and text, as it delivers `docs`, " +
             "`title` and `outcome`.",
         ),
+        complexity: levelInputSchema
+          .optional()
+          .describe(
+            "What a `plan` or `specify` step closing `closed` delivers " +
+              "as the node's complexity, by level (1 to 5) and basis, as " +
+              "it delivers `criteria`.",
+          ),
         questions: nodeSchema.shape.questions.describe(
           "What a `specify` step closing `closed` delivers as the " +
             "node's questions, 1 to 10 strings, as it delivers `criteria`. " +

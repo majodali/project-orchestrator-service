@@ -42,6 +42,8 @@ import {
   type ImprovementFrom,
   type ImprovementPlace,
   type ImprovementSource,
+  type LevelBasis,
+  type LevelInput,
   type Node,
   type State,
   type Step,
@@ -874,6 +876,42 @@ export function scopeOf(node: Node): string {
   });
 }
 
+/** What a node's `value` reads as (P5-N121, criteria 2, 7): its own,
+ * when it has one; otherwise the nearest ancestor's, marked
+ * `inherited` and naming that ancestor; `null` when neither the node
+ * nor any ancestor carries one — unrated. Computed here, at read
+ * time, and stored nowhere; child 2 (lead time by level) reads it
+ * the same way. */
+export interface ValueReading {
+  level: number;
+  basis: LevelBasis;
+  source: "own" | "inherited";
+  /** The ancestor the value came from; present only when inherited. */
+  ancestor?: string;
+}
+
+export function valueOf(
+  node: Node,
+  byId: Map<string, Node>,
+): ValueReading | null {
+  if (node.value) {
+    return { level: node.value.level, basis: node.value.basis, source: "own" };
+  }
+  let current = node.parent === null ? undefined : byId.get(node.parent);
+  while (current) {
+    if (current.value) {
+      return {
+        level: current.value.level,
+        basis: current.value.basis,
+        source: "inherited",
+        ancestor: current.id,
+      };
+    }
+    current = current.parent === null ? undefined : byId.get(current.parent);
+  }
+  return null;
+}
+
 export interface OpenInput {
   nodeId: string;
   step: Step;
@@ -1158,6 +1196,11 @@ export interface CloseInput {
    * node's criteria (docs/specs/p5-n092-criterion-status.md, The
    * field), as it delivers `docs`, `fence` and `next`. */
   criteria?: Node["criteria"];
+  /** The node's complexity, delivered at a `plan` or `specify` step's
+   * close, as `criteria` is (P5-N121, criterion 4): `at` and `by`
+   * (this task) are the close's own. Applied only at a `closed`
+   * close. */
+  complexity?: LevelInput;
   /** The node's questions, delivered at a `specify` step's close with
    * status `closed`, as `criteria` is (P6-N009, child A2): absent, or
    * 1 to 10 strings. A `closed` close with `next: "break down"` is
@@ -1505,6 +1548,17 @@ export function closeTask(
       input.criteria !== undefined
     ) {
       node.criteria = input.criteria;
+    }
+    if (
+      (task.step === "plan" || task.step === "specify") &&
+      input.complexity !== undefined
+    ) {
+      node.complexity = {
+        level: input.complexity.level,
+        basis: input.complexity.basis,
+        at: timestamp,
+        by: task.id,
+      };
     }
     if (task.step === "specify" && input.questions !== undefined) {
       node.questions = input.questions;

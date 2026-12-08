@@ -50,7 +50,9 @@ import {
   originsOfDecisions,
   type DecisionOrigin,
 } from "../model/decisionOrigins.js";
-import { offerOn, type MergeRule } from "../model/loop.js";
+import { offerOn, valueOf, type MergeRule } from "../model/loop.js";
+import { VALUE_LEVELS } from "../model/levelScale.js";
+import { nodeLeadTimeDays } from "../model/projectMeasures.js";
 import { parseRunJournal } from "../model/runLedger.js";
 import {
   latestFireFor,
@@ -90,6 +92,7 @@ import {
   nodeFireAgainPath,
   nodeHref,
   nodeRevertedPath,
+  nodeValuePath,
   pullRequestUrl,
   taskPagePath,
   taskSessionCell,
@@ -661,6 +664,60 @@ function criteriaSection(
       nodeId: node.id,
     }),
     judgementSection,
+    "</section>",
+  ].join("\n");
+}
+
+/** The owner's one-click rating of what a node delivered, offered
+ * only while it is `verifying` or `done` (P5-N121, criterion 6). */
+function valueRatingForm(node: Node, owner: string, repo: string): string {
+  if (node.stage !== "verifying" && node.stage !== "done") return "";
+  return [
+    `<form class="act" method="post" action="${escapeHtml(nodeValuePath(owner, repo, node.id))}" data-value-form>`,
+    `<label>Rate delivered value: <select name="level" required>`,
+    `<option value="" disabled selected>Choose a level</option>`,
+    VALUE_LEVELS.map(
+      (row) =>
+        `<option value="${row.level}">${row.level} — ${escapeHtml(row.meaning)}</option>`,
+    ).join(""),
+    `</select></label>`,
+    `<button type="submit">Record</button>`,
+    "</form>",
+  ].join("");
+}
+
+/** Section 2b: the node's own complexity, the value it delivered —
+ * its own or inherited — and its lead time once it is done (P5-N121,
+ * criterion 13), with the owner's one-click rating control. */
+function complexityValueSection(
+  node: Node,
+  byId: Map<string, Node>,
+  owner: string,
+  repo: string,
+): string {
+  const complexityHtml = node.complexity
+    ? `<p data-complexity>Complexity: level ${node.complexity.level} (${escapeHtml(node.complexity.basis)}).</p>`
+    : `<p class="note" data-complexity>No complexity recorded.</p>`;
+  const reading = valueOf(node, byId);
+  const valueHtml = reading
+    ? `<p data-value data-value-source="${reading.source}">Value: level ${reading.level} (${escapeHtml(reading.basis)})${
+        reading.source === "inherited"
+          ? `, inherited from ${escapeHtml(reading.ancestor!)}`
+          : ""
+      }.</p>`
+    : `<p class="note" data-value data-value-source="none">No value recorded.</p>`;
+  const leadDays = nodeLeadTimeDays(node);
+  const leadHtml =
+    leadDays !== null
+      ? `<p data-lead-time>Lead time: ${Number.isInteger(leadDays) ? leadDays : leadDays.toFixed(1)} day(s).</p>`
+      : "";
+  return [
+    "<section data-panel-complexity-value>",
+    "<h2>Complexity and value</h2>",
+    complexityHtml,
+    valueHtml,
+    leadHtml,
+    valueRatingForm(node, owner, repo),
     "</section>",
   ].join("\n");
 }
@@ -1307,6 +1364,7 @@ export function renderNodePanel(
       commit,
       pullRequests,
     ),
+    complexityValueSection(node, byId, commit.owner, commit.repo),
     showcaseSection(node, state, showcaseLink),
     tasksSection(
       node,
