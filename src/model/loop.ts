@@ -61,6 +61,7 @@ import {
   type ToolPoint,
   type ToolRunResult,
   type Tools,
+  type VerdictEntry,
 } from "./schema.js";
 
 export { TASK_TIME_LIMIT_HOURS };
@@ -1330,6 +1331,16 @@ export interface CloseInput {
    * outright over `ACCEPTANCE_OUTPUT_MAX_CHARS`. Refused on any step
    * but `verify`. Needs no I/O, so this runs the whole check itself. */
   acceptance?: AcceptanceRecord;
+  /** A verify close's per-criterion verdicts (docs/specs/
+   * p5-n092-criterion-status.md, The verdict): checked against the
+   * verified node's `criteria` here — an unknown or repeated id is
+   * refused, naming the id and the node, needing no I/O. On a node
+   * with criteria, `closed` needs met for every one and refuses
+   * otherwise, naming the criteria; `blocked` needs at least one
+   * not-met when this is given, and absent at either sets
+   * `verdictsAbsent` instead of refusing. Refused on any step but
+   * `verify`, as `findings` and `acceptance` are. */
+  verdicts?: VerdictEntry[];
   /** Each effective `atVerify` tool's result (P6-N007, child A3,
    * criteria 4, 5 and 9): read by the caller through A2's own module
    * before this runs (this needs no I/O), and recorded on the task
@@ -1422,6 +1433,11 @@ export function closeTask(
   if (input.acceptance !== undefined && task.step !== "verify") {
     throw new NotFoundError(
       `refused: acceptance is only for a verify close, not ${task.step}. Nothing was committed.`,
+    );
+  }
+  if (input.verdicts !== undefined && task.step !== "verify") {
+    throw new NotFoundError(
+      `refused: verdicts is only for a verify close, not ${task.step}. Nothing was committed.`,
     );
   }
   if (input.toolRuns !== undefined && task.step !== "verify") {
@@ -1574,6 +1590,74 @@ export function closeTask(
       // than silently missing, so a later task and the reviewer see
       // the command was not run this round.
       task.acceptanceAbsent = true;
+    }
+  }
+  // The per-criterion verdict (docs/specs/p5-n092-criterion-status.md,
+  // The verdict): an id that is not one of the verified node's
+  // criteria, or a repeated id, is refused naming the id and the
+  // node, whether or not the node carries criteria at all — the
+  // check a node with none fails for want of any id to match. On a
+  // node whose criteria is present and non-empty, a closed close
+  // needs met for every one and a blocked close at least one
+  // not-met; a node whose criteria is absent or empty takes every
+  // verify close exactly as today.
+  if (verifies !== undefined) {
+    const criteria = verifies.criteria ?? [];
+    if (input.verdicts !== undefined) {
+      const seen = new Set<string>();
+      for (const v of input.verdicts) {
+        if (seen.has(v.id)) {
+          throw new NotFoundError(
+            `refused: verdicts repeats id ${JSON.stringify(v.id)} on ${verifies.id}. Nothing was committed.`,
+          );
+        }
+        seen.add(v.id);
+        if (!criteria.some((c) => c.id === v.id)) {
+          throw new NotFoundError(
+            `refused: verdicts names id ${JSON.stringify(v.id)}, not a criterion of ${verifies.id}. Nothing was committed.`,
+          );
+        }
+      }
+    }
+    if (criteria.length > 0) {
+      if (status === "closed") {
+        const given = new Map((input.verdicts ?? []).map((v) => [v.id, v]));
+        const missing = criteria
+          .filter((c) => !given.has(c.id))
+          .map((c) => c.id);
+        if (missing.length > 0) {
+          throw new NotFoundError(
+            `refused: a closed verify close on ${verifies.id} needs a verdict for every criterion; missing ${missing.join(", ")}. Nothing was committed.`,
+          );
+        }
+        const notMet = criteria
+          .filter((c) => given.get(c.id)!.verdict !== "met")
+          .map((c) => c.id);
+        if (notMet.length > 0) {
+          throw new NotFoundError(
+            `refused: a closed verify close on ${verifies.id} needs met on every criterion; ${notMet.join(", ")} carries another verdict. Nothing was committed.`,
+          );
+        }
+      }
+      if (
+        status === "blocked" &&
+        input.verdicts !== undefined &&
+        !input.verdicts.some((v) => v.verdict === "not-met")
+      ) {
+        throw new NotFoundError(
+          `refused: a blocked verify close on ${verifies.id} needs at least one not-met verdict. Nothing was committed.`,
+        );
+      }
+    }
+    if (input.verdicts !== undefined) {
+      task.verdicts = input.verdicts;
+    } else if (
+      (status === "blocked" || status === "needs-judgment") &&
+      criteria.length > 0
+    ) {
+      // As acceptanceAbsent is: never refused for want of it, but
+      // noted rather than silently missing.
+      task.verdictsAbsent = true;
     }
   }
   // The review round as a file (P6-N052): required at closed, blocked

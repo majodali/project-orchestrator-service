@@ -219,12 +219,14 @@ export const PAGE_CSS = [
   "table.tasks td:nth-child(6),table.tasks td:nth-child(7),table.tasks th:nth-child(7){overflow-wrap:anywhere}",
   "table.tasks td:nth-child(6){white-space:normal}",
   "table.tasks td:nth-child(7){white-space:pre-wrap}",
-  // The criteria table (node P5-N091, "The table"): the number column
-  // never wraps; the text column does, with `overflow-wrap:anywhere`
+  // The criteria table (node P5-N091, "The table"; node P5-N127,
+  // child B, criterion 6): the number column never wraps; the
+  // Criterion and Status columns both do, with `overflow-wrap:anywhere`
   // so a criterion with no space in it — the longest today is 560
-  // characters, on P2-N218 — still cannot push the page sideways.
+  // characters, on P2-N218 — or a long status cell still cannot push
+  // the page sideways.
   "table.criteria td:first-child{white-space:nowrap}",
-  "table.criteria td:last-child{overflow-wrap:anywhere}",
+  "table.criteria td:not(:first-child){overflow-wrap:anywhere}",
   "form p{margin:0 0 10px}",
   "form.decide{margin:8px 0 2px;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--soft);font-size:14px}",
   "form.decide p{margin:6px 0 0}",
