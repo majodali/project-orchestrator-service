@@ -477,3 +477,77 @@ describe("runTaskQuietCheck", () => {
     expect(repo.commits).toHaveLength(0);
   });
 });
+
+describe("the deadline close (P2-N271)", () => {
+  function stateWithOldTask(estimateMinutes: number): State {
+    return {
+      ...baseState(),
+      decisions: [],
+      nodes: [
+        node({
+          id: "P1-N001",
+          title: "A node with an open decision",
+          stage: "specified",
+          estimateMinutes,
+        }),
+      ],
+      tasks: [
+        task({
+          id: "T900",
+          node: "P1-N001",
+          step: "execute",
+          status: "open",
+          session: "session_abc",
+          opened: "2026-10-30T11:00:00Z", // 60 minutes before NOW
+          closed: null,
+        }),
+      ],
+    };
+  }
+
+  function stateAt(repo: FakeRepository): State {
+    return JSON.parse(
+      repo.files.get(repo.heads.get("main")!)!.get("orchestration/state.json")!,
+    ) as State;
+  }
+
+  it("closes a task past its deadline even while the triager itself is off (gated on taskLiveness.enabled alone)", async () => {
+    // estimateMinutes 5, the defaults (factor 2, floor 20): a
+    // 20-minute window, long past at 60 minutes of silence. No
+    // `triager` section at all: the close does not wait on it.
+    const repo = repoWith(stateWithOldTask(5), {
+      taskLiveness: { enabled: true },
+    });
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+    });
+    const quiet = await runTaskQuietCheck(
+      store,
+      fakeRuntime(repo, async () => OK_RESPONSE),
+    );
+    expect(quiet).toEqual([]);
+    const written = stateAt(repo);
+    const t = written.tasks.find((x) => x.id === "T900")!;
+    expect(t.status).toBe("stale");
+    expect(t.staleDeadline).toBeDefined();
+  });
+
+  it("leaves the task open when taskLiveness is disabled (today's rule, dormant deadline)", async () => {
+    const repo = repoWith(stateWithOldTask(5), {
+      taskLiveness: { enabled: false },
+    });
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+    });
+    await runTaskQuietCheck(
+      store,
+      fakeRuntime(repo, async () => OK_RESPONSE),
+    );
+    const written = stateAt(repo);
+    expect(written.tasks.find((x) => x.id === "T900")!.status).toBe("open");
+  });
+});

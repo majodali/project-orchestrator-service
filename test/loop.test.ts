@@ -570,6 +570,73 @@ describe("task_next", () => {
         text: expect.stringContaining("T001 on P1-N003 (execute) closed stale"),
       },
     ]);
+    // With no settings file, taskLiveness is disabled and the
+    // deadline is the 24-hour cap alone (P2-N271, specification §7):
+    // the entry still names the deadline it passed.
+    const capAt = new Date(
+      new Date(opened).getTime() + TASK_TIME_LIMIT_HOURS * 3600 * 1000,
+    )
+      .toISOString()
+      .replace(/\.\d{3}Z$/, "Z");
+    expect(stateAtHead(repo).improvements[0]!.text).toBe(
+      `T001 on P1-N003 (execute) closed stale at 2026-10-30T12:00:00Z: ` +
+        `past its deadline ${capAt}, the 24-hour limit.`,
+    );
+  });
+
+  it("queues its fire and watch checks, rather than running either in the request, when a checks queue is configured (node P2-N276, specification §3)", async () => {
+    const state = plan();
+    const opened = new Date(
+      NOW.getTime() - (TASK_TIME_LIMIT_HOURS + 1) * 3600 * 1000,
+    )
+      .toISOString()
+      .replace(/\.\d{3}Z$/, "Z");
+    state.tasks.push(
+      task({
+        id: "T001",
+        node: "P1-N003",
+        status: "open",
+        opened,
+        closed: null,
+        summary: "Build the part.",
+      }),
+    );
+    const repo = repoWith(state);
+    const sent: Array<{
+      sha: string;
+      parentSha: string;
+      session: string | null;
+    }> = [];
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+    });
+    const app = createApp({
+      state: {
+        store,
+        now: () => NOW,
+        pullRequests: new FakePullRequests(),
+        checksQueue: {
+          send: async (body) => {
+            sent.push(body);
+            return true;
+          },
+        },
+      },
+    });
+
+    const next = await call(app, "task_next");
+
+    expect(next.structuredContent!.staleClosed).toEqual(["T001"]);
+    // Exactly the stale-close commit itself: no check ran in the
+    // request, so no further commit was made.
+    expect(repo.commits).toHaveLength(1);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      sha: repo.commits[0]!.sha,
+      parentSha: SHA_A,
+    });
   });
 });
 

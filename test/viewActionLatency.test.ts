@@ -247,7 +247,7 @@ describe("the round trips the owner's click causes, by part", () => {
     expect(getTokenCalls).toBe(1);
   });
 
-  it("a direct visit to the node page, no longer chained after a write: 5 round trips (6 in production, with a real checks call)", async () => {
+  it("a direct visit to the node page, no longer chained after a write: 6 round trips (7 in production, with a real checks call)", async () => {
     const repo = repoAt(sampleState());
     const app = createApp({ view: { reader: repo, now: () => NOW } });
     const before = counts(repo);
@@ -263,15 +263,17 @@ describe("the round trips the owner's click causes, by part", () => {
     // a focus post path, P6-N011) + read(journal, for the open
     // merge-watch-failed reports beside the commit-check line,
     // P2-N080, C2), bounded to the current and previous month
-    // (P2-N133: two reads, each "" when that file does not exist);
-    // this test gives no `checks` client, so the page's own extra
-    // read of the commit's check status (one more real call in
-    // production, src/view/routes.ts's `checksOf`) does not run here.
+    // (P2-N133: two reads, each "" when that file does not exist) +
+    // read(orchestrator.json again, its `taskLiveness` section this
+    // time, for an open task's deadline row, P2-N272); this test gives
+    // no `checks` client, so the page's own extra read of the
+    // commit's check status (one more real call in production,
+    // src/view/routes.ts's `checksOf`) does not run here.
     expect({
       resolve: after.resolve - before.resolve,
       read: after.read - before.read,
       commit: after.commit - before.commit,
       total: after.total - before.total,
-    }).toEqual({ resolve: 1, read: 4, commit: 0, total: 5 });
+    }).toEqual({ resolve: 1, read: 5, commit: 0, total: 6 });
   });
 });

@@ -527,6 +527,33 @@ describe("node_update", () => {
     expect(nothing.isError).toBe(true);
     expect(nothing.content[0]!.text).toContain("nothing to change");
   });
+
+  it("sets and clears a node's estimateMinutes (P2-N271): advisory, not part of its scope", async () => {
+    const repo = repoWith(sampleState());
+    const app = appOver(repo);
+    const set = await call(app, "node_update", {
+      nodeId: "P1-N006",
+      estimateMinutes: 45,
+      reason: "sized the work",
+    });
+    expect(set.isError).toBeUndefined();
+    expect(set.structuredContent!.changes).toEqual(["estimateMinutes 45"]);
+    expect(
+      stateAtHead(repo).nodes.find((n) => n.id === "P1-N006")!.estimateMinutes,
+    ).toBe(45);
+
+    const cleared = await call(app, "node_update", {
+      nodeId: "P1-N006",
+      estimateMinutes: null,
+      reason: "cleared it",
+    });
+    expect(cleared.structuredContent!.changes).toEqual([
+      "estimateMinutes cleared",
+    ]);
+    expect(
+      stateAtHead(repo).nodes.find((n) => n.id === "P1-N006")!.estimateMinutes,
+    ).toBeUndefined();
+  });
 });
 
 describe("tasks and decisions", () => {
@@ -883,6 +910,116 @@ describe("tasks and decisions", () => {
       (x) => x.id === secondId,
     )!;
     expect(secondDecision.chosen).toBeNull();
+  });
+});
+
+describe("task_progress (P2-N271)", () => {
+  async function openTask(app: ReturnType<typeof createApp>): Promise<string> {
+    const opened = await call(app, "task_open", {
+      nodeId: "P1-N006",
+      step: "execute",
+      session: "session_the_worker",
+    });
+    expect(opened.isError).toBeUndefined();
+    return opened.structuredContent!.taskId as string;
+  }
+
+  it("records a report, committing a state-written line naming the task", async () => {
+    const repo = repoWith(sampleState());
+    const app = appOver(repo);
+    const taskId = await openTask(app);
+    const before = repo.commits.length;
+
+    const result = await call(app, "task_progress", {
+      taskId,
+      session: "session_the_worker",
+      note: "Reading the schema before touching it.",
+    });
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toMatchObject({
+      task: taskId,
+      recorded: true,
+      note: "Reading the schema before touching it.",
+      etaAt: null,
+    });
+    expect((result.structuredContent!.deadline as { from: string }).from).toBe(
+      "cap",
+    );
+    expect(repo.commits).toHaveLength(before + 1);
+    const t = stateAtHead(repo).tasks.find((x) => x.id === taskId)!;
+    expect(t.lastUpdate).toMatchObject({
+      note: "Reading the schema before touching it.",
+      etaAt: null,
+    });
+    const journal = repo.files
+      .get(repo.heads.get("main")!)!
+      .get(journalPathFor(NOW))!;
+    expect(journal).toContain(`task_progress ${taskId}`);
+  });
+
+  it("is a no-op within minReportMinutes of the last report, and commits nothing", async () => {
+    const repo = repoWith(sampleState());
+    const app = appOver(repo);
+    const taskId = await openTask(app);
+    const first = await call(app, "task_progress", {
+      taskId,
+      session: "session_the_worker",
+      note: "Starting.",
+    });
+    expect(first.structuredContent!.recorded).toBe(true);
+    const before = repo.commits.length;
+
+    const second = await call(app, "task_progress", {
+      taskId,
+      session: "session_the_worker",
+      note: "Still starting.",
+    });
+    expect(second.isError).toBeUndefined();
+    expect(second.structuredContent).toMatchObject({
+      recorded: false,
+      note: "Starting.",
+    });
+    expect(second.structuredContent!.nextReportAt).toBeDefined();
+    expect(repo.commits).toHaveLength(before);
+  });
+
+  it("refuses a report on a task that does not exist", async () => {
+    const repo = repoWith(sampleState());
+    const app = appOver(repo);
+    const result = await call(app, "task_progress", {
+      taskId: "T999",
+      session: "session_the_worker",
+      note: "Working.",
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content[0]!.text).toBe("no task T999");
+  });
+
+  it("refuses a report on a task that is not open, naming its status", async () => {
+    const repo = repoWith(sampleState());
+    const app = appOver(repo);
+    // T001 in sampleState is already closed.
+    const result = await call(app, "task_progress", {
+      taskId: "T001",
+      session: "session_the_worker",
+      note: "Working.",
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content[0]!.text).toContain("is closed, not open");
+  });
+
+  it("refuses a report from a session that is not the task's own, naming both", async () => {
+    const repo = repoWith(sampleState());
+    const app = appOver(repo);
+    const taskId = await openTask(app);
+    const result = await call(app, "task_progress", {
+      taskId,
+      session: "someone_else",
+      note: "Working.",
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content[0]!.text).toContain("session_the_worker");
+    expect(result.content[0]!.text).toContain("someone_else");
   });
 });
 
@@ -1700,17 +1837,22 @@ describe("task_next: firedFor", () => {
     });
   });
 
-  it("omits firedFor, and reads no journal, for a call that passes no session", async () => {
+  it("omits firedFor, and reads the journal once (for the open task's deadline, not firedFor), for a call that passes no session", async () => {
     const repo = repoFiredFor(sampleState(), "P1-N006", "execute");
     const app = appOver(repo);
     const result = await call(app, "task_next", { role: "implementer" });
     expect(result.structuredContent!.firedFor).toBeUndefined();
+    // P2-N271: the deadline rule reads the journal and the settings
+    // once, before the stale branch, whenever an open task stands
+    // (sampleState's T002) — whether or not the caller's own session
+    // parses a body firedFor could match against. One call to
+    // `readJournalAt`, which itself reads two calendar-month files.
     expect(
       repo.readCalls.filter((c) => c.path.startsWith("orchestration/journal")),
-    ).toHaveLength(0);
+    ).toHaveLength(2);
   });
 
-  it("omits firedFor, and reads no journal, for a session that parses no body (a label)", async () => {
+  it("omits firedFor, and reads the journal once (for the open task's deadline, not firedFor), for a session that parses no body (a label)", async () => {
     const repo = repoFiredFor(sampleState(), "P1-N006", "execute");
     const app = appOver(repo);
     const result = await call(app, "task_next", {
@@ -1720,7 +1862,7 @@ describe("task_next: firedFor", () => {
     expect(result.structuredContent!.firedFor).toBeUndefined();
     expect(
       repo.readCalls.filter((c) => c.path.startsWith("orchestration/journal")),
-    ).toHaveLength(0);
+    ).toHaveLength(2);
   });
 
   it("omits firedFor for a session that matches no fired-session line", async () => {

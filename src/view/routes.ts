@@ -256,6 +256,11 @@ import { parseMeasureSettings } from "../measure/settings.js";
 import { parseImproveSettings } from "../improve/settings.js";
 import { readSettingsText } from "../settingsFile.js";
 import {
+  DISABLED_TASK_LIVENESS_SETTINGS,
+  parseTaskLivenessSettings,
+  type TaskLivenessSettings,
+} from "../model/taskLiveness.js";
+import {
   appendMergeWatchLines,
   runAfterMergeToolCheck,
   runFireAgain,
@@ -899,6 +904,25 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       );
     } catch {
       return undefined;
+    }
+  };
+
+  /** The project's task-liveness setting at a commit (P2-N272), for
+   * rendering an open task's deadline only: best-effort, the same
+   * reason `bestEffortMergeRuleSetting` above is — an unreadable
+   * setting answers the disabled default (the 24-hour cap alone),
+   * never breaking the page. Takes the page's own reader directly
+   * (`readSettingsText`, as `parseMeasureSettings` above already
+   * does), not `projectStoreFn`: that builds a `StateStore` with a
+   * writer this read never needs. */
+  const bestEffortTaskLivenessSettings = async (
+    reader: CommitReader,
+    sha: string,
+  ): Promise<TaskLivenessSettings> => {
+    try {
+      return parseTaskLivenessSettings(await readSettingsText(reader, sha));
+    } catch {
+      return DISABLED_TASK_LIVENESS_SETTINGS;
     }
   };
 
@@ -1750,6 +1774,10 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       repo,
       read.page.sha,
     );
+    const taskLivenessSettings = await bestEffortTaskLivenessSettings(
+      read.source,
+      read.page.sha,
+    );
     return htmlResponse(
       c,
       renderNodePage(
@@ -1762,6 +1790,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         liveWatches,
         setting,
         journalText,
+        taskLivenessSettings,
       ),
       200,
     );
@@ -1832,6 +1861,10 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       node.id,
     );
     const setting = await bestEffortMergeRuleSetting(owner, repo, page.sha);
+    const taskLivenessSettings = await bestEffortTaskLivenessSettings(
+      source,
+      page.sha,
+    );
     // The journal is read only for "the task that asked" (item 2), the
     // attention form's gate on a `run-started` line (P6-N011, criterion
     // 4), an open task's quiet badge (P2-N211, criterion 3), or a
@@ -1877,6 +1910,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         journalText,
         showcaseLinkFor(owner, repo),
         setting,
+        taskLivenessSettings,
       ),
       200,
     );
@@ -2181,6 +2215,13 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
           })()
         : null;
     const waitingNodeIds = waitingNodeIdsFrom(journalText);
+    // No taskLivenessSettings read here, unlike the two GET routes
+    // above (specification §9: "routes.ts already reads the
+    // settings"): this answer's own commit is new, so reading it
+    // again would be a fresh GitHub call, not the free, same-SHA
+    // reuse those two get (P5-N002, criteria 11 and 12, the round
+    // trips this write answer must not grow). The deadline row
+    // appears on the node's next full load.
     return c.json({
       sha: result.sha,
       node: node ? node.id : null,

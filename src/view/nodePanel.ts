@@ -63,6 +63,8 @@ import {
   quietTaskBadges,
   type QuietTaskBadge,
 } from "../model/quietTaskBadges.js";
+import { openTaskDeadlines, type Deadline } from "../model/taskDeadline.js";
+import type { TaskLivenessSettings } from "../model/taskLiveness.js";
 import type {
   Decision,
   Node,
@@ -94,6 +96,7 @@ import { blobUrl, escapeHtml, richText } from "./html.js";
 import {
   classBadge,
   deploymentWaitsSection,
+  elapsedSince,
   nodeAttentionPath,
   nodeFireAgainPath,
   nodeHref,
@@ -736,6 +739,42 @@ function quietBadge(badge: QuietTaskBadge | undefined): string {
   return ` <span class="badge c-blocked" data-quiet-badge>quiet ${escapeHtml(String(badge.minutesQuiet))}m${badge.session ? ` (${escapeHtml(badge.session)})` : ""}</span>`;
 }
 
+/** An open task's last activity, its `lastUpdate` note and ETA, and
+ * the deadline it will close at (P2-N272, criterion 1), beside
+ * `quietBadge` above (criterion 3): `deadline` absent for everything
+ * but an open task with a clock (criterion 4), and `t.lastUpdate`
+ * absent until the session reports progress (also criterion 4) —
+ * each renders only the facts it has, never an empty one. */
+function taskDeadlineFacts(
+  t: Task,
+  deadline: Deadline,
+  nowIso: string,
+): string {
+  return [
+    `Last activity ${escapeHtml(elapsedSince(deadline.lastActivity, nowIso))} ago.`,
+    t.lastUpdate ? richText(t.lastUpdate.note) : "",
+    t.lastUpdate?.etaAt ? `ETA ${escapeHtml(t.lastUpdate.etaAt)}.` : "",
+    `Deadline ${escapeHtml(deadline.at)} (${escapeHtml(deadline.from)}).`,
+  ]
+    .filter((s) => s !== "")
+    .join(" ");
+}
+
+/** The detail row under an open task's own row in a tasks table
+ * (P2-N272, criterion 1), colspan across every column — the same
+ * `<tr><td colspan>` convention `./flowsPage.ts` already uses for its
+ * own empty-state row. Nothing when `deadline` is absent: the task is
+ * not open, or carries no clock (criterion 4). */
+function taskDeadlineRow(
+  t: Task,
+  deadline: Deadline | undefined,
+  nowIso: string,
+  columns: number,
+): string {
+  if (!deadline) return "";
+  return `<tr data-task-deadline-for="${escapeHtml(t.id)}"><td colspan="${columns}" class="note pre" data-task-deadline data-deadline-at="${escapeHtml(deadline.at)}" data-deadline-from="${escapeHtml(deadline.from)}">${taskDeadlineFacts(t, deadline, nowIso)}</td></tr>`;
+}
+
 function taskRow(
   t: Task,
   owner: string,
@@ -834,24 +873,6 @@ function iterationsOf(
     return { number: i + 1, execute, verify };
   });
   return { prep, iterations };
-}
-
-const MINUTE_MS = 60_000;
-const HOUR_MS = 3_600_000;
-const DAY_MS = 86_400_000;
-
-/** How long a half has been open, in the coarsest unit that reads as
- * at least one (criterion 3): minutes under an hour, hours under a
- * day, days otherwise. */
-function elapsedSince(sinceIso: string, nowIso: string): string {
-  const ms = Math.max(0, Date.parse(nowIso) - Date.parse(sinceIso));
-  const [n, unit] =
-    ms < HOUR_MS
-      ? [Math.max(1, Math.round(ms / MINUTE_MS)), "minute"]
-      : ms < DAY_MS
-        ? [Math.max(1, Math.round(ms / HOUR_MS)), "hour"]
-        : [Math.max(1, Math.round(ms / DAY_MS)), "day"];
-  return `${n} ${unit}${n === 1 ? "" : "s"}`;
 }
 
 interface OpenHalf {
@@ -974,12 +995,18 @@ function latestIterationHtml(
   commit: PageCommit,
   pullRequests: PullRequestPanelInfo[] | undefined,
   quiet: Map<string, QuietTaskBadge>,
+  deadlines: Map<string, Deadline>,
 ): string {
   const open = openHalfOf(it, node, commit.fetchedAt);
   const openQuiet =
     open?.half === "execute" ? quiet.get(it.execute.id) : undefined;
   const progressHtml = open
     ? `<p class="note" data-iteration-open="${escapeHtml(open.half)}"${openQuiet ? ` data-quiet="${openQuiet.minutesQuiet}"` : ""}>${escapeHtml(open.half)} open, for ${escapeHtml(elapsedSince(open.since, commit.fetchedAt))}.${quietBadge(openQuiet)}</p>`
+    : "";
+  const openDeadline =
+    open?.half === "execute" ? deadlines.get(it.execute.id) : undefined;
+  const deadlineHtml = openDeadline
+    ? `<p class="note pre" data-task-deadline data-deadline-at="${escapeHtml(openDeadline.at)}" data-deadline-from="${escapeHtml(openDeadline.from)}">${taskDeadlineFacts(it.execute, openDeadline, commit.fetchedAt)}</p>`
     : "";
   const prInfo = pullRequests?.find((p) => p.ref === it.execute.pr);
   const pullRequestHtml = prInfo
@@ -1022,6 +1049,7 @@ function latestIterationHtml(
       : "",
     pullRequestHtml,
     progressHtml,
+    deadlineHtml,
     verifyHtml,
     iterationDecisionsHtml(decisions),
     showcaseHtml,
@@ -1034,6 +1062,8 @@ function prepSection(
   owner: string,
   repo: string,
   quiet: Map<string, QuietTaskBadge>,
+  deadlines: Map<string, Deadline>,
+  nowIso: string,
 ): string {
   if (prep.length === 0) return "";
   return [
@@ -1042,7 +1072,10 @@ function prepSection(
     '<div class="table-wrap"><table class="tasks">',
     "<thead><tr><th>Task</th><th>Step</th><th>Status</th><th>Model</th><th>Pull request</th><th>Session</th><th>Summary</th></tr></thead>",
     "<tbody>",
-    ...prep.map((t) => taskRow(t, owner, repo, quiet.get(t.id))),
+    ...prep.flatMap((t) => [
+      taskRow(t, owner, repo, quiet.get(t.id)),
+      taskDeadlineRow(t, deadlines.get(t.id), nowIso, 7),
+    ]),
     "</tbody></table></div>",
     "</div>",
   ].join("\n");
@@ -1062,6 +1095,7 @@ function iterationsHtml(
   commit: PageCommit,
   pullRequests: PullRequestPanelInfo[] | undefined,
   quiet: Map<string, QuietTaskBadge>,
+  deadlines: Map<string, Deadline>,
 ): string {
   if (iterations.length === 0) return "";
   const latest = iterations[iterations.length - 1]!;
@@ -1088,6 +1122,7 @@ function iterationsHtml(
       commit,
       pullRequests,
       quiet,
+      deadlines,
     ),
     earlierHtml,
     "</div>",
@@ -1201,15 +1236,19 @@ function tasksSection(
   repo: string,
   commit: PageCommit,
   pullRequests: PullRequestPanelInfo[] | undefined,
+  taskLivenessSettings: TaskLivenessSettings | undefined,
 ): string {
   const { prep, iterations } = iterationsOf(node, state, children);
   const own = state.tasks.filter((t) => t.node === node.id);
   const quiet = quietTaskBadges(journalText, own);
+  const deadlines = taskLivenessSettings
+    ? openTaskDeadlines(own, node, journalText, taskLivenessSettings)
+    : new Map<string, Deadline>();
   const body =
     prep.length === 0 && iterations.length === 0
       ? '<p class="note" data-empty>No task has run on this node.</p>'
       : [
-          prepSection(prep, owner, repo, quiet),
+          prepSection(prep, owner, repo, quiet, deadlines, commit.fetchedAt),
           iterationsHtml(
             iterations,
             node,
@@ -1221,6 +1260,7 @@ function tasksSection(
             commit,
             pullRequests,
             quiet,
+            deadlines,
           ),
         ].join("\n");
   return [
@@ -1318,6 +1358,7 @@ export function renderNodePanel(
   journalText?: string | null,
   showcaseLink?: (taskId: string, path: string) => string,
   setting?: MergeRule,
+  taskLivenessSettings?: TaskLivenessSettings,
 ): string {
   const byId = nodesById(state);
   const classes = classifyAll(state);
@@ -1395,6 +1436,7 @@ export function renderNodePanel(
       commit.repo,
       commit,
       pullRequests,
+      taskLivenessSettings,
     ),
     dependenciesSection(node, state, byId, classes),
     noteSection(node),
