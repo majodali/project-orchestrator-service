@@ -559,6 +559,22 @@ export const taskSchema = z.object({
    * child A2, criterion 11): the absence is noted rather than missed,
    * without refusing the close. Absent on any other task. */
   acceptanceAbsent: z.literal(true).optional(),
+  /** A verify close's per-criterion verdicts (docs/specs/
+   * p5-n092-criterion-status.md, The verdict): 0 to
+   * `CRITERIA_MAX_ENTRIES` entries, each an id of the verified node's
+   * `criteria`, a verdict and optional text. Written only by
+   * `task_close` on a `verify` step; absent on a task with none, or
+   * on any other step. On a node with criteria, `closed` carries one
+   * for every criterion, every one `met`; `blocked` carries at least
+   * one `not-met`. Neither passes nor fails the verification itself,
+   * as `findings` does not. */
+  verdicts: z.lazy(() => verdictsSchema).optional(),
+  /** Set true when a `blocked` or `needs-judgment` verify close on a
+   * node whose `criteria` is present and non-empty carries no
+   * `verdicts` (the specification, The verdict): the absence is noted
+   * rather than missed, without refusing the close, as
+   * `acceptanceAbsent` is. Absent on any other task. */
+  verdictsAbsent: z.literal(true).optional(),
   /** Each effective `atVerify` tool's result, read at a `verify`
    * close (P6-N007, child A3, criteria 4, 5 and 9): recorded and
    * named in the close's answer whichever way a verdict falls (D610),
@@ -666,6 +682,31 @@ export type FindingEntry = z.infer<typeof findingEntrySchema>;
 export const findingsSchema = z
   .array(findingEntrySchema)
   .max(FINDING_MAX_ENTRIES);
+
+/** A criterion verdict (docs/specs/p5-n092-criterion-status.md, The
+ * verdict): a reviewer's judgement on one criterion at a verify
+ * close. `met` is the only verdict a `closed` close may carry for any
+ * criterion; `not-met` is what a `blocked` close needs at least one
+ * of; `not-assessed` is neither. */
+export const VERDICTS = ["met", "not-met", "not-assessed"] as const;
+export type Verdict = (typeof VERDICTS)[number];
+
+/** One entry of a verify close's `verdicts` (the specification, The
+ * verdict): `id`, one of the verified node's `criteria` ids; `verdict`,
+ * the judgement; `text`, optional, the bound `findings` uses. */
+export const verdictEntrySchema = z.object({
+  id: z.string().min(1).max(CRITERION_ID_MAX_CHARS),
+  verdict: z.enum(VERDICTS),
+  text: z.string().min(1).max(FINDING_TEXT_MAX_CHARS).optional(),
+});
+export type VerdictEntry = z.infer<typeof verdictEntrySchema>;
+
+/** A verify close's `verdicts` (the specification, The verdict): at
+ * most `CRITERIA_MAX_ENTRIES` entries, the same bound the verified
+ * node's own `criteria` carries. */
+export const verdictsSchema = z
+  .array(verdictEntrySchema)
+  .max(CRITERIA_MAX_ENTRIES);
 
 /** At most this many entries a task's `faults` carries at close
  * (P5-N111, criterion 4): the same shape `findings` already uses, one
