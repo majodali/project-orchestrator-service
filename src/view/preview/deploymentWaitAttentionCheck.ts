@@ -7,15 +7,18 @@
  *
  *   npx tsx src/view/preview/deploymentWaitAttentionCheck.ts
  *
- * It serves a fixture with a parent node (P1-N001) and its child
- * (P1-N002, already `done`), and seeds two deployment waits straight
- * into the journal, as `deploymentWaitCheck.ts` does: one whose head
- * commit a `merge-watch` line names P1-N002, one whose head commit
- * names no node. It checks, over one page load:
+ * It serves a fixture with a parent node (P1-N001) and two children
+ * (P1-N002 and P1-N003, both already `done`), and seeds three
+ * deployment waits straight into the journal, as `deploymentWaitCheck.ts`
+ * does: one whose head commit a `merge-watch` line names P1-N002, one
+ * whose head commit names no node, and one whose head commit a
+ * `merge-watch` line names P1-N003 but which a `deployment-wait-cleared`
+ * line then closes. It checks, over one page load:
  *
  *   1. the owner's queue carries a fourth group, "Deployments waiting
  *      for your approval", with its own `data-queue-count`, counting
- *      both waits (criterion 1);
+ *      the two still-open waits, the cleared one left out (criterion
+ *      1);
  *   2. the matched wait's queue row names and links P1-N002; the
  *      unmatched one is a plain row, no link; the node's own full
  *      page carries the same line while the wait stands (criterion
@@ -28,7 +31,13 @@
  *      dropdown list include it, and — read from the tree's own
  *      skeleton API, the mechanism the live patch (node P5-N037)
  *      runs on — the ancestor's own `below.owner` count moves with it
- *      (criterion 3).
+ *      (criterion 3);
+ *   4. once a `deployment-wait-cleared` line closes a wait, the node
+ *      it had matched (P1-N003) carries the mark no longer: no
+ *      `data-attention` on its tree row, no count in the chip, and
+ *      the skeleton's own `own.owner` back to 0 (criterion 4, the
+ *      rework of T1150, which found the mark shown present but never
+ *      shown gone once a wait clears).
  *
  * Exits non-zero naming the first check that failed; prints each
  * check's result otherwise.
@@ -56,8 +65,10 @@ const REPO = "project-orchestrator";
 const DEPLOY_REPO = "majodali/project-orchestrator-service";
 const MATCHED_SHA = "d".repeat(40);
 const UNMATCHED_SHA = "e".repeat(40);
+const CLEARED_SHA = "f".repeat(40);
 const PARENT_ID = "P1-N001";
 const NODE_ID = "P1-N002";
+const CLEARED_NODE_ID = "P1-N003";
 
 /** The same shape as `test/support/view.ts`'s `FakeRepository`, kept
  * apart from `test/` for the reason `ownerActionsCheck.ts`'s own copy
@@ -129,6 +140,22 @@ function fixtureState(): State {
         done: "2026-12-07",
         note: null,
       },
+      {
+        id: CLEARED_NODE_ID,
+        kind: "work",
+        title: "A node whose standing wait a cleared line has closed",
+        outcome: "It exists and works.",
+        stage: "done",
+        parent: PARENT_ID,
+        repository: null,
+        after: [],
+        hold: null,
+        start: "auto",
+        nextStep: "execute",
+        docs: { plan: null, spec: null },
+        done: "2026-12-07",
+        note: null,
+      },
     ],
     tasks: [],
     decisions: [],
@@ -170,6 +197,34 @@ function journalText(): string {
       environment: "operations",
       sha: UNMATCHED_SHA,
       url: `https://github.com/${DEPLOY_REPO}/actions/runs/2`,
+    }),
+    JSON.stringify({
+      event: "deployment-wait",
+      ts: "2026-12-07T07:00:00Z",
+      repository: DEPLOY_REPO,
+      runId: "3",
+      workflow: "Ops apply",
+      environment: "operations",
+      sha: CLEARED_SHA,
+      url: `https://github.com/${DEPLOY_REPO}/actions/runs/3`,
+    }),
+    JSON.stringify({
+      event: "merge-watch",
+      ts: "2026-12-07T06:55:00Z",
+      repository: DEPLOY_REPO,
+      sha: CLEARED_SHA,
+      pr: `${DEPLOY_REPO}#8`,
+      node: CLEARED_NODE_ID,
+      task: null,
+      session: null,
+    }),
+    JSON.stringify({
+      event: "deployment-wait-cleared",
+      ts: "2026-12-07T07:15:00Z",
+      repository: DEPLOY_REPO,
+      runId: "3",
+      status: "completed",
+      conclusion: "success",
     }),
   ]
     .map((l) => `${l}\n`)
@@ -391,6 +446,34 @@ async function main(): Promise<void> {
       "the ancestor's own below.owner count moves with the wait (P5-N037)",
       parent !== undefined && parent.below.owner >= 1,
       JSON.stringify(parent),
+    );
+
+    // 4. Criterion 4's rework (T1150): once a deployment-wait-cleared
+    // line closes a wait, the node it had matched carries the mark no
+    // longer.
+    const clearedRowAttention = await page.evaluate((id: string) => {
+      const row = document.querySelector(`li[data-node="${id}"]`);
+      return row ? row.hasAttribute("data-attention") : false;
+    }, CLEARED_NODE_ID);
+    check(
+      "the cleared node's tree row carries no needs-you mark, once its wait has closed",
+      !clearedRowAttention,
+    );
+    const chipListNamesCleared = await page.evaluate((id: string) => {
+      const list = document.querySelector('[data-chip-list="owner"]');
+      return (
+        !!list && list.textContent !== null && list.textContent.includes(id)
+      );
+    }, CLEARED_NODE_ID);
+    check(
+      'the "needs you" chip\'s own dropdown list leaves the cleared node out',
+      !chipListNamesCleared,
+    );
+    const cleared = skeleton.nodes.find((n) => n.id === CLEARED_NODE_ID);
+    check(
+      "the skeleton's own cleared node is done, and counts nothing in its own owner total",
+      cleared?.status === "done" && cleared.own.owner === 0,
+      JSON.stringify(cleared),
     );
 
     await context.close();

@@ -841,6 +841,37 @@ describe("the plan page's deployment-wait section (P5-N096 child A; D601)", () =
     );
     expect(html).not.toContain("data-deployment-waits");
   });
+
+  it("carries the matched node's own needs-you mark on its tree row, and counts it in the chip, while the wait stands (P5-N096 child B; D592)", async () => {
+    const { html } = await get(
+      appOver(deploymentWaitRepo({ matched: true })),
+      `/view/${OWNER}/${REPO}`,
+    );
+    const tree = html.slice(html.indexOf("data-tree"));
+    const matchedRow = tree.slice(
+      tree.indexOf('data-node="P1-N002"'),
+      tree.indexOf('data-node="P1-N003"'),
+    );
+    expect(matchedRow).toContain("data-attention");
+    // The baseline (no wait at all, sampleRepo()) carries
+    // data-count-owner="2" (P1-N003's own gated hold); the matched,
+    // `done` node P1-N002 adds a third while its wait stands.
+    expect(html).toContain('data-count-owner="3"');
+  });
+
+  it("drops the matched node's needs-you mark and its chip count once a deployment-wait-cleared line closes the wait", async () => {
+    const { html } = await get(
+      appOver(deploymentWaitRepo({ matched: true, cleared: true })),
+      `/view/${OWNER}/${REPO}`,
+    );
+    const tree = html.slice(html.indexOf("data-tree"));
+    const matchedRow = tree.slice(
+      tree.indexOf('data-node="P1-N002"'),
+      tree.indexOf('data-node="P1-N003"'),
+    );
+    expect(matchedRow).not.toContain("data-attention");
+    expect(html).toContain('data-count-owner="2"');
+  });
 });
 
 describe("the highlights panel (P5-N052)", () => {
