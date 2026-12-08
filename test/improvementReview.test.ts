@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   REVIEW_NODE_TITLE,
+  acceptedAndDoneSinceReviewBefore,
+  reviewBefore,
   reviewDue,
   reviewNodeInput,
 } from "../src/model/improvementReview.js";
@@ -246,6 +248,155 @@ describe("reviewNodeInput", () => {
       stage: "specified",
       session: "session_triager",
     });
-    expect(input.criteria).toHaveLength(4);
+    expect(input.criteria).toHaveLength(5);
+  });
+});
+
+describe("reviewBefore", () => {
+  it("answers null for a node that is not a review node", () => {
+    const state = baseState({
+      nodes: [node({ id: "P1-N001", title: "Reviews", stage: "broken-down" })],
+    });
+    expect(reviewBefore(state, "P1-N001")).toBeNull();
+  });
+
+  it("answers null for the first review under its parent", () => {
+    const state = baseState({
+      nodes: [
+        node({ id: "P1-N001", title: "Reviews", stage: "broken-down" }),
+        node({
+          id: "P1-N002",
+          title: REVIEW_NODE_TITLE,
+          stage: "executing",
+          parent: "P1-N001",
+          done: null,
+        }),
+      ],
+    });
+    expect(reviewBefore(state, "P1-N002")).toBeNull();
+  });
+
+  it("answers the nearest earlier done review sibling, by array order", () => {
+    const state = baseState({
+      nodes: [
+        node({ id: "P1-N001", title: "Reviews", stage: "broken-down" }),
+        node({
+          id: "P1-N002",
+          title: REVIEW_NODE_TITLE,
+          stage: "done",
+          parent: "P1-N001",
+          done: "2026-12-01",
+        }),
+        node({
+          id: "P1-N003",
+          title: REVIEW_NODE_TITLE,
+          stage: "done",
+          parent: "P1-N001",
+          done: "2026-12-08",
+        }),
+        node({
+          id: "P1-N004",
+          title: REVIEW_NODE_TITLE,
+          stage: "executing",
+          parent: "P1-N001",
+          done: null,
+        }),
+      ],
+    });
+    expect(reviewBefore(state, "P1-N004")?.id).toBe("P1-N003");
+    expect(reviewBefore(state, "P1-N003")?.id).toBe("P1-N002");
+  });
+
+  it("skips an open review sibling rather than naming it as the one before", () => {
+    const state = baseState({
+      nodes: [
+        node({ id: "P1-N001", title: "Reviews", stage: "broken-down" }),
+        node({
+          id: "P1-N002",
+          title: REVIEW_NODE_TITLE,
+          stage: "done",
+          parent: "P1-N001",
+          done: "2026-12-01",
+        }),
+        node({
+          id: "P1-N003",
+          title: REVIEW_NODE_TITLE,
+          stage: "broken-down",
+          parent: "P1-N001",
+          done: null,
+        }),
+        node({
+          id: "P1-N004",
+          title: REVIEW_NODE_TITLE,
+          stage: "executing",
+          parent: "P1-N001",
+          done: null,
+        }),
+      ],
+    });
+    expect(reviewBefore(state, "P1-N004")?.id).toBe("P1-N002");
+  });
+});
+
+describe("acceptedAndDoneSinceReviewBefore", () => {
+  it("is empty with no review before", () => {
+    const state = baseState({
+      nodes: [
+        node({ id: "P1-N001", title: "Reviews", stage: "broken-down" }),
+        node({
+          id: "P1-N002",
+          title: REVIEW_NODE_TITLE,
+          stage: "executing",
+          parent: "P1-N001",
+          done: null,
+        }),
+      ],
+    });
+    expect(acceptedAndDoneSinceReviewBefore(state, "P1-N002")).toEqual([]);
+  });
+
+  it("answers the done children of the round before, not an open one or a different parent's", () => {
+    const state = baseState({
+      nodes: [
+        node({ id: "P1-N001", title: "Reviews", stage: "broken-down" }),
+        node({
+          id: "P1-N002",
+          title: REVIEW_NODE_TITLE,
+          stage: "done",
+          parent: "P1-N001",
+          done: "2026-12-01",
+        }),
+        node({
+          id: "P1-N010",
+          title: "Accepted proposal, done",
+          stage: "done",
+          parent: "P1-N002",
+          done: "2026-12-03",
+        }),
+        node({
+          id: "P1-N011",
+          title: "Accepted proposal, not yet done",
+          stage: "executing",
+          parent: "P1-N002",
+          done: null,
+        }),
+        node({
+          id: "P1-N012",
+          title: "Done, but not a child of the round before",
+          stage: "done",
+          parent: "P1-N001",
+          done: "2026-12-02",
+        }),
+        node({
+          id: "P1-N003",
+          title: REVIEW_NODE_TITLE,
+          stage: "executing",
+          parent: "P1-N001",
+          done: null,
+        }),
+      ],
+    });
+    const accepted = acceptedAndDoneSinceReviewBefore(state, "P1-N003");
+    expect(accepted.map((n) => n.id)).toEqual(["P1-N010"]);
   });
 });

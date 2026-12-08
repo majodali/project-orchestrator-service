@@ -103,6 +103,52 @@ export function reviewDue(
   return { due: false, existingOpenNode: null, reason: "not due yet" };
 }
 
+/**
+ * The review node (`REVIEW_NODE_TITLE`) done just before `reviewNodeId`'s
+ * own round (P5-N101, child 8; plan criterion 15, "the review
+ * before"): the nearest earlier done sibling under the same parent,
+ * read off `state.nodes`' own insertion order rather than `done`'s
+ * day-granular date, which two reviews closed the same day would
+ * collide on. Null when `reviewNodeId` names no node, names a node
+ * that is not a review node, or is the first review under its
+ * parent.
+ */
+export function reviewBefore(state: State, reviewNodeId: string): Node | null {
+  const target = state.nodes.find((n) => n.id === reviewNodeId);
+  if (
+    target === undefined ||
+    target.parent === null ||
+    !isReviewNode(target, target.parent)
+  ) {
+    return null;
+  }
+  const parent = target.parent;
+  let before: Node | null = null;
+  for (const n of state.nodes) {
+    if (n.id === target.id) break;
+    if (n.done !== null && isReviewNode(n, parent)) before = n;
+  }
+  return before;
+}
+
+/**
+ * The improvements accepted under the review before `reviewNodeId`'s
+ * own round, and done since (plan criterion 15, "accepted and done
+ * since the review before"): every child of that earlier round's own
+ * review node that is now done — the two-task shape adds each
+ * accepted proposal as such a child. Empty with no review before, so
+ * the first review confirms nothing: there is no earlier round's
+ * figures to check.
+ */
+export function acceptedAndDoneSinceReviewBefore(
+  state: State,
+  reviewNodeId: string,
+): Node[] {
+  const before = reviewBefore(state, reviewNodeId);
+  if (before === null) return [];
+  return state.nodes.filter((n) => n.parent === before.id && n.done !== null);
+}
+
 /** What `review_due_check` adds under `reviewParent` once `reviewDue`
  * says one is due and none stands open there (the specification's
  * "The children as they are to be entered", child 6, and its own
@@ -136,6 +182,10 @@ export function reviewNodeInput(
       {
         id: "4",
         text: "Writes docs/reviews/<date>-improvement-review.md in this project's own repository.",
+      },
+      {
+        id: "5",
+        text: "For each improvement accepted and done since the review before (review_confirm_read), records the figure it named then and its value now and whether it moved, whichever way it falls (RU-019); one that moved a measure the right way while reducing a flow's adherence, or the reverse, opens one decision naming both figures, with amending the defined ideal among its options (plan criterion 15).",
       },
     ],
     note: "Added by review_due_check (P5-N101, child 6), the service's own act: no task, as groupImprovementEntries's own repeat-cause node is. See docs/plans/p5-n101-continual-improvement.md, part 4, and docs/specs/p5-n101-continual-improvement.md, child 6, in majodali/project-orchestrator.",

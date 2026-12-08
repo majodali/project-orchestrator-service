@@ -202,7 +202,13 @@ import { appendMergeRuleFinishedLine } from "./mergeRuleJournal.js";
 import { defaultFireRuntime } from "./fire/default.js";
 import { parseMeasureSettings } from "./measure/settings.js";
 import { parseImproveSettings } from "./improve/settings.js";
-import { reviewDue, reviewNodeInput } from "./model/improvementReview.js";
+import {
+  acceptedAndDoneSinceReviewBefore,
+  REVIEW_NODE_TITLE,
+  reviewBefore,
+  reviewDue,
+  reviewNodeInput,
+} from "./model/improvementReview.js";
 import { parseProjectId, projectId } from "./projects.js";
 import {
   groupImprovementEntries,
@@ -6384,6 +6390,60 @@ export function registerStateTools(
           timestamp(now),
         );
         return ok({ flows });
+      }),
+  );
+
+  server.registerTool(
+    "review_confirm_read",
+    {
+      title: "Read the improvements the review before accepted",
+      description:
+        "Answers, for a review node (P5-N101, child 8; plan criterion " +
+        "15), the improvements accepted and done under the review " +
+        "before it: every done child of that earlier round's own " +
+        "review node, each with its outcome and note, where the " +
+        "figure it named and its value then are recorded in prose. " +
+        "The caller reads each against measures_read or flows_read " +
+        "now and records whether it moved, whichever way it falls " +
+        "(RU-019); one that moved a measure the right way while " +
+        "reducing a flow's adherence, or the reverse, opens one " +
+        "decision naming both figures, with amending the defined " +
+        "ideal among its options. Answers none with no review before: " +
+        "the first review confirms nothing. Read-only: needs no open " +
+        "task.",
+      inputSchema: {
+        reviewNode: nodeId.describe("The review node this task is executing."),
+      },
+    },
+    async (input) =>
+      run(async () => {
+        const read = await store().read();
+        if (read.state === null) {
+          return toolError(
+            `orchestration/state.json at ${read.sha} does not validate`,
+          );
+        }
+        const node = read.state.nodes.find((n) => n.id === input.reviewNode);
+        if (node === undefined) {
+          return toolError(`no node ${input.reviewNode}`);
+        }
+        if (node.title !== REVIEW_NODE_TITLE) {
+          return toolError(
+            `${input.reviewNode} is not a review node (title "${node.title}")`,
+          );
+        }
+        const before = reviewBefore(read.state, input.reviewNode);
+        const improvements = acceptedAndDoneSinceReviewBefore(
+          read.state,
+          input.reviewNode,
+        ).map((n) => ({
+          id: n.id,
+          title: n.title,
+          outcome: n.outcome,
+          note: n.note,
+          done: n.done,
+        }));
+        return ok({ reviewBefore: before?.id ?? null, improvements });
       }),
   );
 }
