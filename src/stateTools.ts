@@ -4894,6 +4894,7 @@ export function registerStateTools(
                 reason: input.reason,
                 causeParent: settings.causeParent,
                 session: input.session,
+                addedAt: timestamp(now),
               });
               groupResult = grouped.result;
               return grouped.event;
