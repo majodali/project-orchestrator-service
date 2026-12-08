@@ -25,6 +25,7 @@ import {
   resolveFence,
 } from "./model/fences.js";
 import { setLine, setLineOrder } from "./model/lines.js";
+import { buildAllFlowFigures, setFlow } from "./model/flows.js";
 import {
   COST_SOURCES,
   DECISION_SUMMARY_MAX_CHARS,
@@ -32,6 +33,7 @@ import {
   FENCE_NAME,
   FENCE_ROLES,
   FINDING_TEXT_MAX_CHARS,
+  FLOW_STEPS_MAX,
   HIGHLIGHTS_MAX_CHARS,
   IMPROVEMENT_CAUSE,
   IMPROVEMENT_CAUSE_REASON_MAX_CHARS,
@@ -45,6 +47,8 @@ import {
   TAKEN_VALUES,
   acceptanceRecordSchema,
   faultsSchema,
+  flowBoundsSchema,
+  flowIdField,
   holdSchema,
   improvementAboutSchema,
   improvementPlaceSchema,
@@ -65,6 +69,7 @@ import {
   addNode,
   ancestorsOf,
   candidates,
+  closeImprovementEntry,
   closeStale,
   closeTask,
   completeNode,
@@ -198,6 +203,7 @@ import { appendMergeRuleFinishedLine } from "./mergeRuleJournal.js";
 import { defaultFireRuntime } from "./fire/default.js";
 import { parseMeasureSettings } from "./measure/settings.js";
 import { parseImproveSettings } from "./improve/settings.js";
+import { reviewDue, reviewNodeInput } from "./model/improvementReview.js";
 import { parseProjectId, projectId } from "./projects.js";
 import {
   groupImprovementEntries,
@@ -281,6 +287,7 @@ import {
   latestIdempotentResultLine,
   parseIdempotentResults,
 } from "./model/idempotency.js";
+import { logWriteStep } from "./model/writeLog.js";
 
 /** What every enlisted session is told when it connects: the loop's
  * protocol, since nothing else reaches a session that was simply
@@ -642,6 +649,14 @@ function writeResult(
     ...(result.heldVersion !== undefined
       ? { heldVersion: result.heldVersion, heldMirrored: result.heldMirrored }
       : {}),
+    // The marker write or the held-state record was left running in
+    // the background, the caller's own remaining time having run out
+    // first (node P2-N258, criterion 2): the commit above still
+    // happened: `committed` is still `true`. Absent when both
+    // finished, whether or not either then failed — a thrown failure
+    // is still only logged, as it always was.
+    ...(result.markerDeferred ? { markerDeferred: true } : {}),
+    ...(result.heldStateDeferred ? { heldStateDeferred: true } : {}),
     ...extra,
   });
 }
@@ -1427,14 +1442,24 @@ export function registerStateTools(
    * check keeps running in the background when the clock, not the
    * check, is what answers first — nothing here cancels it — but
    * nothing further here waits on it. */
-  const runOrDefer = (
+  const runOrDefer = async (
     kind: CheckKind,
     sha: { sha: string; parentSha: string; session: string | null },
   ): Promise<boolean> => {
     const budget = checkBudgetMs();
-    if (budget <= 0) return Promise.resolve(false);
-    if (!Number.isFinite(budget)) return runOneCheck(kind, sha);
-    return raceWithTimeout(() => runOneCheck(kind, sha), budget);
+    if (budget <= 0) {
+      logWriteStep(`check:${kind}`, 0, { sha: sha.sha, deferred: true });
+      return false;
+    }
+    const startedAt = Date.now();
+    const finished = Number.isFinite(budget)
+      ? await raceWithTimeout(() => runOneCheck(kind, sha), budget)
+      : await runOneCheck(kind, sha);
+    logWriteStep(`check:${kind}`, Date.now() - startedAt, {
+      sha: sha.sha,
+      deferred: !finished,
+    });
+    return finished;
   };
 
   /** Resumes whatever an earlier write's checks could not finish
@@ -4802,6 +4827,147 @@ export function registerStateTools(
   );
 
   server.registerTool(
+    "review_due_check",
+    {
+      title: "Add the weekly improvement review when it is due",
+      description:
+        "A review is due seven days after the last one closed (improve." +
+        "reviewIntervalDays), or at once when an open improvement entry's " +
+        "place stopped a task. When due and improve.reviewParent names a " +
+        "node, adds one review node under it — specified, nextStep: " +
+        "execute, its criteria already set — unless one already stands " +
+        "open there, which this answers instead of a second one. Absent " +
+        "reviewParent, a due review adds no node; this answer says so " +
+        "(reviewParentMissing), naming the project in a warning. Needs no " +
+        "open task and no ownerInstruction: the service's own act, as " +
+        "merge_rule_check is. Meant for the triager's hourly " +
+        "Schedule-triggered run.",
+      inputSchema: { session: sessionField },
+    },
+    async (input) =>
+      run(async () => {
+        const read = await store().read();
+        if (read.state === null) {
+          return toolError(
+            `orchestration/state.json at ${read.sha} does not validate:\n${findingsText(read.findings)}`,
+          );
+        }
+        const settings = await improveSettings();
+        const decision = reviewDue(read.state, settings, timestamp(now));
+        if (!decision.due) {
+          return ok({ due: false, node: null, reason: decision.reason });
+        }
+        if (decision.existingOpenNode !== null) {
+          return ok({
+            due: true,
+            node: decision.existingOpenNode,
+            nodeCreated: false,
+            reason: decision.reason,
+          });
+        }
+        if (settings.reviewParent === null) {
+          const { owner, repo } = requireProject();
+          console.warn(
+            `review due (${decision.reason}) but improve.reviewParent is not set for ${owner}/${repo}`,
+          );
+          return ok({
+            due: true,
+            node: null,
+            nodeCreated: false,
+            reviewParentMissing: true,
+            reason: decision.reason,
+          });
+        }
+        let nodeId = "";
+        const result = await store().write(
+          "review due: review node added",
+          (state) => {
+            const added = addNode(
+              state,
+              reviewNodeInput(settings.reviewParent!, input.session),
+              timestamp(now),
+            );
+            nodeId = added.node.id;
+            return added.event;
+          },
+        );
+        return afterWrite(
+          result,
+          {
+            due: true,
+            node: nodeId,
+            nodeCreated: true,
+            reason: decision.reason,
+          },
+          input.session,
+        );
+      }),
+  );
+
+  server.registerTool(
+    "improvement_close",
+    {
+      title: "Close an improvement entry",
+      description:
+        "Drops one open improvement entry from the state file, its " +
+        "record kept in the journal line this writes rather than the " +
+        "state file from then on (P5-N101, child 6, criterion 7): the " +
+        "review that read it closes each entry it covered, whether or " +
+        "not it became a node. Refused, naming the entry, when it is not " +
+        "open. Refused without the open task it names, unless it carries " +
+        "ownerInstruction.",
+      inputSchema: {
+        entryId: z
+          .string()
+          .regex(/^IE-\d+$/, "an improvement entry identifier, IE-<n>"),
+        reason: z
+          .string()
+          .min(1)
+          .describe(
+            "Why it is closed now; goes in the commit and the journal.",
+          ),
+        ...authorityFields,
+        session: sessionField,
+        idempotencyKey: idempotencyField,
+      },
+    },
+    async (input) =>
+      run(() =>
+        withIdempotency(
+          "improvement_close",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            let entryId: string | undefined;
+            const result = await guardedWrite(
+              input,
+              `improvement entry ${input.entryId} closed`,
+              (state) => {
+                const closed = closeImprovementEntry(state, {
+                  entryId: input.entryId,
+                  reason: input.reason,
+                  session: input.session,
+                });
+                entryId = closed.entry.id;
+                return closed.event;
+              },
+            );
+            return afterWrite(
+              result,
+              { entry: entryId },
+              input.session,
+              idempotencyFor(
+                "improvement_close",
+                input.idempotencyKey,
+                argsHash,
+              ),
+            );
+          },
+        ),
+      ),
+  );
+
+  server.registerTool(
     "task_cost",
     {
       title: "Record a task's cost",
@@ -4958,6 +5124,15 @@ export function registerStateTools(
               "improve.orchestratorProject's own list too; absent reads " +
               "as this project's own product.",
           ),
+        flow: flowIdField
+          .optional()
+          .describe(
+            "The flow this entry is a departure of, when it is one: a " +
+              "departure the service cannot see for itself (a session's " +
+              "reading, the owner's searching), counted against that " +
+              "flow's adherence. Refused, naming the id, when no such " +
+              "flow is set.",
+          ),
         idempotencyKey: idempotencyField,
       },
     },
@@ -4978,6 +5153,7 @@ export function registerStateTools(
                   source: input.source,
                   session: input.session,
                   ...(input.about !== undefined ? { about: input.about } : {}),
+                  ...(input.flow !== undefined ? { flow: input.flow } : {}),
                 },
                 timestamp(now),
               );
@@ -5511,6 +5687,79 @@ export function registerStateTools(
               { order },
               input.session,
               idempotencyFor("line_order_set", input.idempotencyKey, argsHash),
+            );
+          },
+        ),
+      ),
+  );
+
+  server.registerTool(
+    "flow_set",
+    {
+      title: "Set a flow's name, ordered steps and bounds",
+      description:
+        "Sets one flow's record, or replaces it: a name, ordered steps, and the " +
+        "bounds (maxSteps, maxMinutes, needsAtHand) a run of it is read against " +
+        "(P5-N101, child 7, criterion 14). The service's own run detection " +
+        "reads only a fixed, small set of flow ids; flows_read and the flows " +
+        "page answer any other id with a reason instead of a figure, never " +
+        "guessing from the steps' own text. Refused without the open task it " +
+        "names, unless it carries ownerInstruction. " +
+        WARNINGS_NOTE,
+      inputSchema: {
+        flowId: flowIdField.describe(
+          "The flow's own id, lowercase and hyphenated, such as decision-answered.",
+        ),
+        name: z
+          .string()
+          .min(1)
+          .max(80)
+          .describe(
+            "The flow's name in the owner's own words: at least two words, at " +
+              "most 80 characters.",
+          ),
+        steps: z
+          .array(z.string().min(1).max(80))
+          .min(1)
+          .max(FLOW_STEPS_MAX)
+          .describe("The flow's ordered steps, in the owner's own words."),
+        bounds: flowBoundsSchema.describe(
+          "maxSteps, maxMinutes, and needsAtHand: what the actor must have " +
+            "without searching for it.",
+        ),
+        reason: z
+          .string()
+          .min(1)
+          .describe(
+            "Why, in one sentence; goes in the commit and the journal.",
+          ),
+        ...authorityFields,
+        session: sessionField,
+        idempotencyKey: idempotencyField,
+      },
+    },
+    async (input) =>
+      run(() =>
+        withIdempotency(
+          "flow_set",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            let flow: unknown;
+            const result = await guardedWrite(
+              input,
+              `flow ${input.flowId} set`,
+              (state) => {
+                const set = setFlow(state, input);
+                flow = set.flow;
+                return set.event;
+              },
+            );
+            return afterWrite(
+              result,
+              { flowId: input.flowId, flow },
+              input.session,
+              idempotencyFor("flow_set", input.idempotencyKey, argsHash),
             );
           },
         ),
@@ -6118,6 +6367,50 @@ export function registerStateTools(
           until,
         );
         return ok({ windows });
+      }),
+  );
+
+  server.registerTool(
+    "flows_read",
+    {
+      title: "Read the project's flows",
+      description:
+        "Answers every flow the state holds (P5-N101, child 7, criterion " +
+        "14): the share of closed runs inside its bounds, the median steps " +
+        "and minutes against them, and any run still going. Counts only " +
+        "the steps the service can see — its own calls and the view's " +
+        "actions — named in every answer; a session's reading and the " +
+        "owner's searching are never counted, only recorded by hand as an " +
+        "improvement entry naming the flow (improvement_add's own flow), " +
+        "and counted against adherence here. A flow id outside the " +
+        "service's own known set answers with a reason, never a guess from " +
+        "its steps' own text.",
+      inputSchema: {},
+    },
+    async () =>
+      run(async () => {
+        const read = await store().read();
+        if (read.state === null) {
+          return toolError(
+            `orchestration/state.json at ${read.sha} does not validate`,
+          );
+        }
+        const journalText = await store().readJournalMonths(
+          read.sha,
+          RUN_JOURNAL_MONTHS,
+        );
+        const { firedSession } = parseJournal(journalText);
+        const flows = buildAllFlowFigures(
+          {
+            state: read.state,
+            journalText,
+            stepOffered: parseStepOfferedLines(journalText),
+            firedSession,
+            taskOpens: parseTaskOpens(journalText),
+          },
+          timestamp(now),
+        );
+        return ok({ flows });
       }),
   );
 }

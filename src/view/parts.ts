@@ -9,6 +9,7 @@ import type { LiveWatch } from "../watch/ledger.js";
 import { describeCondition } from "../watch/schema.js";
 import { escapeHtml, viewLink, type PageCommit } from "./html.js";
 import { runIdsOf, type FailedWatch } from "./mergeWatchFailures.js";
+import type { DeploymentWait } from "./deploymentWaits.js";
 
 /** A project's own view paths live under this base (P2-N057, criterion
  * 2): `/view/<owner>/<repo>`. */
@@ -405,6 +406,64 @@ export function failedWatchesSection(
     "<h2>Failed post-merge checks</h2>",
     '<ul class="plain">',
     ...watches.map((w) => failedWatchLine(w, commit, newTab)),
+    "</ul>",
+    "</section>",
+  ].join("\n");
+}
+
+/** "How long it has waited" (specification of P5-N096, child A
+ * criterion 4): whole minutes under an hour, whole hours and minutes
+ * under a day, whole days and hours beyond that — never seconds, a
+ * deployment wait being the one thing on this page measured in
+ * hours, not moments. */
+function waitDuration(sinceIso: string, nowMs: number): string {
+  const minutes = Math.max(
+    0,
+    Math.floor((nowMs - Date.parse(sinceIso)) / 60_000),
+  );
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  const restMinutes = minutes % 60;
+  if (hours < 24) return `${hours}h${restMinutes}m`;
+  const days = Math.floor(hours / 24);
+  const restHours = hours % 24;
+  return `${days}d${restHours}h`;
+}
+
+/** One open deployment wait (specification of P5-N096, child A
+ * criteria 4 and 14): the repository, the workflow, the environment,
+ * the head commit, how long it has waited, a link to the run's own
+ * page, and, where a `merge-watch` line names it, the node that merge
+ * completed. */
+function deploymentWaitLine(
+  w: DeploymentWait,
+  commit: PageCommit,
+  nowMs: number,
+  newTab: boolean,
+): string {
+  const attrs = newTab ? ' target="_blank" rel="noopener"' : "";
+  const nodePart =
+    w.node === null
+      ? ""
+      : `, node <a href="${escapeHtml(nodeHref(commit.owner, commit.repo, w.node, commit.requestedRef))}">${escapeHtml(w.node)}</a>`;
+  return `<li data-deployment-wait="${escapeHtml(w.repository)}#${escapeHtml(w.runId)}"><code>${escapeHtml(w.repository)}</code> workflow <code>${escapeHtml(w.workflow)}</code>, environment <code>${escapeHtml(w.environment)}</code>, commit <code>${escapeHtml(w.sha.slice(0, 7))}</code>, waiting ${escapeHtml(waitDuration(w.since, nowMs))}${nodePart}: <a href="${escapeHtml(w.url)}"${attrs}>review the run</a></li>`;
+}
+
+/** Every open deployment wait, beside the commit-check line
+ * (specification of P5-N096, child A criteria 4 and 12): nothing when
+ * there is none, as the failed-checks section is. */
+export function deploymentWaitsSection(
+  waits: readonly DeploymentWait[],
+  commit: PageCommit,
+  nowMs: number,
+  newTab = false,
+): string {
+  if (waits.length === 0) return "";
+  return [
+    '<section class="deployment-wait" data-deployment-waits>',
+    "<h2>Deployments waiting for your approval</h2>",
+    '<ul class="plain">',
+    ...waits.map((w) => deploymentWaitLine(w, commit, nowMs, newTab)),
     "</ul>",
     "</section>",
   ].join("\n");

@@ -128,15 +128,20 @@ export VIEW_TOKEN_SECRET_NAME=project-orchestrator-service/view-token   # from O
 Without it the script warns, and `sam deploy` refuses the update for
 the missing `ViewTokenSecretName` parameter, which has no default.
 
-### Configure the GitHub webhook (O-N025-3, node P2-N025, C5)
+### Configure the GitHub webhook (O-N025-3, node P2-N025, C5; P5-N096 child A, D601)
 
 The App's Webhook (left unconfigured in Step 2, since the endpoint did
 not exist yet) now points at the service's own signed route,
 `POST /github/webhook`: a push to a served project's default branch
 that touches an owned path and that the service did not make shows in
-the view as an alert on the next poll (criterion 18). This is **owner
-action O-N025-3** — a credential only the owner holds — done once per
-App, any time after this step's first deploy.
+the view as an alert on the next poll (criterion 18). The same route
+also takes `deployment_review`: a workflow run GitHub holds for the
+owner's approval at an environment with a required reviewer shows on
+the plan page, in the section "Deployments waiting for your approval",
+within a second of the delivery (P5-N096, D601 — the owner's chosen
+mechanism over a page-load poll of GitHub's Actions API). Both are
+**owner action O-N025-3** — a credential only the owner holds — done
+once per App, any time after this step's first deploy.
 
 1. Mint the secret and store it, the same pattern as Step 1's token,
    under the `agent/project-orchestrator*` prefix the function's
@@ -156,7 +161,7 @@ App, any time after this step's first deploy.
    **Active**, set **Webhook URL** to `$ENDPOINT/github/webhook` and
    **Content type** to `application/json`, and paste `$WEBHOOK_SECRET`
    into **Secret**. Under **Permissions & events** → **Subscribe to
-   events**, check **Push** only.
+   events**, check **Push** and **Deployment review**.
 
 **Verify:** the App's **Advanced** settings page, **Recent Deliveries**
 — GitHub sends one test delivery when you save the webhook, and it
@@ -164,7 +169,12 @@ shows **200**. A push to a served project's default branch that an
 agent session, not this App, makes by hand (R10's exercise) shows a
 `200` delivery here too, and the pushed project's version marker
 object (`version/<owner>/<repo>.json` in `PlanStateBucket`) carries a
-fresh `unexpected`.
+fresh `unexpected`. A workflow run held at an environment with a
+required reviewer (such as `ops-apply.yml`'s `apply` job, bound to
+`operations`, P2-N223 criterion 3) shows a `200` delivery for
+`deployment_review`, and the served project's plan page carries the
+run under "Deployments waiting for your approval" until the review is
+answered.
 
 ### Adding a project (node P2-N054)
 

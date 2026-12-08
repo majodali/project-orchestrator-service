@@ -8,12 +8,13 @@
  * Absent, malformed or wrongly typed all parse to the defaults.
  * `causeParent` has no default: absent, `improvement_group` proposes
  * no node for a repeat cause, naming the gap in its own answer
- * instead (the specification's refinement 6 gives the review's own
- * `reviewParent` the same shape; child 6 adds it to this section).
- * `orchestratorProject` has no default either (P5-N101, child 10,
- * criterion 16): absent, an entry `about: "orchestrator"` stays only
- * in this project's own list, naming the gap the same way
- * `causeParent` does.
+ * instead. `reviewParent` (P5-N101, child 6; the specification's
+ * refinement 6) has no default either: absent, `review_due_check`
+ * adds no review node for a due review and warns, naming the
+ * project. `reviewIntervalDays` defaults to 7. `orchestratorProject`
+ * has no default either (P5-N101, child 10, criterion 16): absent,
+ * an entry `about: "orchestrator"` stays only in this project's own
+ * list, naming the gap the same way `causeParent` does.
  */
 
 import { NODE_ID } from "../model/schema.js";
@@ -23,8 +24,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** The weekly review's own default interval, days (the specification's
+ * refinement 6). */
+export const DEFAULT_REVIEW_INTERVAL_DAYS = 7;
+
 export interface ImproveSettings {
   readonly causeParent: string | null;
+  /** The node a due review is proposed under (P5-N101, child 6); null
+   * when the project has not set one, in which case a due review
+   * proposes no node and `review_due_check` warns, naming the
+   * project. */
+  readonly reviewParent: string | null;
+  /** Days after the last review closed before the next is due;
+   * defaults to `DEFAULT_REVIEW_INTERVAL_DAYS`. */
+  readonly reviewIntervalDays: number;
   /** The project an entry `about: "orchestrator"` is copied into,
    * `owner/repo`; null absent or malformed. */
   readonly orchestratorProject: string | null;
@@ -32,6 +45,8 @@ export interface ImproveSettings {
 
 export const DEFAULT_IMPROVE_SETTINGS: ImproveSettings = {
   causeParent: null,
+  reviewParent: null,
+  reviewIntervalDays: DEFAULT_REVIEW_INTERVAL_DAYS,
   orchestratorProject: null,
 };
 
@@ -50,10 +65,21 @@ export function parseImproveSettings(text: string | null): ImproveSettings {
     typeof improve.causeParent === "string" && NODE_ID.test(improve.causeParent)
       ? improve.causeParent
       : null;
+  const reviewParent =
+    typeof improve.reviewParent === "string" &&
+    NODE_ID.test(improve.reviewParent)
+      ? improve.reviewParent
+      : null;
+  const reviewIntervalDays =
+    typeof improve.reviewIntervalDays === "number" &&
+    Number.isFinite(improve.reviewIntervalDays) &&
+    improve.reviewIntervalDays > 0
+      ? improve.reviewIntervalDays
+      : DEFAULT_REVIEW_INTERVAL_DAYS;
   const orchestratorProject =
     typeof improve.orchestratorProject === "string" &&
     parseProjectId(improve.orchestratorProject)
       ? improve.orchestratorProject
       : null;
-  return { causeParent, orchestratorProject };
+  return { causeParent, reviewParent, reviewIntervalDays, orchestratorProject };
 }

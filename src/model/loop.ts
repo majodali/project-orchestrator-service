@@ -15,6 +15,7 @@ import {
   assertFenceAssignable,
 } from "./fences.js";
 import { boundAcceptanceOutput } from "./acceptanceOutput.js";
+import { requireFlowExists } from "./flows.js";
 import {
   renderReviewFile,
   reviewFilePath,
@@ -590,7 +591,11 @@ function retire(state: State, ids: string[]): void {
     const m =
       /^(P\d+)-N(\d+)$/.exec(id) ??
       /^(T)(\d+)$/.exec(id) ??
-      /^(D)(\d+)$/.exec(id);
+      /^(D)(\d+)$/.exec(id) ??
+      // An improvement entry (P5-N101, child 6, criterion 7): closed
+      // entries drop out of `state.improvements`, so their own
+      // numbers need the same high-water guard a removed node's do.
+      /^(IE)-(\d+)$/.exec(id);
     if (!m) continue;
     state.highWater ??= {};
     state.highWater[m[1]!] = Math.max(
@@ -2117,6 +2122,11 @@ export interface ImprovementInput {
   /** Present only on a copy routed in from another project's own list
    * (criterion 16): names that project and the entry it came from. */
   from?: ImprovementFrom;
+  /** The flow this entry is a departure of (P5-N101, child 7,
+   * criterion 14): a departure the service cannot see for itself,
+   * recorded by hand and counted against that flow's adherence.
+   * Refused, naming the id, when the state holds no such flow. */
+  flow?: string;
 }
 
 /**
@@ -2132,6 +2142,9 @@ export function addImprovementEntry(
   input: ImprovementInput,
   at: string,
 ): { entry: ImprovementEntry; event: WriteEvent } {
+  if (input.flow !== undefined) {
+    requireFlowExists(state, input.flow);
+  }
   const entry: ImprovementEntry = {
     id: nextImprovementId(state),
     at,
@@ -2141,6 +2154,7 @@ export function addImprovementEntry(
     text: input.text,
     ...(input.about !== undefined ? { about: input.about } : {}),
     ...(input.from !== undefined ? { from: input.from } : {}),
+    ...(input.flow !== undefined ? { flow: input.flow } : {}),
   };
   state.improvements = [...(state.improvements ?? []), entry];
   return {
@@ -2150,6 +2164,46 @@ export function addImprovementEntry(
       node: input.place.node ?? null,
       session: input.session,
       note: `improvement_add ${entry.id}: ${entry.text}`,
+    },
+  };
+}
+
+export interface ImprovementCloseInput {
+  entryId: string;
+  /** Why it is closed now; goes in the commit and the journal, the
+   * entry's own record standing there since this drops it from the
+   * state file. */
+  reason: string;
+  session?: string;
+}
+
+/** Drops one open improvement entry from the state file (P5-N101,
+ * child 6, criterion 7): closing is never editing an entry's own
+ * fields, only removing it, its full record kept in the journal line
+ * this commit writes rather than the state file from here on.
+ * Refused, naming the entry, when it is not open. `retire` guards
+ * its own identifier the same way a removed node's is guarded, so a
+ * later `improvement_add` never mints it again. */
+export function closeImprovementEntry(
+  state: State,
+  input: ImprovementCloseInput,
+): { entry: ImprovementEntry; event: WriteEvent } {
+  const open = state.improvements ?? [];
+  const entry = open.find((e) => e.id === input.entryId);
+  if (!entry) {
+    throw new NotFoundError(`no open improvement entry ${input.entryId}`);
+  }
+  state.improvements = open.filter((e) => e.id !== input.entryId);
+  retire(state, [entry.id]);
+  return {
+    entry,
+    event: {
+      task: null,
+      node: entry.place.node ?? null,
+      session: input.session ?? null,
+      note:
+        `improvement_close ${entry.id} (${entry.source}, ` +
+        `${JSON.stringify(entry.place)}): ${entry.text} — closed: ${input.reason}`,
     },
   };
 }

@@ -250,6 +250,7 @@ import {
   parseStepOfferedLines,
 } from "../model/measuresLedger.js";
 import { parseMergeRefusedLines } from "../planRegister/pullRequests.js";
+import { buildAllFlowFigures } from "../model/flows.js";
 import { buildProjectMeasuresOverWindows } from "../model/projectMeasures.js";
 import { parseMeasureSettings } from "../measure/settings.js";
 import { readSettingsText } from "../settingsFile.js";
@@ -277,6 +278,7 @@ import {
   openFailedWatches,
   type FailedWatch,
 } from "./mergeWatchFailures.js";
+import { openWaitsFromJournal } from "./deploymentWaits.js";
 import {
   latestRegisteredMailbox,
   liveWatchesForNode,
@@ -301,6 +303,7 @@ import {
   improvementsPagePath,
   renderImprovementsPage,
 } from "./improvementsPage.js";
+import { flowsPagePath, renderFlowsPage } from "./flowsPage.js";
 import { measuresPagePath, renderMeasuresPage } from "./measuresPage.js";
 import { renderNodeMain, renderNodePage } from "./nodePage.js";
 import {
@@ -1193,14 +1196,6 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     return openFailedWatches(journalText, state.decisions);
   }
 
-  async function failedWatchesOf(
-    source: CommitReader,
-    page: PageFiles,
-    state: State | null,
-  ): Promise<FailedWatch[]> {
-    return failedWatchesFrom(await readJournalTextOf(source, page), state);
-  }
-
   /** A node's own live watches (P5-N043, criterion 11), from the same
    * journal text `failedWatchesOf` already read for this page (one
    * read, not two, since `readJournalTextOf`'s own cache does not
@@ -1642,11 +1637,10 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     if (!read.ok) return read.response;
     const state = stateAtPage(read.page.files.get(STATE_PATH)!);
     const mode = openMode(c.req.query("open") || undefined);
-    const failedWatches = await failedWatchesOf(
-      read.source,
-      read.page,
-      state.state,
-    );
+    const journalText = await readJournalTextOf(read.source, read.page);
+    const failedWatches = failedWatchesFrom(journalText, state.state);
+    const deploymentWaits =
+      journalText === null ? [] : openWaitsFromJournal(journalText);
     return htmlResponse(
       c,
       renderTreePage(
@@ -1656,6 +1650,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         mode,
         committedQuery(c),
         failedWatches,
+        deploymentWaits,
       ),
       200,
     );
@@ -3298,6 +3293,76 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     return htmlResponse(
       c,
       renderMeasuresPage(windows, read.commit, resolved.projects),
+      200,
+    );
+  });
+
+  // The flows page (P5-N101, child 7, criterion 14): every flow the
+  // state holds, its adherence, its median steps and minutes against
+  // its bounds, and any run still going.
+  app.get("/view/:owner/:repo/flows", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) {
+      return simplePage(
+        c,
+        resolved.status === 500 ? "The view is not configured" : "Not found",
+        resolved.message,
+        resolved.status,
+      );
+    }
+    const requestedRef = c.req.query("ref") || undefined;
+    const selfPath = flowsPagePath(owner, repo);
+    const read = await statePage(
+      c,
+      owner,
+      repo,
+      requestedRef,
+      selfPath,
+      resolved.projects,
+    );
+    if (!read.ok) return read.response;
+    const { state } = stateAtPage(read.page.files.get(STATE_PATH)!);
+    if (state === null) {
+      return notFoundPage(
+        c,
+        read.commit,
+        selfPath,
+        `${STATE_PATH} at ${read.page.sha} does not validate; the plan tree lists the problems.`,
+        resolved.projects,
+      );
+    }
+    // Read-only, as the measures page above is: no write path is
+    // needed to show the figures.
+    let journalText = "";
+    let month = now();
+    for (let i = 0; i < RUN_JOURNAL_MONTHS; i += 1) {
+      const text = await readOptionalAtPageSha(
+        read.source,
+        cache,
+        read.page,
+        journalPathFor(month),
+      );
+      journalText = (text ?? "") + journalText;
+      month = previousMonth(month);
+    }
+    const { firedSession } = parseJournal(journalText);
+    const flows = buildAllFlowFigures(
+      {
+        state,
+        journalText,
+        stepOffered: parseStepOfferedLines(journalText),
+        firedSession,
+        taskOpens: parseTaskOpens(journalText),
+      },
+      now()
+        .toISOString()
+        .replace(/\.\d{3}Z$/, "Z"),
+    );
+    return htmlResponse(
+      c,
+      renderFlowsPage(flows, read.commit, resolved.projects),
       200,
     );
   });
