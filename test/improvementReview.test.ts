@@ -388,6 +388,14 @@ describe("acceptedAndDoneSinceReviewBefore", () => {
           done: "2026-12-02",
         }),
         node({
+          id: "P1-N020",
+          title: "Verification of Reviews",
+          kind: "check",
+          stage: "done",
+          parent: "P1-N002",
+          done: "2026-12-03",
+        }),
+        node({
           id: "P1-N003",
           title: REVIEW_NODE_TITLE,
           stage: "executing",

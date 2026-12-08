@@ -136,9 +136,11 @@ export function reviewBefore(state: State, reviewNodeId: string): Node | null {
  * own round, and done since (plan criterion 15, "accepted and done
  * since the review before"): every child of that earlier round's own
  * review node that is now done — the two-task shape adds each
- * accepted proposal as such a child. Empty with no review before, so
- * the first review confirms nothing: there is no earlier round's
- * figures to check.
+ * accepted proposal as such a child. Excludes `kind: "check"`: the
+ * earlier round's own verification check node is a done child too,
+ * but it is not an accepted improvement. Empty with no review
+ * before, so the first review confirms nothing: there is no earlier
+ * round's figures to check.
  */
 export function acceptedAndDoneSinceReviewBefore(
   state: State,
@@ -146,7 +148,9 @@ export function acceptedAndDoneSinceReviewBefore(
 ): Node[] {
   const before = reviewBefore(state, reviewNodeId);
   if (before === null) return [];
-  return state.nodes.filter((n) => n.parent === before.id && n.done !== null);
+  return state.nodes.filter(
+    (n) => n.parent === before.id && n.done !== null && n.kind !== "check",
+  );
 }
 
 /** What `review_due_check` adds under `reviewParent` once `reviewDue`
