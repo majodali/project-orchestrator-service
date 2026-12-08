@@ -64,6 +64,7 @@ import {
   addNode,
   ancestorsOf,
   candidates,
+  closeImprovementEntry,
   closeStale,
   closeTask,
   completeNode,
@@ -195,6 +196,7 @@ import { appendMergeRuleFinishedLine } from "./mergeRuleJournal.js";
 import { defaultFireRuntime } from "./fire/default.js";
 import { parseMeasureSettings } from "./measure/settings.js";
 import { parseImproveSettings } from "./improve/settings.js";
+import { reviewDue, reviewNodeInput } from "./model/improvementReview.js";
 import { parseProjectId, projectId } from "./projects.js";
 import {
   groupImprovementEntries,
@@ -4630,6 +4632,147 @@ export function registerStateTools(
         }
         return ok({ finished, stillHeld });
       }),
+  );
+
+  server.registerTool(
+    "review_due_check",
+    {
+      title: "Add the weekly improvement review when it is due",
+      description:
+        "A review is due seven days after the last one closed (improve." +
+        "reviewIntervalDays), or at once when an open improvement entry's " +
+        "place stopped a task. When due and improve.reviewParent names a " +
+        "node, adds one review node under it — specified, nextStep: " +
+        "execute, its criteria already set — unless one already stands " +
+        "open there, which this answers instead of a second one. Absent " +
+        "reviewParent, a due review adds no node; this answer says so " +
+        "(reviewParentMissing), naming the project in a warning. Needs no " +
+        "open task and no ownerInstruction: the service's own act, as " +
+        "merge_rule_check is. Meant for the triager's hourly " +
+        "Schedule-triggered run.",
+      inputSchema: { session: sessionField },
+    },
+    async (input) =>
+      run(async () => {
+        const read = await store().read();
+        if (read.state === null) {
+          return toolError(
+            `orchestration/state.json at ${read.sha} does not validate:\n${findingsText(read.findings)}`,
+          );
+        }
+        const settings = await improveSettings();
+        const decision = reviewDue(read.state, settings, timestamp(now));
+        if (!decision.due) {
+          return ok({ due: false, node: null, reason: decision.reason });
+        }
+        if (decision.existingOpenNode !== null) {
+          return ok({
+            due: true,
+            node: decision.existingOpenNode,
+            nodeCreated: false,
+            reason: decision.reason,
+          });
+        }
+        if (settings.reviewParent === null) {
+          const { owner, repo } = requireProject();
+          console.warn(
+            `review due (${decision.reason}) but improve.reviewParent is not set for ${owner}/${repo}`,
+          );
+          return ok({
+            due: true,
+            node: null,
+            nodeCreated: false,
+            reviewParentMissing: true,
+            reason: decision.reason,
+          });
+        }
+        let nodeId = "";
+        const result = await store().write(
+          "review due: review node added",
+          (state) => {
+            const added = addNode(
+              state,
+              reviewNodeInput(settings.reviewParent!, input.session),
+              timestamp(now),
+            );
+            nodeId = added.node.id;
+            return added.event;
+          },
+        );
+        return afterWrite(
+          result,
+          {
+            due: true,
+            node: nodeId,
+            nodeCreated: true,
+            reason: decision.reason,
+          },
+          input.session,
+        );
+      }),
+  );
+
+  server.registerTool(
+    "improvement_close",
+    {
+      title: "Close an improvement entry",
+      description:
+        "Drops one open improvement entry from the state file, its " +
+        "record kept in the journal line this writes rather than the " +
+        "state file from then on (P5-N101, child 6, criterion 7): the " +
+        "review that read it closes each entry it covered, whether or " +
+        "not it became a node. Refused, naming the entry, when it is not " +
+        "open. Refused without the open task it names, unless it carries " +
+        "ownerInstruction.",
+      inputSchema: {
+        entryId: z
+          .string()
+          .regex(/^IE-\d+$/, "an improvement entry identifier, IE-<n>"),
+        reason: z
+          .string()
+          .min(1)
+          .describe(
+            "Why it is closed now; goes in the commit and the journal.",
+          ),
+        ...authorityFields,
+        session: sessionField,
+        idempotencyKey: idempotencyField,
+      },
+    },
+    async (input) =>
+      run(() =>
+        withIdempotency(
+          "improvement_close",
+          input.idempotencyKey,
+          input,
+          async (argsHash) => {
+            let entryId: string | undefined;
+            const result = await guardedWrite(
+              input,
+              `improvement entry ${input.entryId} closed`,
+              (state) => {
+                const closed = closeImprovementEntry(state, {
+                  entryId: input.entryId,
+                  reason: input.reason,
+                  session: input.session,
+                });
+                entryId = closed.entry.id;
+                return closed.event;
+              },
+            );
+            return afterWrite(
+              result,
+              { entry: entryId },
+              input.session,
+              idempotencyFor(
+                "improvement_close",
+                input.idempotencyKey,
+                argsHash,
+              ),
+            );
+          },
+        ),
+      ),
   );
 
   server.registerTool(
