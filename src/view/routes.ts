@@ -261,6 +261,7 @@ import {
   openFailedWatches,
   type FailedWatch,
 } from "./mergeWatchFailures.js";
+import { openWaitsFromJournal } from "./deploymentWaits.js";
 import {
   latestRegisteredMailbox,
   liveWatchesForNode,
@@ -1159,14 +1160,6 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     return openFailedWatches(journalText, state.decisions);
   }
 
-  async function failedWatchesOf(
-    source: CommitReader,
-    page: PageFiles,
-    state: State | null,
-  ): Promise<FailedWatch[]> {
-    return failedWatchesFrom(await readJournalTextOf(source, page), state);
-  }
-
   /** A node's own live watches (P5-N043, criterion 11), from the same
    * journal text `failedWatchesOf` already read for this page (one
    * read, not two, since `readJournalTextOf`'s own cache does not
@@ -1608,11 +1601,10 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     if (!read.ok) return read.response;
     const state = stateAtPage(read.page.files.get(STATE_PATH)!);
     const mode = openMode(c.req.query("open") || undefined);
-    const failedWatches = await failedWatchesOf(
-      read.source,
-      read.page,
-      state.state,
-    );
+    const journalText = await readJournalTextOf(read.source, read.page);
+    const failedWatches = failedWatchesFrom(journalText, state.state);
+    const deploymentWaits =
+      journalText === null ? [] : openWaitsFromJournal(journalText);
     return htmlResponse(
       c,
       renderTreePage(
@@ -1622,6 +1614,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         mode,
         committedQuery(c),
         failedWatches,
+        deploymentWaits,
       ),
       200,
     );

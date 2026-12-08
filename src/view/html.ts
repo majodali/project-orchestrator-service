@@ -200,6 +200,8 @@ export const PAGE_CSS = [
   "section.problems h2{color:var(--err)}",
   "section.merge-watch-failed{border-color:var(--err)}",
   "section.merge-watch-failed h2{color:var(--err)}",
+  "section.deployment-wait{border-color:var(--owner)}",
+  "section.deployment-wait h2{color:var(--owner)}",
   // Long prose (a node's note, a decision's text, a task's summary)
   // keeps a readable line length at the full window width (P5-N030,
   // criterion 3): 70ch, inside the usual 50-75-character range for a

@@ -117,6 +117,63 @@ function failedWatchRepo(opts: { answered?: boolean } = {}): FakeRepository {
   return repo;
 }
 
+const DEPLOY_SHA = "2".repeat(40);
+const DEPLOY_REPO = "majodali/project-orchestrator";
+const DEPLOY_RUN_ID = "47714296230";
+
+/** A repository with one open deployment wait (P5-N096 child A;
+ * D601): a `deployment-wait` line the `deployment_review` webhook
+ * would have written. `matched` adds a `merge-watch` line whose head
+ * commit names the node the wait belongs to; `cleared` adds the
+ * closing line. */
+function deploymentWaitRepo(
+  opts: { matched?: boolean; cleared?: boolean } = {},
+): FakeRepository {
+  const repo = new FakeRepository();
+  repo.heads.set("main", SHA_A);
+  repo.setFile(SHA_A, "orchestration/state.json", stateJson(sampleState()));
+  const lines = [
+    JSON.stringify({
+      event: "deployment-wait",
+      ts: "2026-10-29T10:00:00Z",
+      repository: DEPLOY_REPO,
+      runId: DEPLOY_RUN_ID,
+      workflow: "Ops apply",
+      environment: "operations",
+      sha: DEPLOY_SHA,
+      url: `https://github.com/${DEPLOY_REPO}/actions/runs/${DEPLOY_RUN_ID}`,
+    }),
+  ];
+  if (opts.matched) {
+    lines.push(
+      JSON.stringify({
+        event: "merge-watch",
+        ts: "2026-10-29T09:55:00Z",
+        repository: DEPLOY_REPO,
+        sha: DEPLOY_SHA,
+        pr: `${DEPLOY_REPO}#200`,
+        node: "P1-N002",
+        task: null,
+        session: null,
+      }),
+    );
+  }
+  if (opts.cleared) {
+    lines.push(
+      JSON.stringify({
+        event: "deployment-wait-cleared",
+        ts: "2026-10-29T11:00:00Z",
+        repository: DEPLOY_REPO,
+        runId: DEPLOY_RUN_ID,
+        status: "completed",
+        conclusion: "success",
+      }),
+    );
+  }
+  repo.setFile(SHA_A, journalPathFor(NOW), lines.map((l) => `${l}\n`).join(""));
+  return repo;
+}
+
 async function get(app: ReturnType<typeof createApp>, path: string) {
   const res = await app.request(path, { headers: { Cookie: validCookie() } });
   return { res, html: await res.text() };
@@ -723,6 +780,66 @@ describe("the tree page", () => {
     const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
     expect(html).toContain(`data-page-notice="/view/${OWNER}/${REPO}"`);
     expect(html).toContain(`action="/view/${OWNER}/${REPO}/notice"`);
+  });
+});
+
+describe("the plan page's deployment-wait section (P5-N096 child A; D601)", () => {
+  it("names the repository, workflow, environment, head commit, wait and link, beside the failed-checks section", async () => {
+    const { html } = await get(
+      appOver(deploymentWaitRepo()),
+      `/view/${OWNER}/${REPO}`,
+    );
+    const lines = all(html, "data-deployment-wait");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain(DEPLOY_REPO);
+    expect(lines[0]).toContain("Ops apply");
+    expect(lines[0]).toContain("operations");
+    expect(lines[0]).toContain(DEPLOY_SHA.slice(0, 7));
+    expect(lines[0]).toContain("waiting 1d2h");
+    // No newTab here, as the tree page's own merge-watch-failed
+    // section has none either; a node's own page is where P5-N089
+    // criterion 1 applies (nodePage.ts passes newTab explicitly).
+    expect(html).toContain(
+      `href="https://github.com/${DEPLOY_REPO}/actions/runs/${DEPLOY_RUN_ID}">review the run</a>`,
+    );
+    const headerEnd = html.indexOf("</header>");
+    const sectionAt = html.indexOf("data-deployment-waits");
+    expect(sectionAt).toBeGreaterThan(headerEnd);
+    expect(sectionAt).toBeLessThan(html.indexOf('data-band="work"'));
+  });
+
+  it("names and links the node whose merge made the wait's head commit, when a merge-watch line matches", async () => {
+    const { html } = await get(
+      appOver(deploymentWaitRepo({ matched: true })),
+      `/view/${OWNER}/${REPO}`,
+    );
+    const lines = all(html, "data-deployment-wait");
+    expect(lines[0]).toContain("P1-N002");
+    expect(html).toContain(
+      `href="/view/${OWNER}/${REPO}/node/P1-N002">P1-N002</a>`,
+    );
+  });
+
+  it("names only the workflow, no node, when no merge-watch line matches", async () => {
+    const { html } = await get(
+      appOver(deploymentWaitRepo()),
+      `/view/${OWNER}/${REPO}`,
+    );
+    const lines = all(html, "data-deployment-wait");
+    expect(lines[0]).not.toContain("node <a");
+  });
+
+  it("shows no section when there is no open wait", async () => {
+    const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
+    expect(html).not.toContain("data-deployment-waits");
+  });
+
+  it("drops the row once a deployment-wait-cleared line closes it", async () => {
+    const { html } = await get(
+      appOver(deploymentWaitRepo({ cleared: true })),
+      `/view/${OWNER}/${REPO}`,
+    );
+    expect(html).not.toContain("data-deployment-waits");
   });
 });
 

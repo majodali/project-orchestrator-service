@@ -26,14 +26,44 @@
  * (src/marker/default.ts) still verifies the signature and answers
  * `ignored` the same way a push touching no owned path does: there is
  * nowhere to write the alert.
+ *
+ * The same route also takes `deployment_review` (P5-N096 child A;
+ * D601 — the owner's chosen mechanism over the plan's page-load read
+ * of GitHub's Actions API): a `requested` delivery for a repository
+ * this deployment serves opens a `deployment-wait` journal line
+ * (`src/fire/ledger.ts`) for the plan page's own section to show; an
+ * `approved` or `rejected` delivery that ends the wait closes it with
+ * `deployment-wait-cleared`. Unlike the push case above, this one
+ * does write to the served project's own journal, through the same
+ * `StateStore` a tool call writes through — `options.storeFn`, test-
+ * only, overrides the default (`defaultStoreForProject`,
+ * `src/stateTools.ts`). A read or write that fails changes nothing
+ * and fails nothing (the plan's own rule for this read): logged, and
+ * answered `ignored`, never a 500 that would have GitHub retry a
+ * delivery whose outcome a later one will still reach.
  */
 
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 
 import { findProject, loadProjectList } from "../projects.js";
 import type { Project } from "../projects.js";
 import { getDefaultVersionMarker } from "../marker/default.js";
 import type { VersionMarker } from "../marker/s3Marker.js";
+import type { StateStore } from "../model/store.js";
+import { defaultStoreForProject } from "../stateTools.js";
+import {
+  deploymentWaitClearedLine,
+  deploymentWaitLine,
+  parseJournal,
+} from "../fire/ledger.js";
+import { hasOpenDeploymentWait } from "../fire/deploymentWait.js";
+import {
+  isRequestedPayload,
+  isResolvedPayload,
+  parseDeploymentReviewPayload,
+  requestedToWaitLine,
+  resolvedToClearLine,
+} from "./deploymentReview.js";
 import { getWebhookSecret } from "./secret.js";
 import { verifySignature } from "./verify.js";
 import {
@@ -52,6 +82,9 @@ export interface WebhookOptions {
   marker?: VersionMarker;
   /** Test-only: the webhook secret, overriding Secrets Manager. */
   secret?: () => Promise<string>;
+  /** Test-only: the store a `deployment_review` delivery writes
+   * through, overriding `defaultStoreForProject`. */
+  storeFn?: (project: Project) => StateStore;
   now?: () => Date;
 }
 
@@ -95,6 +128,9 @@ export function registerWebhookRoutes(
     }
 
     const event = c.req.header("X-GitHub-Event");
+    if (event === "deployment_review") {
+      return handleDeploymentReview(c, rawBody, options, now);
+    }
     if (event !== "push") {
       return c.json({ ok: true, ignored: `event ${event ?? "(none)"}` });
     }
@@ -160,4 +196,120 @@ export function registerWebhookRoutes(
 
     return c.json({ ok: true, unexpected: true });
   });
+}
+
+/**
+ * `deployment_review` (P5-N096 child A; D601): opens or closes a
+ * `deployment-wait` journal line for the project the delivery names.
+ * Split out of the route handler above only because its action
+ * narrows `parsed`'s type; it shares that handler's signature read
+ * and project resolution rather than this function's own.
+ */
+async function handleDeploymentReview(
+  c: Context,
+  rawBody: string,
+  options: WebhookOptions,
+  now: () => Date,
+): Promise<Response> {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(rawBody);
+  } catch {
+    return c.json(
+      { error: "bad_request", reason: "the body is not valid JSON" },
+      400,
+    );
+  }
+  const parsed = parseDeploymentReviewPayload(payload);
+  if (parsed === null) {
+    return c.json({
+      ok: true,
+      ignored: "unreadable deployment_review payload",
+    });
+  }
+
+  const list = options.projects
+    ? { ok: true as const, projects: options.projects }
+    : loadProjectList(process.env);
+  if (!list.ok) {
+    return c.json({ ok: true, ignored: "no project list configured" });
+  }
+  const project = findProject(
+    list.projects,
+    parsed.repository.owner.login,
+    parsed.repository.name,
+  );
+  if (!project) {
+    return c.json({
+      ok: true,
+      ignored: `${parsed.repository.owner.login}/${parsed.repository.name} is not served`,
+    });
+  }
+
+  const store = options.storeFn
+    ? options.storeFn(project)
+    : defaultStoreForProject(project, now);
+
+  try {
+    if (isRequestedPayload(parsed)) {
+      const line = requestedToWaitLine(parsed, now());
+      if (line === null) {
+        return c.json({ ok: true, ignored: "no required reviewer named" });
+      }
+      const { sha } = await store.read();
+      const journalText = await store.readJournalAt(sha);
+      const { deploymentWaitOpens, deploymentWaitCloses } =
+        parseJournal(journalText);
+      if (
+        hasOpenDeploymentWait(
+          deploymentWaitOpens,
+          deploymentWaitCloses,
+          line.repository,
+          line.runId,
+        )
+      ) {
+        return c.json({
+          ok: true,
+          ignored: "already an open wait for this run",
+        });
+      }
+      await store.appendJournalLine(
+        `deployment wait opened: ${line.repository}#${line.runId}`,
+        () => deploymentWaitLine(line),
+      );
+      return c.json({ ok: true, deploymentWait: "opened" });
+    }
+
+    if (isResolvedPayload(parsed)) {
+      const line = resolvedToClearLine(parsed, now());
+      if (line === null) {
+        return c.json({
+          ok: true,
+          ignored:
+            parsed.action === "approved"
+              ? "still waiting on another required reviewer"
+              : "no workflow run named",
+        });
+      }
+      await store.appendJournalLine(
+        `deployment wait cleared: ${line.repository}#${line.runId}`,
+        () => deploymentWaitClearedLine(line),
+      );
+      return c.json({ ok: true, deploymentWait: "cleared" });
+    }
+
+    return c.json({
+      ok: true,
+      ignored: `deployment_review action ${parsed.action}`,
+    });
+  } catch (err) {
+    console.error(
+      "deployment_review handling failed:",
+      err instanceof Error ? err.message : String(err),
+    );
+    return c.json({
+      ok: true,
+      ignored: "the journal could not be read or written",
+    });
+  }
 }

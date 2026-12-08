@@ -129,6 +129,35 @@ export interface PreviewReleasedLine {
   readonly task: string;
 }
 
+/** Opened by the `deployment_review` webhook's `requested` delivery
+ * (P5-N096 child A; D601 — the webhook, not the plan's page-load
+ * read): one per workflow run GitHub holds at an environment with a
+ * required reviewer. `runId` is the workflow run's own id, as a
+ * string the way `pr` already is elsewhere in this file. */
+export interface DeploymentWaitLine {
+  readonly ts: string;
+  readonly repository: string;
+  readonly runId: string;
+  readonly workflow: string;
+  readonly environment: string;
+  readonly sha: string;
+  readonly url: string;
+}
+
+/** Closes a `DeploymentWaitLine` of the same `repository` and
+ * `runId`: written on the webhook's `rejected` delivery, or on
+ * `approved` once no required reviewer is still outstanding (the run
+ * is no longer `waiting`). `status` and `conclusion` come straight
+ * from that same delivery's own `workflow_run`, never a confirming
+ * read — null when the delivery did not carry one. */
+export interface DeploymentWaitClearedLine {
+  readonly ts: string;
+  readonly repository: string;
+  readonly runId: string;
+  readonly status: string | null;
+  readonly conclusion: string | null;
+}
+
 export interface ParsedJournal {
   readonly fired: readonly FiredLine[];
   readonly fire429: readonly Fire429Line[];
@@ -138,6 +167,8 @@ export interface ParsedJournal {
   readonly mergeWatchCloses: readonly MergeWatchCloseLine[];
   readonly previewReserved: readonly PreviewReservedLine[];
   readonly previewReleased: readonly PreviewReleasedLine[];
+  readonly deploymentWaitOpens: readonly DeploymentWaitLine[];
+  readonly deploymentWaitCloses: readonly DeploymentWaitClearedLine[];
 }
 
 function isMergeWatchClosingEvent(
@@ -184,6 +215,21 @@ export function mergeWatchOpenLine(line: MergeWatchLine): string {
 /** One of the four lines that closes a `merge-watch` line. */
 export function mergeWatchCloseLine(line: MergeWatchCloseLine): string {
   return JSON.stringify(line);
+}
+
+/** The `deployment-wait` line the `deployment_review` webhook writes
+ * on a `requested` delivery. */
+export function deploymentWaitLine(line: DeploymentWaitLine): string {
+  return JSON.stringify({ event: "deployment-wait", ...line });
+}
+
+/** The `deployment-wait-cleared` line the `deployment_review` webhook
+ * writes on an `approved` or `rejected` delivery that ends the
+ * wait. */
+export function deploymentWaitClearedLine(
+  line: DeploymentWaitClearedLine,
+): string {
+  return JSON.stringify({ event: "deployment-wait-cleared", ...line });
 }
 
 /** The `preview-reserved` line `preview_reserve` writes to take a
@@ -322,6 +368,8 @@ export function parseJournal(text: string): ParsedJournal {
   const mergeWatchCloses: MergeWatchCloseLine[] = [];
   const previewReserved: PreviewReservedLine[] = [];
   const previewReleased: PreviewReleasedLine[] = [];
+  const deploymentWaitOpens: DeploymentWaitLine[] = [];
+  const deploymentWaitCloses: DeploymentWaitClearedLine[] = [];
   for (const rawLine of text.split("\n")) {
     const line = rawLine.trim();
     if (line === "") continue;
@@ -451,6 +499,38 @@ export function parseJournal(text: string): ParsedJournal {
         repository: obj.repository,
         task: obj.task,
       });
+    } else if (
+      obj.event === "deployment-wait" &&
+      isString(obj.ts) &&
+      isString(obj.repository) &&
+      isString(obj.runId) &&
+      isString(obj.workflow) &&
+      isString(obj.environment) &&
+      isString(obj.sha) &&
+      isString(obj.url)
+    ) {
+      deploymentWaitOpens.push({
+        ts: obj.ts,
+        repository: obj.repository,
+        runId: obj.runId,
+        workflow: obj.workflow,
+        environment: obj.environment,
+        sha: obj.sha,
+        url: obj.url,
+      });
+    } else if (
+      obj.event === "deployment-wait-cleared" &&
+      isString(obj.ts) &&
+      isString(obj.repository) &&
+      isString(obj.runId)
+    ) {
+      deploymentWaitCloses.push({
+        ts: obj.ts,
+        repository: obj.repository,
+        runId: obj.runId,
+        status: isString(obj.status) ? obj.status : null,
+        conclusion: isString(obj.conclusion) ? obj.conclusion : null,
+      });
     }
   }
   return {
@@ -462,6 +542,8 @@ export function parseJournal(text: string): ParsedJournal {
     mergeWatchCloses,
     previewReserved,
     previewReleased,
+    deploymentWaitOpens,
+    deploymentWaitCloses,
   };
 }
 
