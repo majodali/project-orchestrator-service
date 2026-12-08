@@ -11,6 +11,7 @@ import {
   checkVerifyRefusal,
   isHigherReview,
   previousVerifyTask,
+  scopeOf,
 } from "../src/model/loop.js";
 import { StateStore } from "../src/model/store.js";
 import { nodeSchema, type State } from "../src/model/schema.js";
@@ -392,6 +393,50 @@ describe("the node's `questions` field (criteria 4-7)", () => {
     expect(refused.content[0]!.text).toContain(
       "not the worker's or the reviewer's to edit",
     );
+  });
+
+  it("counts a node's questions as its scope too", () => {
+    const a = node({ id: "P1-N001", title: "A node", stage: "specified" });
+    const withQuestions = {
+      ...a,
+      questions: ["Does the cut still make sense?"],
+    };
+    expect(scopeOf(withQuestions)).not.toBe(scopeOf(a));
+    expect(scopeOf({ ...withQuestions })).toBe(scopeOf(withQuestions));
+  });
+
+  it("closes another session's open task as needs-judgment when questions changed during it, whatever status was given", async () => {
+    // P1-N001 is at a step the open-execute-or-verify guard does not
+    // cover (specify), so a different session's node_update of
+    // questions, under its own task elsewhere, is not refused outright
+    // the way it would be while an execute or verify task stood on
+    // this node — the generic scope check at close is what catches it.
+    const state = specifiedNode();
+    // The task's `base` names the commit it was opened at, so the
+    // close below reads that earlier state back — the same way a
+    // real `task_open` sets it — and finds `questions` changed since.
+    state.tasks[0]!.base = SHA_A;
+    const repo = repoWith(state);
+    const app = appOver(repo);
+    await call(app, "node_update", {
+      nodeId: "P1-N001",
+      reason: "Another session widened the questions mid-specify.",
+      questions: ["A question the specifying session never saw."],
+      ownerInstruction: "the owner dictated this",
+    });
+    const closed = await call(app, "task_close", {
+      taskId: "T001",
+      status: "closed",
+      summary: "Specified.",
+      next: "execute",
+    });
+    expect(closed.structuredContent!.status).toBe("needs-judgment");
+    expect(closed.structuredContent!.stop).toContain("scope changed");
+    const s = stateAtHead(repo);
+    expect(s.tasks[0]!.summary).toContain("Scope changed during T001");
+    expect(s.nodes.find((n) => n.id === "P1-N001")).toMatchObject({
+      questions: ["A question the specifying session never saw."],
+    });
   });
 });
 
