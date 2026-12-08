@@ -57,6 +57,7 @@ import {
   type Decision,
   type Node,
   type State,
+  type ToolRunResult,
 } from "./model/schema.js";
 import {
   addImprovementEntry,
@@ -2608,6 +2609,131 @@ export function registerStateTools(
     };
   };
 
+  /** The verified node's `atVerify` tools, started at a `verify` claim
+   * (P6-N007, child A3, criteria 1 to 3): one dispatch per effective
+   * tool and pull request, through A2's own module (`ensureToolRun`)
+   * — no new dispatch or lookup code is added — the subject commit
+   * being that pull request's head commit, read the same way the
+   * `verify` close reads it below (`pullRequests().get`), so the two
+   * never disagree on the identifier a retried call must find.
+   * `undefined` when the verified node's effective `atVerify` list is
+   * empty (criterion 7: no GitHub call) or it carries no pull request
+   * yet. A tool that cannot be started is named in the answer with
+   * what was required and what was found (criterion 8, RU-013); the
+   * claim itself is never refused for it. */
+  const toolRunsForVerify = async (
+    state: State,
+    node: Node,
+    taskId: string,
+  ): Promise<{ toolRuns: Record<string, unknown>[] } | undefined> => {
+    if (node.kind !== "check" || node.parent === null) return undefined;
+    const verified = state.nodes.find((n) => n.id === node.parent);
+    if (!verified) return undefined;
+    const settings = await toolsSettings();
+    const workflows = effectiveTools(verified, "atVerify", settings);
+    if (workflows.length === 0) return undefined;
+    const refs = pullRequestsOf(state, verified.id);
+    if (refs.length === 0) return undefined;
+    const repo = repositoryOf(verified, state);
+    const [toolOwner, toolRepoName] = repo.split("/") as [string, string];
+    const { owner: projectOwner, repo: projectRepo } = requireProject();
+    let defaultBranch: string;
+    try {
+      defaultBranch = await pullRequests().defaultBranch(repo);
+    } catch (err) {
+      return {
+        toolRuns: workflows.map((workflow) => ({
+          workflow,
+          dispatched: false,
+          error: `could not read ${repo}'s default branch to dispatch ${workflow}: ${describeError(err)}`,
+        })),
+      };
+    }
+    const resolvedToolFence = verified.fence
+      ? resolveFence(state, verified.fence)
+      : null;
+    const toolRunClient = toolRun(toolOwner, toolRepoName);
+    const toolRunDeps = {
+      dispatch: toolRunClient,
+      read: toolRunClient,
+      readJournal: async () => store().readJournalAt(await store().headSha()),
+      appendJournalLine: (message: string, buildLine: () => string) =>
+        store().appendJournalLine(message, buildLine),
+      now,
+    };
+    const entries: Record<string, unknown>[] = [];
+    for (const ref of refs) {
+      let subjectCommit: string;
+      try {
+        subjectCommit = (await pullRequests().get(ref)).headSha;
+      } catch (err) {
+        for (const workflow of workflows) {
+          entries.push({
+            workflow,
+            pullRequest: ref,
+            dispatched: false,
+            error: `could not read ${ref}'s head commit: ${describeError(err)}`,
+          });
+        }
+        continue;
+      }
+      const parsedPr = parsePullRequestRef(ref);
+      for (const workflow of workflows) {
+        const runsUrl = `https://github.com/${toolOwner}/${toolRepoName}/actions/workflows/${workflow}`;
+        try {
+          await ensureToolRun(toolRunDeps, {
+            owner: toolOwner,
+            repo: toolRepoName,
+            workflowFile: workflow,
+            node: verified.id,
+            task: taskId,
+            point: "atVerify",
+            subjectCommit,
+            dispatchedRef: defaultBranch,
+            attributes: {
+              project: `${projectOwner}/${projectRepo}`,
+              node: verified.id,
+              title: verified.title,
+              stage: verified.stage,
+              repository: repo,
+              task: taskId,
+              step: "verify",
+              pullRequest: ref,
+              pullRequestNumber: parsedPr?.number ?? null,
+              fence: resolvedToolFence
+                ? {
+                    name: verified.fence!,
+                    include: resolvedToolFence.include,
+                    exclude: resolvedToolFence.exclude,
+                  }
+                : null,
+              acceptanceCheck: verified.acceptanceCheck
+                ? { paths: verified.acceptanceCheck.paths }
+                : null,
+            },
+          });
+          entries.push({
+            workflow,
+            pullRequest: ref,
+            dispatchedRef: defaultBranch,
+            dispatched: true,
+            runsUrl,
+          });
+        } catch (err) {
+          entries.push({
+            workflow,
+            pullRequest: ref,
+            dispatchedRef: defaultBranch,
+            dispatched: false,
+            error: `could not start or read ${verified.id}'s verification tool ${workflow}: ${describeError(err)}`,
+            runsUrl,
+          });
+        }
+      }
+    }
+    return { toolRuns: entries };
+  };
+
   /** `task_next`'s `firedFor` (P2-N122, design 1): the node and step a
    * `fired-session` line named for the caller's own session, matched
    * by `matchFiredFor`. `offered` when that pair is in `found`, the
@@ -3089,6 +3215,9 @@ export function registerStateTools(
                       previewReleased,
                       preRead.sha,
                     )) ?? {})
+                  : {}),
+                ...(input.step === "verify"
+                  ? ((await toolRunsForVerify(state, node, done.task.id)) ?? {})
                   : {}),
               },
               input.session,
@@ -3620,6 +3749,12 @@ export function registerStateTools(
                   conclusion?: string;
                 }>
               | undefined;
+            // The verified node's effective `atVerify` tools, read at
+            // this `verify` close (P6-N007, child A3, criteria 4 to
+            // 6): recorded on the task and named in the answer
+            // whichever way a verdict falls (D610) — never refuses
+            // this close, on any status.
+            let verifyToolRuns: ToolRunResult[] | undefined;
             // The supersession (P2-N255): the earlier task this close's
             // own pull request replaces, its pull request, and what
             // GitHub's comment-and-close call answered, when it ran.
@@ -3716,6 +3851,163 @@ export function registerStateTools(
                   } catch {
                     // Best effort, as the fence and acceptance-check
                     // readings above are.
+                  }
+                }
+              }
+              // The verification point (P6-N007, child A3, criteria 4
+              // to 6): on every status, never gated by `accepted` —
+              // D610 refuses no close for a tool run, whichever way it
+              // falls, so this always runs on a `verify` close of a
+              // check node, through A2's own module.
+              if (
+                task !== undefined &&
+                headNode !== undefined &&
+                task.step === "verify" &&
+                headNode.kind === "check" &&
+                headNode.parent !== null
+              ) {
+                const verifiedForTools = state.nodes.find(
+                  (n) => n.id === headNode.parent,
+                );
+                if (verifiedForTools !== undefined) {
+                  const atVerifySettings = await toolsSettings();
+                  const atVerifyWorkflows = effectiveTools(
+                    verifiedForTools,
+                    "atVerify",
+                    atVerifySettings,
+                  );
+                  const atVerifyRefs = pullRequestsOf(
+                    state,
+                    verifiedForTools.id,
+                  );
+                  if (atVerifyWorkflows.length > 0 && atVerifyRefs.length > 0) {
+                    const toolRepo = repositoryOf(verifiedForTools, state);
+                    const [atVerifyOwner, atVerifyRepoName] = toolRepo.split(
+                      "/",
+                    ) as [string, string];
+                    const { owner: projectOwner, repo: projectRepo } =
+                      requireProject();
+                    const resolvedToolFence = verifiedForTools.fence
+                      ? resolveFence(state, verifiedForTools.fence)
+                      : null;
+                    const atVerifyClient = toolRun(
+                      atVerifyOwner,
+                      atVerifyRepoName,
+                    );
+                    const atVerifyDeps = {
+                      dispatch: atVerifyClient,
+                      read: atVerifyClient,
+                      readJournal: async () =>
+                        store().readJournalAt(await store().headSha()),
+                      appendJournalLine: (
+                        message: string,
+                        buildLine: () => string,
+                      ) => store().appendJournalLine(message, buildLine),
+                      now,
+                    };
+                    let atVerifyDefaultBranch: string | undefined;
+                    try {
+                      atVerifyDefaultBranch =
+                        await pullRequests().defaultBranch(toolRepo);
+                    } catch {
+                      atVerifyDefaultBranch = undefined;
+                    }
+                    const results: ToolRunResult[] = [];
+                    for (const ref of atVerifyRefs) {
+                      const parsedPr = parsePullRequestRef(ref);
+                      let subjectCommit: string | undefined;
+                      try {
+                        subjectCommit = (await pullRequests().get(ref)).headSha;
+                      } catch (err) {
+                        for (const workflow of atVerifyWorkflows) {
+                          results.push({
+                            workflow,
+                            pullRequest: ref,
+                            verdict: "unread",
+                            error: `could not read ${ref}'s head commit: ${describeError(err)}`,
+                          });
+                        }
+                        continue;
+                      }
+                      for (const workflow of atVerifyWorkflows) {
+                        if (atVerifyDefaultBranch === undefined) {
+                          results.push({
+                            workflow,
+                            pullRequest: ref,
+                            verdict: "unread",
+                            error: `could not read ${toolRepo}'s default branch`,
+                          });
+                          continue;
+                        }
+                        try {
+                          const outcome = await ensureToolRun(atVerifyDeps, {
+                            owner: atVerifyOwner,
+                            repo: atVerifyRepoName,
+                            workflowFile: workflow,
+                            node: verifiedForTools.id,
+                            task: task.id,
+                            point: "atVerify",
+                            subjectCommit,
+                            dispatchedRef: atVerifyDefaultBranch,
+                            attributes: {
+                              project: `${projectOwner}/${projectRepo}`,
+                              node: verifiedForTools.id,
+                              title: verifiedForTools.title,
+                              stage: verifiedForTools.stage,
+                              repository: toolRepo,
+                              task: task.id,
+                              step: "verify",
+                              pullRequest: ref,
+                              pullRequestNumber: parsedPr?.number ?? null,
+                              fence: resolvedToolFence
+                                ? {
+                                    name: verifiedForTools.fence!,
+                                    include: resolvedToolFence.include,
+                                    exclude: resolvedToolFence.exclude,
+                                  }
+                                : null,
+                              acceptanceCheck: verifiedForTools.acceptanceCheck
+                                ? {
+                                    paths:
+                                      verifiedForTools.acceptanceCheck.paths,
+                                  }
+                                : null,
+                            },
+                          });
+                          if (outcome.kind === "pending") {
+                            results.push({
+                              workflow,
+                              pullRequest: ref,
+                              verdict: "unread",
+                            });
+                          } else if (outcome.kind === "passed") {
+                            results.push({
+                              workflow,
+                              pullRequest: ref,
+                              verdict: "passed",
+                            });
+                          } else {
+                            results.push({
+                              workflow,
+                              pullRequest: ref,
+                              verdict: "failed",
+                              conclusion: outcome.conclusion,
+                              ...(outcome.runUrl !== null
+                                ? { runUrl: outcome.runUrl }
+                                : {}),
+                            });
+                          }
+                        } catch (err) {
+                          results.push({
+                            workflow,
+                            pullRequest: ref,
+                            verdict: "unread",
+                            error: `could not start or read ${verifiedForTools.id}'s verification tool ${workflow}: ${describeError(err)}`,
+                          });
+                        }
+                      }
+                    }
+                    verifyToolRuns = results;
                   }
                 }
               }
@@ -4063,6 +4355,9 @@ export function registerStateTools(
                       ...(supersedeTaskId === undefined
                         ? {}
                         : { supersedes: supersedeTaskId }),
+                      ...(verifyToolRuns === undefined
+                        ? {}
+                        : { toolRuns: verifyToolRuns }),
                       status: input.status as CloseInput["status"],
                     },
                     scopeAtBase,
@@ -4140,6 +4435,9 @@ export function registerStateTools(
                   ? { filesInsideAcceptanceCheck }
                   : {}),
                 ...(toolRunStatuses !== undefined ? { toolRunStatuses } : {}),
+                ...(done.task.toolRuns !== undefined
+                  ? { toolRuns: done.task.toolRuns }
+                  : {}),
                 ...(supersedePrRef !== undefined
                   ? { supersededPullRequest: supersedePrRef }
                   : {}),
