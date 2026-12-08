@@ -134,7 +134,6 @@ import {
   getDefaultPullRequests,
   getDefaultShowcaseFiles,
   getDefaultToolRun,
-  isGithubAllowanceLow,
 } from "./planRegister/defaultFetcher.js";
 import type {
   ToolDispatch,
@@ -150,10 +149,6 @@ import { getDefaultVersionMarker } from "./marker/default.js";
 import { getDefaultHeldStateWriter } from "./heldState/default.js";
 import { readHeldStateMode } from "./heldState/settings.js";
 import { GithubRateLimitExceededError } from "./planRegister/githubRateLimit.js";
-import {
-  flushPendingCheckSkips,
-  recordSkippedCheck,
-} from "./fire/checkSkip.js";
 import {
   ShowcaseFileFetchError,
   ShowcaseFileNotFoundError,
@@ -225,14 +220,12 @@ import { cutDocument, cutPatch } from "./review/cut.js";
 import { getFireToken } from "./fire/secrets.js";
 import {
   activePreviewReservation,
-  answeredFires,
   matchFiredFor,
   parseJournal,
   parseTaskOpens,
   previewReleasedLine,
   previewReservedLine,
   sessionBody,
-  FIRED_FOR_WINDOW_HOURS,
   type FiredSessionLine,
   type PreviewReleasedLine,
   type PreviewReservedLine,
@@ -246,58 +239,36 @@ import {
 } from "./model/measuresLedger.js";
 import { buildProjectMeasuresOverWindows } from "./model/projectMeasures.js";
 import { VIEW_SESSION } from "./view/parts.js";
-import {
-  appendMergeWatchLines,
-  runAfterMergeToolCheck,
-  runFireCheck,
-  runMergeWatchCheck,
-  type FireCheckPreRead,
-  type FireRuntime,
-} from "./fire/run.js";
-import { runDoneEndCheck, RUN_JOURNAL_MONTHS } from "./fire/budgetRun.js";
+import { appendMergeWatchLines, type FireRuntime } from "./fire/run.js";
+import { RUN_JOURNAL_MONTHS } from "./fire/budgetRun.js";
 import { defaultWatchRuntime } from "./watch/default.js";
 import {
   registeredMailboxes,
   registeredMailboxFor,
   parseWatchJournal,
 } from "./watch/ledger.js";
-import { parseWatchSettings } from "./watch/settings.js";
-import { diffForWatches } from "./watch/decide.js";
-import {
-  runPullRequestWatchCheck,
-  runWatchCheck,
-  type WatchRuntime,
-} from "./watch/run.js";
+import { type WatchRuntime } from "./watch/run.js";
 import { parseRunJournal } from "./model/runLedger.js";
 import { budgetStatus, nodeAndDescendants } from "./model/run.js";
 import { defaultTriagerRuntime } from "./triager/default.js";
 import { mayCloseAuthorizedAnswer } from "./triager/decide.js";
 import { parseTriagerSettings } from "./triager/settings.js";
-import { runTriagerCheck, type TriagerRuntime } from "./triager/run.js";
+import { type TriagerRuntime } from "./triager/run.js";
+import { CHECK_TIME_MARGIN_MS } from "./model/checkBudget.js";
+import { checksDeferredLine } from "./model/deferredChecks.js";
 import {
-  CHECK_TIME_MARGIN_MS,
-  raceWithTimeout,
-  remainingBudgetMs,
-} from "./model/checkBudget.js";
-import {
-  CHECK_KINDS,
-  checksDeferredLine,
-  checksResumedLine,
-  parseChecksLedger,
-  pendingDeferredChecks,
-  type CheckKind,
-} from "./model/deferredChecks.js";
+  createPostCommitChecks,
+  makeCheckPullRequestWatches,
+} from "./model/postCommitChecks.js";
+import { getDefaultChecksQueue } from "./checks/default.js";
+import type { ChecksQueueSender } from "./checks/queue.js";
 import {
   hashArgs,
   idempotentResultLine,
   latestIdempotentResultLine,
   parseIdempotentResults,
 } from "./model/idempotency.js";
-import {
-  logServiceError,
-  logWriteStep,
-  recordServiceError,
-} from "./model/writeLog.js";
+import { logWriteStep, recordServiceError } from "./model/writeLog.js";
 
 /** What every enlisted session is told when it connects: the loop's
  * protocol, since nothing else reaches a session that was simply
@@ -381,6 +352,12 @@ export interface StateToolsOptions {
    * no deadline: the post-commit checks run exactly as they always
    * have, in full, before the write answers. */
   getRemainingTimeMs?: () => number;
+  /** Test-only: the checks queue's send side (node P2-N276, criterion
+   * 2). Production reads `CHECKS_QUEUE_URL`; absent — every test that
+   * gives neither this nor that variable — a committed write takes the
+   * in-request fallback (criterion 8), exactly as every check ran
+   * before this node. */
+  checksQueue?: ChecksQueueSender;
 }
 
 type ToolResult = {
@@ -1062,287 +1039,16 @@ export function registerStateTools(
     options.triager ??
     (options.project ? defaultTriagerRuntime(options.project, now) : undefined);
 
-  /** Runs the watch check for one committing write (P5-N043, criteria
-   * 4 and 5): diffs the state just before and just after it — never
-   * on a timer or a poll — and fires whatever that touched. Never
-   * lets a watch-check failure turn a successful write into a tool
-   * error, the same guarantee `checkFire` gives the fire check.
-   * Answers `false` on a caught failure (P2-N171, criterion 2): the
-   * one pair of commits this diffs is lost unless something retries
-   * it, so `runPostCommitChecks` below defers it the same way it
-   * defers running out of time, rather than only logging it. */
-  const checkWatches = async (sha: {
-    sha: string;
-    parentSha: string;
-  }): Promise<boolean> => {
-    let runtime: WatchRuntime | undefined;
-    try {
-      runtime = watchRuntime();
-    } catch (err) {
-      // A misconfigured deployment (no project, no GitHub App) never
-      // succeeds on a retry: nothing is deferred for it, the same as
-      // `!runtime` just below — only the check's own execution, once a
-      // runtime exists, answers `false` (P2-N171, criterion 2). Logged
-      // only, never journalled: a standing configuration fact, not a
-      // transient fault, would otherwise add one commit to every
-      // single write this deployment ever makes (node P2-N266,
-      // criterion 1, "each one left, with why").
-      logServiceError("watch-check-runtime", err, { sha: sha.sha });
-      return true;
-    }
-    if (!runtime) return true;
-    try {
-      const before = await store().readStateAt(sha.parentSha);
-      const after = await store().readStateAt(sha.sha);
-      if (before.state === null || after.state === null) return true;
-      const diff = diffForWatches(before.state, after.state);
-      await runWatchCheck(store(), runtime, diff);
-      return true;
-    } catch (err) {
-      await recordServiceError(
-        (message, buildLine) => store().appendJournalLine(message, buildLine),
-        "watch-check",
-        err,
-        { sha: sha.sha },
-      );
-      return false;
-    }
-  };
-
-  /** Ends a budgeted node's own run when the write just finished it
-   * (P6-N010, criterion 8's "done" end): the same before/after diff
-   * `checkWatches` reads. Never lets a failure here turn a successful
-   * write into a tool error; answers `false` on one, for the same
-   * reason `checkWatches` does (P2-N171, criterion 2). */
-  const checkRunDone = async (
-    sha: { sha: string; parentSha: string },
-    session?: string,
-  ): Promise<boolean> => {
-    let runtime: FireRuntime | undefined;
-    try {
-      runtime = fireRuntime();
-    } catch (err) {
-      // See checkWatches's own first catch above: logged only, never
-      // journalled — a standing configuration fact, never a transient
-      // fault (node P2-N266, criterion 1).
-      logServiceError("run-done-check-runtime", err, { sha: sha.sha });
-      return true;
-    }
-    if (!runtime) return true;
-    try {
-      const before = await store().readStateAt(sha.parentSha);
-      const after = await store().readStateAt(sha.sha);
-      if (before.state === null || after.state === null) return true;
-      if (!after.state.nodes.some((n) => n.budget !== undefined)) return true;
-      const settingsText = await readSettingsText(
-        runtime!.settingsReader,
-        sha.sha,
-      );
-      await runDoneEndCheck(store(), sha.sha, before.state, after.state, {
-        watchSettings: parseWatchSettings(settingsText),
-        getMailboxComments: runtime.getMailboxComments,
-        now: now(),
-        session: session ?? null,
-      });
-      return true;
-    } catch (err) {
-      await recordServiceError(
-        (message, buildLine) => store().appendJournalLine(message, buildLine),
-        "run-done-check",
-        err,
-        { sha: sha.sha },
-      );
-      return false;
-    }
-  };
-
   /** Fires the `pull-request` watches of a node whose pull request
    * just merged (P5-N033, "the node reaches... its pull requests
    * merge"): called right after `appendMergeWatchLines`, never a
-   * state-file write of its own. */
-  const checkPullRequestWatches = async (
-    nodeId: string,
-    cause: string,
-  ): Promise<void> => {
-    let runtime: WatchRuntime | undefined;
-    try {
-      runtime = watchRuntime();
-    } catch (err) {
-      // Logged only, never journalled: see checkWatches's own first
-      // catch above for why (node P2-N266, criterion 1).
-      logServiceError("pull-request-watch-check-runtime", err, {
-        node: nodeId,
-      });
-      return;
-    }
-    if (!runtime) return;
-    try {
-      await runPullRequestWatchCheck(store(), runtime, nodeId, cause);
-    } catch (err) {
-      await recordServiceError(
-        (message, buildLine) => store().appendJournalLine(message, buildLine),
-        "pull-request-watch-check",
-        err,
-        { node: nodeId },
-      );
-    }
-  };
-
-  /** Runs the fire check after a write a tool call just committed
-   * (P2-N048, design 1: after a write, and at no other time). Never
-   * lets a fire-check failure turn a successful write into a tool
-   * error — the write already committed correctly; firing is a side
-   * effect of it, not part of it. Answers `false` on a caught failure
-   * (P2-N171, criterion 2) so `runPostCommitChecks` defers it; fire
-   * itself is never lost either way, since it is decided fresh from
-   * the current state on every write, deferred or not.
-   *
-   * Skipped first when GitHub's allowance is low (node P2-N179,
-   * criterion 3): no read, no fire attempt, no merge-watch read — just
-   * a note kept in memory, journalled on a later write once the
-   * allowance recovers (`checkSkip.ts`). The skip costs no GitHub call
-   * of its own, which is the point of skipping, and answers `true`: it
-   * is handled by that journal, never by `runPostCommitChecks`'s own
-   * defer. */
-  const checkFire = async (session?: string): Promise<boolean> => {
-    let runtime: FireRuntime | undefined;
-    try {
-      runtime = fireRuntime();
-    } catch (err) {
-      // Logged only, never journalled: see checkWatches's own first
-      // catch above for why (node P2-N266, criterion 1).
-      logServiceError("fire-check-runtime", err);
-      return true;
-    }
-    if (!runtime) return true;
-    if (isGithubAllowanceLow()) {
-      recordSkippedCheck("fire", "github-rate-limit-low", runtime.now());
-      return true;
-    }
-    await flushPendingCheckSkips(store());
-    let ok = true;
-    let preRead: FireCheckPreRead | null = null;
-    try {
-      preRead = await runFireCheck(store(), runtime, {
-        session: session ?? null,
-      });
-    } catch (err) {
-      await recordServiceError(
-        (message, buildLine) => store().appendJournalLine(message, buildLine),
-        "fire-check",
-        err,
-      );
-      ok = false;
-    }
-    // The merge watch (P2-N080): its own export, run at this same
-    // place, guarded on its own and never behind the fire settings'
-    // `enabled` (F7). `onResolved` fires a node's `pull-request`
-    // watches when its checks finish (P5-N043, "...or its checks
-    // finish"), never on `merge-watch-unread`. `preRead`, when the
-    // fire check above left one, saves this check its own head
-    // resolution and state (and, usually, journal) read (P2-N179,
-    // criterion 2).
-    try {
-      await runMergeWatchCheck(
-        store(),
-        runtime,
-        { session: session ?? null },
-        (node, outcome) =>
-          checkPullRequestWatches(node, `checks finished ${outcome}`),
-        preRead ?? undefined,
-      );
-    } catch (err) {
-      await recordServiceError(
-        (message, buildLine) => store().appendJournalLine(message, buildLine),
-        "merge-watch-check",
-        err,
-      );
-      ok = false;
-    }
-    // The after-merge tool point's own lazy verdict read (P6-N007,
-    // child A4): its own export, run at this same place, beside the
-    // merge watch and on the same terms — never gated by the fire
-    // settings' `enabled`, and never on a timer (D218).
-    try {
-      await runAfterMergeToolCheck(
-        store(),
-        runtime,
-        { session: session ?? null },
-        preRead ?? undefined,
-      );
-    } catch (err) {
-      await recordServiceError(
-        (message, buildLine) => store().appendJournalLine(message, buildLine),
-        "after-merge-tool-check",
-        err,
-      );
-      ok = false;
-    }
-    await recordBareFireSymptoms(preRead);
-    return ok;
-  };
-
-  /** One of the service's own symptoms (P5-N113, criterion 6): a fire
-   * whose session answered with an identifier but went on to open no
-   * task at all — read with `answeredFires`, never a hand match
-   * (specification, refinement 3), and only once the same
-   * `FIRED_FOR_WINDOW_HOURS` a fired session's own claim gets to open
-   * one has passed, so a fire still within its window is not yet
-   * judged bare. Never recorded twice for the same `fired-session`
-   * line: its entry's own text, unique by node, step and `ts`, is
-   * checked against the journal already read before any is written.
-   * Never lets a failure here turn a successful write into a tool
-   * error, the same guarantee every other post-commit check gives. */
-  const recordBareFireSymptoms = async (
-    preRead: FireCheckPreRead | null,
-  ): Promise<void> => {
-    if (preRead === null || preRead.journalText === null) return;
-    try {
-      const journalText = preRead.journalText;
-      const { firedSession } = parseJournal(journalText);
-      const taskOpens = parseTaskOpens(journalText);
-      const answered = answeredFires(firedSession, taskOpens);
-      const cutoff = new Date(
-        now().getTime() - FIRED_FOR_WINDOW_HOURS * 3600_000,
-      ).toISOString();
-      const bareFireText = (fs: FiredSessionLine): string =>
-        `Bare fire: ${fs.node} ${fs.step} fired ${fs.ts} (task ${fs.task}) started a session that opened no task.`;
-      const unrecorded = firedSession.filter(
-        (fs) =>
-          fs.ts <= cutoff &&
-          !answered.has(`${fs.ts}|${fs.node}|${fs.step}|${fs.task}`) &&
-          !journalText.includes(bareFireText(fs)),
-      );
-      // One commit per fire, never a batch: the dedup above is a
-      // journal scan for the entry's own text, which only a commit
-      // whose note is that text (`addImprovementEntry`'s own event,
-      // as `improvement_add` already uses it) leaves behind for good
-      // — never only in `state.improvements`, which a later review
-      // empties once the entry closes.
-      for (const fs of unrecorded) {
-        await store().write(
-          `bare fire symptom recorded (${fs.node} ${fs.step})`,
-          (state) =>
-            addImprovementEntry(
-              state,
-              {
-                place: { node: fs.node },
-                text: bareFireText(fs),
-                source: "service",
-                session: "service",
-              },
-              timestamp(now),
-            ).event,
-        );
-      }
-    } catch (err) {
-      await recordServiceError(
-        (message, buildLine) => store().appendJournalLine(message, buildLine),
-        "bare-fire-symptom-recording",
-        err,
-      );
-    }
-  };
+   * state-file write of its own. Built by the same factory a checks
+   * run uses for its own instance (`src/checks/default.ts`), so
+   * neither path duplicates the logic (node P2-N276). */
+  const checkPullRequestWatches = makeCheckPullRequestWatches(
+    store,
+    watchRuntime,
+  );
 
   /** One of the service's own symptoms (P5-N113, criterion 6): a
    * `task_close` call this tool call is about to answer with a
@@ -1388,47 +1094,10 @@ export function registerStateTools(
     }
   };
 
-  /** Runs the triager check after a write a tool call just committed
-   * (P5-N044, specification criterion 12): the same "after a write,
-   * never a timer or a poll" rule the fire check follows. Never lets
-   * a triager-check failure turn a successful write into a tool
-   * error; answers `false` on one (P2-N171, criterion 2), for the same
-   * reason `checkFire` does. Skipped first when GitHub's allowance is
-   * low, the same way `checkFire` is (node P2-N179, criterion 3),
-   * answering `true`: handled by that journal, never by
-   * `runPostCommitChecks`'s own defer. */
-  const checkTriager = async (session?: string): Promise<boolean> => {
-    let runtime: TriagerRuntime | undefined;
-    try {
-      runtime = triagerRuntime();
-    } catch (err) {
-      // Logged only, never journalled: see checkWatches's own first
-      // catch above for why (node P2-N266, criterion 1).
-      logServiceError("triager-check-runtime", err);
-      return true;
-    }
-    if (!runtime) return true;
-    if (isGithubAllowanceLow()) {
-      recordSkippedCheck("triager", "github-rate-limit-low", runtime.now());
-      return true;
-    }
-    await flushPendingCheckSkips(store());
-    try {
-      await runTriagerCheck(store(), runtime, { session: session ?? null });
-      return true;
-    } catch (err) {
-      await recordServiceError(
-        (message, buildLine) => store().appendJournalLine(message, buildLine),
-        "triager-check",
-        err,
-      );
-      return false;
-    }
-  };
-
   /** The triager's settings at one commit, for `decision_close`'s own
    * `mayClose` verification (P5-N044, criterion 13) — read through the
-   * same runtime `checkTriager` uses, so a test that injects
+   * same `triagerRuntime` the triager check itself uses
+   * (`src/model/postCommitChecks.ts`), so a test that injects
    * `options.triager` exercises both with one fake. Any failure to
    * read (no runtime available, or the file itself unreadable past a
    * missing-file 404) answers null: `mayClose` is then unavailable,
@@ -1462,174 +1131,70 @@ export function registerStateTools(
   const readMergeRuleSettingAt = async (sha: string): Promise<MergeRule> =>
     parseMergeRuleSetting(await store().readSettingsAt(sha));
 
-  /** Runs one post-commit check by name, against one write's `sha` and
-   * `parentSha` (the write that just committed, or an earlier one this
-   * call is resuming): the shared dispatch `runPostCommitChecks` and
-   * `resumeDeferredChecks` below both use, so a check kind resumed
-   * later runs exactly the function a fresh write would have run. */
-  const runOneCheck = (
-    kind: CheckKind,
-    sha: { sha: string; parentSha: string; session: string | null },
-  ): Promise<boolean> => {
-    switch (kind) {
-      case "fire":
-        return checkFire(sha.session ?? undefined);
-      case "triager":
-        return checkTriager(sha.session ?? undefined);
-      case "watch":
-        return checkWatches(sha);
-      case "run-done":
-        return checkRunDone(sha, sha.session ?? undefined);
-    }
-  };
+  /** The four post-commit checks, the backlog resume and their shared
+   * dispatch (node P2-N276, criterion 10): `src/model/postCommitChecks.ts`,
+   * built once over this request's own lazy runtimes, so a check kind
+   * resumed later runs exactly the function a fresh write would have
+   * run. Used only by the in-request fallback (`afterWrite` and
+   * `task_next`'s stale close) below — a checks run builds its own
+   * instance, over a message's project rather than this request's,
+   * through `src/checks/default.ts`'s matching factory. */
+  const postCommitChecks = createPostCommitChecks({
+    store,
+    now,
+    fireRuntime,
+    watchRuntime,
+    triagerRuntime,
+    checkPullRequestWatches,
+    getRemainingTimeMs: options.getRemainingTimeMs,
+    marginMs: CHECK_TIME_MARGIN_MS,
+  });
 
-  /** The checks' own remaining time (P2-N171, criterion 1):
-   * `getRemainingTimeMs` less the margin left to build the answer and,
-   * if the checks ran out of room, to append one `checks-deferred`
-   * line. `Infinity` with no Lambda context behind the call — every
-   * existing test, and every local run — so nothing here ever defers
-   * anything it did not defer before this node. */
-  const checkBudgetMs = (): number =>
-    remainingBudgetMs(
-      options.getRemainingTimeMs ?? (() => Number.POSITIVE_INFINITY),
-      CHECK_TIME_MARGIN_MS,
-    );
+  /** The checks queue's send side (node P2-N276, criterion 2):
+   * production reads `CHECKS_QUEUE_URL`; a test supplies its own
+   * `ChecksQueueSender`, or none, for the in-request fallback's own
+   * "no queue configured" case (criterion 8) — every existing test,
+   * and every local run, until a deployment takes this node's one
+   * template change. */
+  const checksQueue = (): ChecksQueueSender | undefined =>
+    options.checksQueue ?? getDefaultChecksQueue();
 
-  /** Runs `kind` against `sha` if there is still budget for it,
-   * answering whether it finished: `false` either because the budget
-   * was already spent, because it ran out before `kind` finished, or
-   * because `kind` itself failed (checkWatches, checkRunDone, checkFire
-   * and checkTriager each answer `false` on a caught error). The
-   * check keeps running in the background when the clock, not the
-   * check, is what answers first — nothing here cancels it — but
-   * nothing further here waits on it. */
-  const runOrDefer = async (
-    kind: CheckKind,
-    sha: { sha: string; parentSha: string; session: string | null },
-  ): Promise<boolean> => {
-    const budget = checkBudgetMs();
-    if (budget <= 0) {
-      logWriteStep(`check:${kind}`, 0, { sha: sha.sha, deferred: true });
-      return false;
-    }
-    const startedAt = Date.now();
-    const finished = Number.isFinite(budget)
-      ? await raceWithTimeout(() => runOneCheck(kind, sha), budget)
-      : await runOneCheck(kind, sha);
-    logWriteStep(`check:${kind}`, Date.now() - startedAt, {
-      sha: sha.sha,
-      deferred: !finished,
+  /** Sends one checks message for `entry`, answering whether it
+   * reached the queue: `false` with no queue configured at all, or
+   * after the send's own retries are spent (`src/checks/queue.ts`).
+   * Never thrown — the caller takes the in-request fallback either
+   * way (specification §5). */
+  const sendChecksMessage = async (entry: {
+    sha: string;
+    parentSha: string;
+    session: string | null;
+  }): Promise<boolean> => {
+    const queue = checksQueue();
+    if (!queue) return false;
+    const { owner, repo } = requireProject();
+    return queue.send({
+      kind: "checks",
+      owner,
+      repo,
+      sha: entry.sha,
+      parentSha: entry.parentSha,
+      session: entry.session,
     });
-    return finished;
   };
 
-  /** Resumes whatever an earlier write's checks could not finish
-   * (P2-N171, criterion 2), oldest first, before this write's own run.
-   * Each entry's checks are re-run against its own recorded `sha` and
-   * `parentSha` — never this write's — since `watch` and `run-done`
-   * diff one specific pair; a `checks-resumed` line closes however
-   * much of it this call manages, which may be less than all of it, if
-   * the budget runs out partway through the backlog. Nothing here
-   * throws: a failure to even read the journal is logged and left for
-   * the next write to try again, the same as any single check's own
-   * failure. */
-  const resumeDeferredChecks = async (): Promise<void> => {
-    let journalText: string;
-    try {
-      const headSha = await store().headSha();
-      journalText = await store().readJournalAt(headSha);
-    } catch (err) {
-      await recordServiceError(
-        (message, buildLine) => store().appendJournalLine(message, buildLine),
-        "resume-deferred-checks",
-        err,
-      );
-      return;
-    }
-    const { deferred, resumed } = parseChecksLedger(journalText);
-    for (const entry of pendingDeferredChecks(deferred, resumed)) {
-      const resolvedNow: CheckKind[] = [];
-      let ranOutOfBudget = false;
-      for (const kind of entry.checks) {
-        if (await runOrDefer(kind, entry)) {
-          resolvedNow.push(kind);
-        } else {
-          ranOutOfBudget = true;
-          break;
-        }
-      }
-      if (resolvedNow.length > 0) {
-        try {
-          await store().appendJournalLine(
-            `checks resumed: ${resolvedNow.join(", ")}`,
-            () =>
-              checksResumedLine({
-                ts: timestamp(now),
-                sha: entry.sha,
-                parentSha: entry.parentSha,
-                checks: resolvedNow,
-              }),
-          );
-        } catch (err) {
-          await recordServiceError(
-            (message, buildLine) =>
-              store().appendJournalLine(message, buildLine),
-            "checks-resumed-append",
-            err,
-            { sha: entry.sha },
-          );
-        }
-      }
-      // Out of budget partway through this entry: later, older-still
-      // entries get no turn this round either (they would only find
-      // the same empty budget), so neither does this write's own run
-      // below — `runPostCommitChecks` finds the same budget spent and
-      // defers everything in one line.
-      if (ranOutOfBudget) return;
-    }
-  };
-
-  /** `writeResult`, recorded to the idempotency ledger at once
-   * (P2-N206 criterion 1, `recordIdempotentResult`) and only then
-   * handed every post-commit check — fire, the watch check, the
-   * run-done check and the triager check — bounded by the caller's own
-   * remaining time (P2-N171, criterion 1): the answer is built, and
-   * recorded, the moment the commit itself is in (`result` is already
-   * final), never held for a check that is still running, and never
-   * the thing still waiting on those checks either. Whatever does not
-   * finish in time, or fails, is named in one `checks-deferred` line
-   * (criterion 2) that a later write's own checks resume —
-   * `resumeDeferredChecks` above. Every write tool but `task_cost`
-   * returns through this: a task's measured cost never moves a node's
-   * stage, so no step is ever newly offered by it and nothing it
-   * touches can make a watch or the triager's own events come true
-   * either (`task_cost` calls `recordIdempotentResult` itself). */
-  const afterWrite = async (
-    result: WriteResult,
-    extra: Record<string, unknown>,
-    session?: string,
-    idempotency?: Idempotency,
-  ): Promise<ToolResult> => {
-    const final = writeResult(result, extra);
-    await recordIdempotentResult(idempotency, final);
-    await resumeDeferredChecks();
-    const sha = {
-      sha: result.sha,
-      parentSha: result.parentSha,
-      session: session ?? null,
-    };
-    const deferredKinds: CheckKind[] = [];
-    let deferring = false;
-    for (const kind of CHECK_KINDS) {
-      if (deferring) {
-        deferredKinds.push(kind);
-        continue;
-      }
-      if (!(await runOrDefer(kind, sha))) {
-        deferring = true;
-        deferredKinds.push(kind);
-      }
-    }
+  /** Runs the in-request fallback for `entry` — today's path,
+   * unchanged (specification §5): resumes whatever an earlier write's
+   * checks could not finish, then runs this write's own four, and
+   * journals whatever still does not finish as one `checks-deferred`
+   * line, for a later write's own checks (or a checks run, once a
+   * queue is configured) to resume. */
+  const runChecksInRequest = async (entry: {
+    sha: string;
+    parentSha: string;
+    session: string | null;
+  }): Promise<void> => {
+    await postCommitChecks.resumePending();
+    const deferredKinds = await postCommitChecks.runFor(entry);
     if (deferredKinds.length > 0) {
       try {
         await store().appendJournalLine(
@@ -1637,9 +1202,9 @@ export function registerStateTools(
           () =>
             checksDeferredLine({
               ts: timestamp(now),
-              sha: result.sha,
-              parentSha: result.parentSha,
-              session: session ?? null,
+              sha: entry.sha,
+              parentSha: entry.parentSha,
+              session: entry.session,
               checks: deferredKinds,
             }),
         );
@@ -1648,9 +1213,45 @@ export function registerStateTools(
           (message, buildLine) => store().appendJournalLine(message, buildLine),
           "checks-deferred-append",
           err,
-          { sha: result.sha },
+          { sha: entry.sha },
         );
       }
+    }
+  };
+
+  /** `writeResult`, recorded to the idempotency ledger at once
+   * (P2-N206 criterion 1, `recordIdempotentResult`) — never held for
+   * the post-commit checks, which this request no longer waits on at
+   * all once a queue is configured (node P2-N276, criterion 1): one
+   * message is sent, naming the sha whose checks are owed, and the
+   * request returns. With no queue configured, or the send's own
+   * retries spent, the in-request fallback runs exactly as it always
+   * has (criterion 8). Every write tool but `task_cost` returns
+   * through this: a task's measured cost never moves a node's stage,
+   * so no step is ever newly offered by it and nothing it touches can
+   * make a watch or the triager's own events come true either
+   * (`task_cost` calls `recordIdempotentResult` itself). */
+  const afterWrite = async (
+    result: WriteResult,
+    extra: Record<string, unknown>,
+    session?: string,
+    idempotency?: Idempotency,
+  ): Promise<ToolResult> => {
+    const final = writeResult(result, extra);
+    await recordIdempotentResult(idempotency, final);
+    const entry = {
+      sha: result.sha,
+      parentSha: result.parentSha,
+      session: session ?? null,
+    };
+    const startedAt = Date.now();
+    const queued = await sendChecksMessage(entry);
+    logWriteStep("checks-queued", Date.now() - startedAt, {
+      sha: entry.sha,
+      deferred: !queued,
+    });
+    if (!queued) {
+      await runChecksInRequest(entry);
     }
     return final;
   };
@@ -1716,6 +1317,15 @@ export function registerStateTools(
     final: ToolResult,
   ): Promise<void> => {
     if (idempotency === undefined) return;
+    // Its own `idempotency` write-step line (node P2-N276, criterion
+    // 16): this append is itself a commit, 4 to 9 seconds of
+    // post-commit work now that the checks no longer run in the
+    // request, so the step log says what it cost.
+    const sha =
+      typeof final.structuredContent?.sha === "string"
+        ? (final.structuredContent.sha as string)
+        : undefined;
+    const startedAt = Date.now();
     try {
       await store().appendJournalLine(
         `${idempotency.tool}: idempotency key recorded`,
@@ -1734,6 +1344,8 @@ export function registerStateTools(
         "idempotency-record",
         err,
       );
+    } finally {
+      logWriteStep("idempotency", Date.now() - startedAt, { sha });
     }
   };
 
@@ -3224,9 +2836,20 @@ export function registerStateTools(
           // A stale close can itself make a step newly offered (the
           // node's open task is gone), so it gets the same fire check
           // every other write does, and the same watch check: a
-          // `task` watch narrowed to `stale` matches it too.
-          await checkFire(input.session);
-          await checkWatches(staleResult);
+          // `task` watch narrowed to `stale` matches it too. Queued,
+          // never run in this request (node P2-N276, specification
+          // §3): the queued run covers all four checks for this sha,
+          // a superset of today's two. With no queue configured, or a
+          // failed send, the fallback runs exactly the same two,
+          // directly and with no budget — today's code, unchanged.
+          const staleEntry = {
+            sha: staleResult.sha,
+            parentSha: staleResult.parentSha,
+            session: input.session ?? null,
+          };
+          if (!(await sendChecksMessage(staleEntry))) {
+            await postCommitChecks.runNow(["fire", "watch"], staleEntry);
+          }
           read = await store().read();
           if (read.state === null) {
             return toolError(
