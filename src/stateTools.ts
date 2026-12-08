@@ -113,6 +113,15 @@ import {
   type EnvelopeTask,
 } from "./model/claimEnvelope.js";
 import { migrateCriteriaFromNotes } from "./model/criteriaMigration.js";
+import {
+  blindRead,
+  classifyDecisions,
+  classifyDecisionsOfNode,
+  verificationWindow,
+  withholdDecisionRecord,
+  withholdExecuteTaskAccount,
+  type DecisionWithholding,
+} from "./model/workerAccount.js";
 import { closeDecision, updateNode } from "./model/mutations.js";
 import {
   NotFoundError,
@@ -866,6 +875,21 @@ export function registerStateTools(
       return parseReviewSettings(await store().readOrchestratorSettingsAt(sha));
     } catch {
       return DEFAULT_REVIEW_SETTINGS;
+    }
+  };
+
+  /** The journal at `sha`, for a blind read's own origin lookup
+   * (P6-N069, criterion 15): never fails the read it serves — a
+   * failed journal read answers `text: ""`, `error` naming why, read
+   * as no origin for every decision, so each one withholds fail
+   * closed (criterion 3) rather than the call failing outright. */
+  const readJournalSafely = async (
+    sha: string,
+  ): Promise<{ text: string; error?: string }> => {
+    try {
+      return { text: await store().readJournalAt(sha) };
+    } catch (err) {
+      return { text: "", error: describeError(err) };
     }
   };
 
@@ -1830,9 +1854,10 @@ export function registerStateTools(
             "Bare only: answer every node's ten fields (today's default before " +
               "P2-N081) instead of the four-field node index. Ignored with `node`.",
           ),
+        session: sessionField,
       },
     },
-    async ({ ref, node, fence, detail }) =>
+    async ({ ref, node, fence, detail, session }) =>
       run(async () => {
         const read = await store().read(ref);
         if (read.state === null) {
@@ -1882,8 +1907,13 @@ export function registerStateTools(
           // exactly as the claim itself was, so the two never disagree
           // (P6-N009, child A1).
           const verification = await verificationPullRequests(state, n, true);
+          // P6-N069, criteria 7 and 11: the window a blind read of `n`
+          // falls in, cheap and I/O-free — the settings file is read
+          // only when `n` could possibly be blind, so a node outside
+          // every verification answers exactly as before, no new read.
+          const window = verificationWindow(state, n.id);
           const reviewSettings =
-            n.kind === "check"
+            n.kind === "check" || window.length > 0
               ? await readReviewSettingsAt(read.sha)
               : undefined;
           const withholding = reviewSettings
@@ -1895,6 +1925,34 @@ export function registerStateTools(
                 read.sha,
               )
             : undefined;
+          const blind = blindRead(
+            state,
+            n.id,
+            session,
+            reviewSettings?.withholdWorkerAccount ?? false,
+          );
+          let decisions: unknown[] = state.decisions.filter(
+            (d) => d.node === n.id,
+          );
+          let tasks = state.tasks.filter((t) => t.node === n.id);
+          let journalUnreadable: string | undefined;
+          if (blind.blind) {
+            const journal = await readJournalSafely(read.sha);
+            journalUnreadable = journal.error;
+            const classified = classifyDecisionsOfNode(
+              state,
+              journal.text,
+              n.id,
+            );
+            decisions = decisions.map((d) => {
+              const decision = d as Decision;
+              const mark = classified.get(decision.id);
+              return mark?.withhold
+                ? withholdDecisionRecord(decision, mark.reason)
+                : decision;
+            });
+            tasks = tasks.map((t) => withholdExecuteTaskAccount(t));
+          }
           return ok({
             ...base,
             node: {
@@ -1907,14 +1965,18 @@ export function registerStateTools(
               neededBy: state.nodes
                 .filter((c) => c.after.includes(n.id))
                 .map((c) => c.id),
-              tasks: state.tasks.filter((t) => t.node === n.id),
-              decisions: state.decisions.filter((d) => d.node === n.id),
+              tasks,
+              decisions,
               ...(verification
                 ? { pullRequests: withholding?.pullRequests ?? verification }
                 : {}),
               ...(withholding?.criteria
                 ? { criteria: withholding.criteria }
                 : {}),
+              ...(blind.blind && blind.reason
+                ? { accountWithheld: blind.reason }
+                : {}),
+              ...(journalUnreadable !== undefined ? { journalUnreadable } : {}),
             },
           });
         }
@@ -1951,9 +2013,10 @@ export function registerStateTools(
         node: nodeId
           .optional()
           .describe("Answer only this node's own open decisions."),
+        session: sessionField,
       },
     },
-    async ({ ref, node }) =>
+    async ({ ref, node, session }) =>
       run(async () => {
         const read = await store().read(ref);
         if (read.state === null) {
@@ -1970,16 +2033,43 @@ export function registerStateTools(
         const open = state.decisions.filter(
           (d) => d.chosen === null && (node === undefined || d.node === node),
         );
-        const journalText = await store().readJournalAt(read.sha);
-        const origins = originsOfDecisions(journalText, open);
+        // P6-N069, criterion 12: the setting is read only when some
+        // open decision's own node could possibly be blind — a plan
+        // with no decision anywhere near a verification answers
+        // exactly as before, no new read.
+        const nodesInvolved = new Set(
+          open
+            .map((d) => d.node)
+            .filter((n): n is string => n !== null)
+            .filter((n) => verificationWindow(state, n).length > 0),
+        );
+        const reviewSettings =
+          nodesInvolved.size > 0
+            ? await readReviewSettingsAt(read.sha)
+            : undefined;
+        const settingOn = reviewSettings?.withholdWorkerAccount ?? false;
+        // Criterion 15: a failed journal read never fails this call —
+        // named below, and every decision classifies as unreadable,
+        // fail closed (criterion 3).
+        const journal = await readJournalSafely(read.sha);
+        const origins = originsOfDecisions(journal.text, open);
+        const classified = classifyDecisions(state, journal.text);
         const titleOf = new Map(state.nodes.map((n) => [n.id, n.title]));
         return ok({
           ref: read.ref,
           sha: read.sha,
           fetchedAt: read.fetchedAt,
+          ...(journal.error !== undefined
+            ? { journalUnreadable: journal.error }
+            : {}),
           decisions: open.map((d) => {
             const origin = origins.get(d.id) ?? { task: null, session: null };
-            return {
+            const blind =
+              d.node !== null
+                ? blindRead(state, d.node, session, settingOn)
+                : { blind: false };
+            const mark = classified.get(d.id);
+            const record: Record<string, unknown> = {
               id: d.id,
               node: d.node,
               nodeTitle: d.node === null ? null : (titleOf.get(d.node) ?? null),
@@ -1991,6 +2081,9 @@ export function registerStateTools(
               session: origin.session,
               ...(d.replaces ? { replaces: d.replaces } : {}),
             };
+            return blind.blind && mark?.withhold
+              ? withholdDecisionRecord(record, mark.reason)
+              : record;
           }),
         });
       }),
@@ -3073,6 +3166,20 @@ export function registerStateTools(
       step === "verify"
         ? await applyWithholding(state, node, verification, reviewSettings, sha)
         : undefined;
+    // P6-N069, criterion 4: on, a blind verify claim withholds the
+    // verified node's own worker-raised decisions the same way A1
+    // withholds its tasks' summaries (`withholding.extraTasks` above)
+    // — read from the journal lazily, only for a blind claim, and
+    // never failing the claim itself (criterion 15).
+    let workerRaisedDecisions: Map<string, DecisionWithholding> | undefined;
+    let journalUnreadable: string | undefined;
+    if (withholding !== undefined && node.parent !== null) {
+      const journal = await readJournalSafely(sha);
+      journalUnreadable = journal.error;
+      workerRaisedDecisions = new Map(
+        classifyDecisionsOfNode(state, journal.text, node.parent),
+      );
+    }
     // The claim's envelope (P2-N081 §2-3): everything below but `node`
     // is leaned, then reduced in a stated order only as far as the
     // answer budget still requires (never the node's own record).
@@ -3128,6 +3235,10 @@ export function registerStateTools(
       // read here, in `fixedFields`, which the envelope's own reduction
       // (`buildEnvelope` below) never touches.
       ...(withholding?.criteria ? { criteria: withholding.criteria } : {}),
+      // Criterion 15: a failed journal read never fails the claim —
+      // named here, and every decision it would have classified
+      // withholds fail closed instead (criterion 3).
+      ...(journalUnreadable !== undefined ? { journalUnreadable } : {}),
       // The higher review (P6-N009, child A2, criteria 8 and 9): a
       // check node of a parent with work children, derived here as it
       // is at the fire (`src/fire/decide.ts`'s own `isHigherReview`),
@@ -3168,6 +3279,7 @@ export function registerStateTools(
         undefined,
         outerFields,
         withholding?.extraTasks ?? [],
+        workerRaisedDecisions,
       ),
     };
   }
