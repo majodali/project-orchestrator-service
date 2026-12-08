@@ -178,6 +178,59 @@
       "Effect": "Deny",
       "Action": "sts:AssumeRole",
       "Resource": "*"
+    },
+    {
+      "Sid": "AcmCertificateRequestForTheOneDomain",
+      "Effect": "Allow",
+      "Action": "acm:RequestCertificate",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": { "acm:ValidationMethod": "DNS" },
+        "ForAllValues:StringEquals": {
+          "acm:DomainNames": ["orchestrator.collab-build.net"]
+        }
+      }
+    },
+    {
+      "Sid": "AcmCertificateLifecycle",
+      "Effect": "Allow",
+      "Action": [
+        "acm:DescribeCertificate",
+        "acm:DeleteCertificate",
+        "acm:AddTagsToCertificate",
+        "acm:ListTagsForCertificate"
+      ],
+      "Resource": "arn:aws:acm:<REGION>:<ACCOUNT_ID>:certificate/*"
+    },
+    {
+      "Sid": "Route53ChangeRecordsInTheOneHostedZone",
+      "Effect": "Allow",
+      "Action": "route53:ChangeResourceRecordSets",
+      "Resource": "arn:aws:route53:::hostedzone/REPLACE-WITH-THE-OWNERS-HOSTED-ZONE-ID",
+      "Condition": {
+        "ForAllValues:StringLike": {
+          "route53:ChangeResourceRecordSetsNormalizedRecordNames": [
+            "orchestrator.collab-build.net",
+            "_*.orchestrator.collab-build.net"
+          ]
+        },
+        "ForAllValues:StringEquals": {
+          "route53:ChangeResourceRecordSetsRecordTypes": ["A", "CNAME"]
+        }
+      }
+    },
+    {
+      "Sid": "Route53ReadsForTheCustomDomain",
+      "Effect": "Allow",
+      "Action": [
+        "route53:ListResourceRecordSets",
+        "route53:GetHostedZone",
+        "route53:GetChange"
+      ],
+      "Resource": [
+        "arn:aws:route53:::hostedzone/REPLACE-WITH-THE-OWNERS-HOSTED-ZONE-ID",
+        "arn:aws:route53:::change/*"
+      ]
     }
   ]
 }

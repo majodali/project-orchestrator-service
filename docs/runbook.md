@@ -607,6 +607,17 @@ deploy-and-smoke-test sequence (node P2-N016) repoints it to a new,
 unpromoted version on every deploy, so a page left open there can go
 stale, point at a commit that never reached `live`, or vanish mid-deploy.
 
+Once the owner's custom domain is live (node P2-N290, "Setting up the
+owner's custom domain" below), `https://orchestrator.collab-build.net`
+answers every path `$ENDPOINT` does — `/view`, `/health`,
+`/mcp/<owner>/<repo>` — at the same root, with its own TLS
+certificate. `$ENDPOINT`, the execute-api address, keeps answering
+too: nothing here, `.mcp.json`, any scheduled task, or the GitHub
+App's webhook moves to the new address on its own. Each repository's
+`.mcp.json`, this file's own `README.md` link, and the webhook URL
+move to the new address only when the owner later asks for that, each
+its own change (the node's plan, §5).
+
 Before node P2-N069, `template.yaml` routed only `GET /view`,
 `GET /view/sign-in`, `POST /view/sign-in`, `GET /view/node/{nodeId}`
 and `GET /view/task/{taskId}` at the production gateway; the view's
@@ -656,6 +667,53 @@ red and `live` stays where it was.
 To see a page change before it deploys, preview the view from fixture
 files and screenshot it locally (README.md, "Trying it locally",
 "Previewing the web view").
+
+### Setting up the owner's custom domain (node P2-N290)
+
+`DomainName` and `HostedZoneId` are `template.yaml`'s two parameters
+for this, both defaulting to `""` — unset, the stack declares no
+domain resource and nothing here changes. In order:
+
+1. Paste the new `ops-project-orchestrator-service-boundary` version
+   (O11(h) above) and make it the default version.
+2. Merge this node's pull request. The deploy it triggers creates
+   nothing new yet — `DOMAIN_NAME` and `HOSTED_ZONE_ID` are still
+   unset at that point.
+3. Read the plan diff of the next Ops apply run and approve its
+   `operations` environment (O11's apply job): the four new
+   statements (ACM and Route 53) reach the deploy role and its
+   boundary this way, never by a console paste.
+4. Set the `SERVICE_DOMAIN_NAME` and `SERVICE_HOSTED_ZONE_ID`
+   repository variables (`orchestrator.collab-build.net` and the
+   hosted zone's id) and re-run Deploy. This requests the certificate,
+   waits for CloudFormation to validate it over DNS in the named
+   hosted zone, and creates the API Gateway domain name, the root
+   mapping, and the alias record.
+5. Sign in once at `https://orchestrator.collab-build.net/view` — a
+   fresh sign-in, because the view cookie carries no `Domain`
+   attribute and so belongs to the host that set it.
+
+**Removing the domain again.** Clear both `SERVICE_DOMAIN_NAME` and
+`SERVICE_HOSTED_ZONE_ID` (the repository variables) and run Deploy:
+`HasDomain` goes false, and CloudFormation deletes the alias record,
+the API mapping, the domain name, and the certificate, in that
+dependency order — the stack returns to the execute-api address alone,
+and nothing else in it changes.
+
+**If the first domain deploy does not finish.** The certificate's DNS
+validation is the one step in this that can wait on something outside
+AWS (the owner's own DNS, if the hosted zone is not already fully
+delegated) — a stack can sit `UPDATE_IN_PROGRESS` for that. Clearing
+the two variables and running Deploy again does **not** recover this:
+the deploy role holds no `cloudformation:CancelUpdateStack` and none
+of the fourteen `cloudformation:*` actions it does hold run against a
+stack CloudFormation already considers mid-update, so `sam deploy`
+itself is refused until that update ends. Cancel the stack update by
+hand first — AWS console → **CloudFormation** → the
+`project-orchestrator-service` stack → **Stack actions** → **Cancel
+update** — with the owner's own console credentials, the same way
+O11's boundary pastes are the owner's own; only then clear the two
+variables and run Deploy.
 
 ### O-view-1 — mint the view token and store it
 
@@ -1602,6 +1660,17 @@ D243 and D204 contemplated, and in line with the plan's own
 expectation of "cents per month at this volume" above: almost all of
 it is the state file's own size held for 30 days, not request volume.
 
+**The owner's custom domain (node P2-N290), recorded whichever way it
+falls (RU-019).** A regional API Gateway custom domain, a
+DNS-validated ACM certificate, and one Route 53 alias record are each
+free — AWS charges nothing for any of the three. The expected figure
+is **$0.00/month**, against the one-time, pre-existing cost of the
+hosted zone itself (which the owner already pays, with or without this
+node, and which this node adds no record to beyond the one alias
+above). Confirm against Cost Explorer after a full billing period with
+the domain live, the same way the table above is itself an estimate
+rather than a measured figure.
+
 **What `plan_read` at a `ref` means, under C4.** Git stays **the
 record**: the durable, readable copy of the held state, no longer its
 authority (D244). Rule 5 of the plan
@@ -2470,6 +2539,59 @@ that prefix, so the deploy roles' own `iam:` reach never includes them
       "Effect": "Deny",
       "Action": "sts:AssumeRole",
       "Resource": "*"
+    },
+    {
+      "Sid": "AcmCertificateRequestForTheOneDomain",
+      "Effect": "Allow",
+      "Action": "acm:RequestCertificate",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": { "acm:ValidationMethod": "DNS" },
+        "ForAllValues:StringEquals": {
+          "acm:DomainNames": ["orchestrator.collab-build.net"]
+        }
+      }
+    },
+    {
+      "Sid": "AcmCertificateLifecycle",
+      "Effect": "Allow",
+      "Action": [
+        "acm:DescribeCertificate",
+        "acm:DeleteCertificate",
+        "acm:AddTagsToCertificate",
+        "acm:ListTagsForCertificate"
+      ],
+      "Resource": "arn:aws:acm:<REGION>:<ACCOUNT_ID>:certificate/*"
+    },
+    {
+      "Sid": "Route53ChangeRecordsInTheOneHostedZone",
+      "Effect": "Allow",
+      "Action": "route53:ChangeResourceRecordSets",
+      "Resource": "arn:aws:route53:::hostedzone/REPLACE-WITH-THE-OWNERS-HOSTED-ZONE-ID",
+      "Condition": {
+        "ForAllValues:StringLike": {
+          "route53:ChangeResourceRecordSetsNormalizedRecordNames": [
+            "orchestrator.collab-build.net",
+            "_*.orchestrator.collab-build.net"
+          ]
+        },
+        "ForAllValues:StringEquals": {
+          "route53:ChangeResourceRecordSetsRecordTypes": ["A", "CNAME"]
+        }
+      }
+    },
+    {
+      "Sid": "Route53ReadsForTheCustomDomain",
+      "Effect": "Allow",
+      "Action": [
+        "route53:ListResourceRecordSets",
+        "route53:GetHostedZone",
+        "route53:GetChange"
+      ],
+      "Resource": [
+        "arn:aws:route53:::hostedzone/REPLACE-WITH-THE-OWNERS-HOSTED-ZONE-ID",
+        "arn:aws:route53:::change/*"
+      ]
     }
   ]
 }
@@ -2731,6 +2853,43 @@ four deploy-role documents without erroring; its `apply` job waits for
 a review in the `operations` environment rather than running
 immediately. C1b (P2-N233) is the node that runs this for the first
 time and records what it shows.
+
+### h. Paste a new boundary version (node P2-N290, and any later widening)
+
+The operations role cannot version the boundary policy itself —
+`ops/iam/operations-role.policy.json` denies it `iam:CreatePolicyVersion`,
+`iam:SetDefaultPolicyVersion`, `iam:DeletePolicyVersion`, and
+`iam:DeletePolicy` on `policy/ops-project-orchestrator-service-boundary`
+— so widening the boundary for a node that needs it is a bootstrap
+step the owner does by hand, the same way (a) above was:
+
+1. AWS console → **IAM** → **Policies** → search
+   `ops-project-orchestrator-service-boundary` → open it.
+2. **Policy versions** tab → **Create version** → **JSON** tab.
+3. Paste `ops/iam/operations-boundary.policy.json` as it stands on
+   `main` after the node's pull request merges, with your account ID
+   substituted for every `<ACCOUNT_ID>` — **and, for this node, the
+   literal `REPLACE-WITH-THE-OWNERS-HOSTED-ZONE-ID` in
+   `Route53ChangeRecordsInTheOneHostedZone`'s and
+   `Route53ReadsForTheCustomDomain`'s `Resource` substituted for the
+   real Route 53 hosted zone id for `orchestrator.collab-build.net`.**
+   No session that worked on this node held AWS credentials to look
+   that id up; `ops/iam/deploy-role.policy.json` carries the same
+   placeholder and needs the same substitution before Ops apply is
+   asked to apply it.
+4. **Set as default version** → **Create version**.
+5. Delete the previous version once the new one has been confirmed
+   working, so the policy does not accumulate versions toward IAM's
+   per-policy version limit (five).
+
+Node P2-N290 is the first node to need this: it widens the boundary
+with the same four ACM / Route 53 statements (§2 of
+[its specification](https://github.com/majodali/project-orchestrator/blob/main/docs/specs/p2-n290-owner-domain.md))
+that `ops/iam/deploy-role.policy.json` gains, before that node's pull
+request is merged (the plan's order of operations, step 1) — otherwise
+the deploy role's own widened statements grant nothing the boundary
+does not also allow, and the first domain deploy's `CreateChangeSet`
+fails on a boundary violation rather than creating the domain.
 
 ## A throwaway role for the containment check: owner action O12 (node P2-N223, C1b)
 

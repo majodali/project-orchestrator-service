@@ -168,6 +168,22 @@ Read this before applying it, so the blast radius is visible:
 - `template.yaml` and `scripts/deploy.sh` on this branch
   (`p2-n016-deploy-prerequisites`, based on `p2-n015-alias-aware-lease-table`),
   read resource by resource.
+- Read again 2026-12-08 (node P2-N290, the owner's custom domain):
+  - AWS Service Authorization Reference, AWS Certificate Manager —
+    <https://docs.aws.amazon.com/service-authorization/latest/reference/list_awscertificatemanager.html>
+    (`RequestCertificate`'s own lack of a resource type; its
+    `ValidationMethod` and `DomainNames` condition keys)
+  - AWS Service Authorization Reference, Amazon Route 53 —
+    <https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonroute53.html>
+    (each action's required resource type; `GetChange`'s own `change`
+    type)
+  - Route 53 Developer Guide, "Specifying conditions in a policy" —
+    <https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/specifying-conditions-route53.html>
+    (the three `ChangeResourceRecordSets`-only condition keys, their
+    `ForAllValues:` operator, and the lowercase/uppercase value rules)
+  - CloudFormation Template Reference, `AWS::CertificateManager::Certificate`
+    and `AWS::ApiGatewayV2::DomainName` (the automatic DNS validation
+    this template relies on, and the alias-target properties)
 
 ## The policy
 
@@ -435,6 +451,59 @@ in.
         "arn:aws:secretsmanager:<REGION>:<ACCOUNT_ID>:secret:project-orchestrator-service/mcp-auth-token-*",
         "arn:aws:secretsmanager:<REGION>:<ACCOUNT_ID>:secret:project-orchestrator-service/github-app-private-key-*",
         "arn:aws:secretsmanager:<REGION>:<ACCOUNT_ID>:secret:project-orchestrator-service/view-token-*"
+      ]
+    },
+    {
+      "Sid": "AcmCertificateRequestForTheOneDomain",
+      "Effect": "Allow",
+      "Action": "acm:RequestCertificate",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": { "acm:ValidationMethod": "DNS" },
+        "ForAllValues:StringEquals": {
+          "acm:DomainNames": ["orchestrator.collab-build.net"]
+        }
+      }
+    },
+    {
+      "Sid": "AcmCertificateLifecycle",
+      "Effect": "Allow",
+      "Action": [
+        "acm:DescribeCertificate",
+        "acm:DeleteCertificate",
+        "acm:AddTagsToCertificate",
+        "acm:ListTagsForCertificate"
+      ],
+      "Resource": "arn:aws:acm:<REGION>:<ACCOUNT_ID>:certificate/*"
+    },
+    {
+      "Sid": "Route53ChangeRecordsInTheOneHostedZone",
+      "Effect": "Allow",
+      "Action": "route53:ChangeResourceRecordSets",
+      "Resource": "arn:aws:route53:::hostedzone/REPLACE-WITH-THE-OWNERS-HOSTED-ZONE-ID",
+      "Condition": {
+        "ForAllValues:StringLike": {
+          "route53:ChangeResourceRecordSetsNormalizedRecordNames": [
+            "orchestrator.collab-build.net",
+            "_*.orchestrator.collab-build.net"
+          ]
+        },
+        "ForAllValues:StringEquals": {
+          "route53:ChangeResourceRecordSetsRecordTypes": ["A", "CNAME"]
+        }
+      }
+    },
+    {
+      "Sid": "Route53ReadsForTheCustomDomain",
+      "Effect": "Allow",
+      "Action": [
+        "route53:ListResourceRecordSets",
+        "route53:GetHostedZone",
+        "route53:GetChange"
+      ],
+      "Resource": [
+        "arn:aws:route53:::hostedzone/REPLACE-WITH-THE-OWNERS-HOSTED-ZONE-ID",
+        "arn:aws:route53:::change/*"
       ]
     }
   ]
@@ -981,6 +1050,77 @@ procedure creates (`project-orchestrator-service/view-token-2026-11`
 and so on). No other statement changes: the view adds route keys to
 the existing HTTP API, which `ApiGatewayV2AuthoringHasNoResourceLevelPermissions`
 already covers, and no new resource type.
+
+### `AcmCertificateRequestForTheOneDomain`, `AcmCertificateLifecycle`, `Route53ChangeRecordsInTheOneHostedZone`, `Route53ReadsForTheCustomDomain` — the owner's custom domain (node P2-N290)
+
+Four statements, not two, because a statement carries one `Resource`
+element and the plan's two grants ("ACM" and "Route 53") each cover
+actions that do not share one resource shape. Per the AWS Service
+Authorization Reference (read 2026-12-08):
+
+- **`acm:RequestCertificate`**
+  (<https://docs.aws.amazon.com/service-authorization/latest/reference/list_awscertificatemanager.html>)
+  has **no resource type at all** — `Resource` must be `"*"`, not
+  something this statement may narrow. It supports the
+  `acm:ValidationMethod` (String) and `acm:DomainNames`
+  (ArrayOfString) condition keys, which this statement uses to pin the
+  call to a DNS-validated request for exactly
+  `orchestrator.collab-build.net`.
+- **`acm:DescribeCertificate`, `DeleteCertificate`,
+  `AddTagsToCertificate`, `ListTagsForCertificate`** each require the
+  `certificate` resource type
+  (`arn:aws:acm:${Region}:${Account}:certificate/${CertificateId}`) —
+  a separate statement from the request above because the certificate
+  id does not exist before the request succeeds.
+- **`route53:ChangeResourceRecordSetsNormalizedRecordNames`,
+  `...RecordTypes`, and `...Actions`** are multi-valued condition keys
+  belonging to `route53:ChangeResourceRecordSets` alone (Route 53's
+  "Specifying conditions in a policy" page,
+  <https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/specifying-conditions-route53.html>,
+  and the Amazon Route 53 actions table,
+  <https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonroute53.html>,
+  both read 2026-12-08), so each takes a `ForAllValues:` operator — a
+  record name must be lowercase with no trailing dot, a type and an
+  action must be uppercase. `route53:ChangeResourceRecordSetsActions`
+  is deliberately left off this statement: which of `CREATE`,
+  `UPSERT`, and `DELETE` CloudFormation actually issues for the
+  certificate's DNS-validation record has not been read anywhere this
+  session could check, and a guessed condition would fail the deploy
+  rather than contain one — a tightening for later, once that read is
+  done.
+- **`route53:ChangeResourceRecordSets`, `ListResourceRecordSets`, and
+  `GetHostedZone`** each require the `hostedzone` resource type;
+  **`route53:GetChange`** requires `change` instead (the only resource
+  type it takes), so it shares a statement with the two reads above it
+  rather than with the change action, which cannot take that resource
+  type. No API Gateway statement is added for the domain name or the
+  mapping: `ApiGatewayV2AuthoringHasNoResourceLevelPermissions` above
+  already allows `apigateway:POST|GET|PATCH|DELETE` on `"*"`, which
+  covers `AWS::ApiGatewayV2::DomainName` and `::ApiMapping` the same
+  way it already covers every other `AWS::ApiGatewayV2::*` resource in
+  this policy; `apigateway:PUT`, which this production role does not
+  hold, is needed for neither.
+
+**What this session could not fill in.** `Route53ChangeRecordsInTheOneHostedZone`'s
+and `Route53ReadsForTheCustomDomain`'s `Resource` ARNs carry the
+literal
+`REPLACE-WITH-THE-OWNERS-HOSTED-ZONE-ID` where the real Route 53
+hosted zone id for `orchestrator.collab-build.net` belongs. The
+owner's note for this node says only that the zone exists in their
+Route 53 and is registered; no plan, specification, or node note this
+session could read ever states the zone's id, and no session
+dispatched to build this holds AWS credentials to look it up (the same
+limit the OIDC trust-policy section below states for the trust
+policy). This is **not** one of `ops-apply.sh`'s `<REGION>` /
+`<ACCOUNT_ID>` placeholders — D714 puts this domain's own literals
+directly in the file, not behind a third `render()` substitution — so
+the placeholder above must be replaced by hand, in this file and in
+`ops/iam/operations-boundary.policy.json`'s matching copy, before
+either is applied. Left unreplaced, the two Route 53 statements grant
+nothing (no hosted zone matches that id), which fails the first domain
+deploy closed rather than silently granting the wrong zone's records —
+but it does mean this node's pull request cannot go further than this
+pending the owner's answer (see this task's `asks`).
 
 ### `ReadFireTokens` — not a deploy-role statement, and why this document still names it (node P2-N049, design 6)
 

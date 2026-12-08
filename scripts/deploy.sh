@@ -73,6 +73,15 @@
 #                    template.yaml's ResettableProjects parameter
 #                    defaults to the same empty value this script
 #                    passes when it is unset.
+#   DOMAIN_NAME      The owner's custom domain (node P2-N290), e.g.
+#                    orchestrator.collab-build.net. Optional, like
+#                    HELD_STATE above: unset means the stack declares no
+#                    domain resource and the execute-api address alone
+#                    keeps answering. Neither this nor HOSTED_ZONE_ID is
+#                    a secret.
+#   HOSTED_ZONE_ID   The Route 53 hosted zone id that hosts DOMAIN_NAME
+#                    (node P2-N290). Optional, like DOMAIN_NAME: unset
+#                    means no domain resource.
 
 set -euo pipefail
 
@@ -120,6 +129,20 @@ fi
 RESETTABLE_PROJECTS_OVERRIDE=()
 if [ -n "${RESETTABLE_PROJECTS:-}" ]; then
   RESETTABLE_PROJECTS_OVERRIDE=("ResettableProjects=${RESETTABLE_PROJECTS}")
+fi
+
+# node P2-N290 — same "sam deploy --parameter-overrides" shorthand
+# refuses an empty value, so an unset or empty DOMAIN_NAME /
+# HOSTED_ZONE_ID must omit the override entirely; template.yaml's own
+# defaults ("") then apply, leaving the HasDomain condition false.
+DOMAIN_NAME_OVERRIDE=()
+if [ -n "${DOMAIN_NAME:-}" ]; then
+  DOMAIN_NAME_OVERRIDE=("DomainName=${DOMAIN_NAME}")
+fi
+
+HOSTED_ZONE_ID_OVERRIDE=()
+if [ -n "${HOSTED_ZONE_ID:-}" ]; then
+  HOSTED_ZONE_ID_OVERRIDE=("HostedZoneId=${HOSTED_ZONE_ID}")
 fi
 
 STACK_NAME="${STACK_NAME:-project-orchestrator-service}"
@@ -222,7 +245,9 @@ sam deploy \
     ${VIEW_TOKEN_OVERRIDE[@]+"${VIEW_TOKEN_OVERRIDE[@]}"} \
     ${PREVIEW_DEPLOYS_OVERRIDE[@]+"${PREVIEW_DEPLOYS_OVERRIDE[@]}"} \
     ${HELD_STATE_OVERRIDE[@]+"${HELD_STATE_OVERRIDE[@]}"} \
-    ${RESETTABLE_PROJECTS_OVERRIDE[@]+"${RESETTABLE_PROJECTS_OVERRIDE[@]}"}
+    ${RESETTABLE_PROJECTS_OVERRIDE[@]+"${RESETTABLE_PROJECTS_OVERRIDE[@]}"} \
+    ${DOMAIN_NAME_OVERRIDE[@]+"${DOMAIN_NAME_OVERRIDE[@]}"} \
+    ${HOSTED_ZONE_ID_OVERRIDE[@]+"${HOSTED_ZONE_ID_OVERRIDE[@]}"}
 
 echo
 echo "== Endpoint =="

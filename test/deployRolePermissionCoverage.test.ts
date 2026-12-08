@@ -92,6 +92,23 @@ const COVERED_RESOURCE_TYPES: Record<
     production: "ApiGatewayV2AuthoringHasNoResourceLevelPermissions",
     preview: "ApiGatewayV2AuthoringHasNoResourceLevelPermissions",
   },
+  // node P2-N290 — the owner's custom domain.
+  "AWS::CertificateManager::Certificate": {
+    production: "AcmCertificateRequestForTheOneDomain",
+    preview: "AcmIsNotThePreviewStacks",
+  },
+  "AWS::Route53::RecordSet": {
+    production: "Route53ChangeRecordsInTheOneHostedZone",
+    preview: "Route53IsNotThePreviewStacks",
+  },
+  "AWS::ApiGatewayV2::DomainName": {
+    production: "ApiGatewayV2AuthoringHasNoResourceLevelPermissions",
+    preview: "ApiGatewayCustomDomainsAreNotThePreviewStacks",
+  },
+  "AWS::ApiGatewayV2::ApiMapping": {
+    production: "ApiGatewayV2AuthoringHasNoResourceLevelPermissions",
+    preview: "ApiGatewayCustomDomainsAreNotThePreviewStacks",
+  },
 };
 
 /** Every resource type template.yaml's `Resources:` block declares,
