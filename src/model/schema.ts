@@ -851,6 +851,15 @@ const improvementCauseField = z
  * line. */
 export const IMPROVEMENT_CAUSE_REASON_MAX_CHARS = 200;
 
+/** A flow's own id, the record's key (P5-N101, child 7, criterion
+ * 14): the same shape as `FENCE_NAME` and a cause slug, a different
+ * domain. Written only by `flow_set`. Declared ahead of
+ * `improvementEntrySchema`, which cites it for `flow`. */
+export const FLOW_ID = /^[a-z0-9][a-z0-9-]{1,47}$/;
+export const flowIdField = z
+  .string()
+  .regex(FLOW_ID, "a flow id, lowercase and hyphenated");
+
 /** Whether an entry is about the orchestrator itself rather than the
  * hosted project's own product (P5-N101, child 10, criterion 16):
  * absent reads as the project's own, so no entry written before this
@@ -886,8 +895,11 @@ export type ImprovementFrom = z.infer<typeof improvementFromSchema>;
  * the cause repeats or one of them stopped a task. `about` and `from`
  * (P5-N101, child 10, criterion 16): `about` names what the entry
  * concerns; `from`, present only on a copy routed here from another
- * project, names where it came from. The flow a departure belongs to
- * is a later child's own field. */
+ * project, names where it came from. `flow` (P5-N101, child 7,
+ * criterion 14): the flow this entry is a departure of, when it is
+ * one — a departure the service cannot see for itself (a session's
+ * reading, the owner's searching), recorded by hand and counted
+ * against that flow's adherence. */
 export const improvementEntrySchema = z
   .object({
     id: z.string().regex(/^IE-\d+$/, "an improvement entry identifier, IE-<n>"),
@@ -905,6 +917,7 @@ export const improvementEntrySchema = z
     node: nodeId.optional(),
     about: improvementAboutSchema.optional(),
     from: improvementFromSchema.optional(),
+    flow: flowIdField.optional(),
   })
   .strict();
 export type ImprovementEntry = z.infer<typeof improvementEntrySchema>;
@@ -913,6 +926,56 @@ export type ImprovementEntry = z.infer<typeof improvementEntrySchema>;
  * (P5-N111, criterion 7; invariant 18): never an error, and no entry
  * is refused for want of room — a refused notice is a lost notice. */
 export const IMPROVEMENT_WARN_AT = 200;
+
+/** At most this many ordered steps a flow's record names (criterion
+ * 14): a generous bound, never reached by any of D606's four. */
+export const FLOW_STEPS_MAX = 20;
+
+const flowStepNameField = z.string().min(1).max(80);
+
+/** A flow's name, the owner's own words (criterion 14): the same
+ * two-words rule `lineSchema`'s own `name` takes, so a flow reads as a
+ * named process rather than a single word. */
+const flowNameField = z
+  .string()
+  .min(1)
+  .max(80)
+  .superRefine((value, ctx) => {
+    if (wordCount(value) < 2) {
+      ctx.addIssue({ code: "custom", message: "a name is at least two words" });
+    }
+  });
+
+/** A flow's three bounds (criterion 14): `maxSteps` and `maxMinutes`
+ * are what the service checks a run against; `needsAtHand` is what
+ * the actor must have without searching for it — the service cannot
+ * see a session's reading or the owner's searching, so this is read
+ * by a person, never checked by the service itself (the plan, "5.
+ * Ideal flows, and confirming an improvement"). */
+export const flowBoundsSchema = z
+  .object({
+    maxSteps: z.number().int().positive(),
+    maxMinutes: z.number().int().positive(),
+    needsAtHand: z.string().min(1).max(400),
+  })
+  .strict();
+export type FlowBounds = z.infer<typeof flowBoundsSchema>;
+
+/** One flow record, set by `flow_set` (P5-N101, child 7, criterion
+ * 14): a name, the ordered steps, and the bounds. The steps are shown
+ * to a person reading the flow; the service's own run detection (see
+ * `src/model/flows.ts`) is fixed to the small set of flow ids it knows
+ * how to read off the journal and the plan, named there — a flow id
+ * outside that set is recorded but answers with a reason instead of a
+ * figure, never guessed at from `steps`' own text. */
+export const flowSchema = z
+  .object({
+    name: flowNameField,
+    steps: z.array(flowStepNameField).min(1).max(FLOW_STEPS_MAX),
+    bounds: flowBoundsSchema,
+  })
+  .strict();
+export type Flow = z.infer<typeof flowSchema>;
 
 export const stateSchema = z.object({
   schema: z.literal(SCHEMA_VERSION),
@@ -952,6 +1015,12 @@ export const stateSchema = z.object({
    * itself. Absent until the first `improvement_add`, as `highlights`
    * is. Holds open entries only; closing one is a later child's work. */
   improvements: z.array(improvementEntrySchema).optional(),
+  /** A named, ideal process, each a name, ordered steps and bounds
+   * (P5-N101, child 7, criterion 14): the service reports how the real
+   * flow departs from it. A key is a flow id, `FLOW_ID`. Written only
+   * by `flow_set`; nothing removes a key. Absent until the first call,
+   * as `highlights` is. */
+  flows: z.record(flowIdField, flowSchema).optional(),
 });
 export type State = z.infer<typeof stateSchema>;
 

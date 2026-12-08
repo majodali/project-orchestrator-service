@@ -15,6 +15,7 @@ import {
   assertFenceAssignable,
 } from "./fences.js";
 import { boundAcceptanceOutput } from "./acceptanceOutput.js";
+import { requireFlowExists } from "./flows.js";
 import {
   renderReviewFile,
   reviewFilePath,
@@ -2063,6 +2064,11 @@ export interface ImprovementInput {
   /** Present only on a copy routed in from another project's own list
    * (criterion 16): names that project and the entry it came from. */
   from?: ImprovementFrom;
+  /** The flow this entry is a departure of (P5-N101, child 7,
+   * criterion 14): a departure the service cannot see for itself,
+   * recorded by hand and counted against that flow's adherence.
+   * Refused, naming the id, when the state holds no such flow. */
+  flow?: string;
 }
 
 /**
@@ -2078,6 +2084,9 @@ export function addImprovementEntry(
   input: ImprovementInput,
   at: string,
 ): { entry: ImprovementEntry; event: WriteEvent } {
+  if (input.flow !== undefined) {
+    requireFlowExists(state, input.flow);
+  }
   const entry: ImprovementEntry = {
     id: nextImprovementId(state),
     at,
@@ -2087,6 +2096,7 @@ export function addImprovementEntry(
     text: input.text,
     ...(input.about !== undefined ? { about: input.about } : {}),
     ...(input.from !== undefined ? { from: input.from } : {}),
+    ...(input.flow !== undefined ? { flow: input.flow } : {}),
   };
   state.improvements = [...(state.improvements ?? []), entry];
   return {
