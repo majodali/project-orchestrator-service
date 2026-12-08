@@ -109,6 +109,11 @@ export interface NodeUpdateInput {
    * only the owner's instruction or the view — a session under a
    * task may only raise the bar. Not part of the node's scope. */
   mergeRule?: Node["mergeRule"] | null;
+  /** The `execute` step's own estimate, in whole minutes, or null to
+   * clear it (P2-N271, specification §3): advisory, like `budget` and
+   * `mergeRule`, so not part of the node's scope. Set under an open
+   * task or the owner's instruction; the later value always stands. */
+  estimateMinutes?: number | null;
   /** The path a document will have once the pull request of `task`
    * merges. The node's path is cleared now, so that the pull request
    * may move the file; the new path is set when the task's node is
@@ -425,6 +430,11 @@ export function updateNode(
     }
     changes.push(`mergeRule ${input.mergeRule ?? "cleared"}`);
     n.mergeRule = input.mergeRule === null ? undefined : input.mergeRule;
+  }
+  if (input.estimateMinutes !== undefined) {
+    changes.push(`estimateMinutes ${input.estimateMinutes ?? "cleared"}`);
+    n.estimateMinutes =
+      input.estimateMinutes === null ? undefined : input.estimateMinutes;
   }
   for (const kind of ["plan", "spec"] as const) {
     const path = input.docs?.[kind];

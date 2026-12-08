@@ -15,8 +15,16 @@
  * queue consumer, a second event source in template.yaml — one
  * function, one exported handler, so `handler` here dispatches by the
  * event's own shape: an SQS event (`Records` whose `eventSource` is
- * `aws:sqs`) goes to the mirror consumer; anything else goes to the
- * same Hono app as before this node.
+ * `aws:sqs`) goes to the mirror consumer or the checks runner,
+ * depending on what each record's own body carries; anything else
+ * goes to the same Hono app as before this node.
+ *
+ * node P2-N276: a `kind: "checks"` record (`src/checks/queue.ts`'s own
+ * send) goes to the checks runner (`src/checks/consumer.ts`); every
+ * other `aws:sqs` record goes to today's mirror path, called with
+ * those records only, so a checks-only event needs no mirror
+ * dependency configured and a mirror-only event needs no checks queue
+ * configured either.
  */
 
 import { handle } from "hono/aws-lambda";
@@ -27,6 +35,13 @@ import { getDefaultMirrorDeps } from "./heldState/defaultMirror.js";
 import { processMirrorBatch } from "./heldState/mirror.js";
 import type { MirrorBatchResult, MirrorRecord } from "./heldState/mirror.js";
 import { logServiceError } from "./model/writeLog.js";
+import { defaultPostCommitChecksDeps } from "./checks/default.js";
+import {
+  isChecksMessageBody,
+  processChecksBatch,
+  type ChecksBatchResult,
+  type ChecksRecord,
+} from "./checks/consumer.js";
 
 const httpHandler = handle(createApp());
 
@@ -51,8 +66,10 @@ function isSqsEvent(event: LambdaEvent | SqsEvent): event is SqsEvent {
   );
 }
 
-async function handleMirrorEvent(event: SqsEvent): Promise<MirrorBatchResult> {
-  const records: MirrorRecord[] = event.Records.map((r) => ({
+async function handleMirrorEvent(
+  records: SqsEventRecord[],
+): Promise<MirrorBatchResult> {
+  const mirrorRecords: MirrorRecord[] = records.map((r) => ({
     messageId: r.messageId,
     receiptHandle: r.receiptHandle,
     body: r.body,
@@ -70,10 +87,62 @@ async function handleMirrorEvent(event: SqsEvent): Promise<MirrorBatchResult> {
       ),
     );
     return {
-      batchItemFailures: records.map((r) => ({ itemIdentifier: r.messageId })),
+      batchItemFailures: mirrorRecords.map((r) => ({
+        itemIdentifier: r.messageId,
+      })),
     };
   }
-  return processMirrorBatch(records, deps);
+  return processMirrorBatch(mirrorRecords, deps);
+}
+
+function handleChecksEvent(
+  records: SqsEventRecord[],
+  context?: LambdaContext,
+): Promise<ChecksBatchResult> {
+  const checksRecords: ChecksRecord[] = records.map((r) => ({
+    messageId: r.messageId,
+    body: r.body,
+    receiveCount: Number(r.attributes?.ApproximateReceiveCount ?? "1"),
+  }));
+  const now = () => new Date();
+  return processChecksBatch(checksRecords, {
+    depsFor: (project, getRemainingTimeMs) =>
+      defaultPostCommitChecksDeps(project, now, getRemainingTimeMs),
+    now,
+    getRemainingTimeMs: context
+      ? () => context.getRemainingTimeInMillis()
+      : () => Number.POSITIVE_INFINITY,
+    requestId: context?.awsRequestId,
+  });
+}
+
+async function handleSqsEvent(
+  event: SqsEvent,
+  context?: LambdaContext,
+): Promise<MirrorBatchResult | ChecksBatchResult> {
+  const checksRecords: SqsEventRecord[] = [];
+  const mirrorRecords: SqsEventRecord[] = [];
+  for (const record of event.Records) {
+    if (isChecksMessageBody(record.body)) {
+      checksRecords.push(record);
+    } else {
+      mirrorRecords.push(record);
+    }
+  }
+  const [checksResult, mirrorResult] = await Promise.all([
+    checksRecords.length > 0
+      ? handleChecksEvent(checksRecords, context)
+      : Promise.resolve<ChecksBatchResult>({ batchItemFailures: [] }),
+    mirrorRecords.length > 0
+      ? handleMirrorEvent(mirrorRecords)
+      : Promise.resolve<MirrorBatchResult>({ batchItemFailures: [] }),
+  ]);
+  return {
+    batchItemFailures: [
+      ...checksResult.batchItemFailures,
+      ...mirrorResult.batchItemFailures,
+    ],
+  };
 }
 
 export async function handler(
@@ -81,7 +150,7 @@ export async function handler(
   context?: LambdaContext,
 ) {
   if (isSqsEvent(event)) {
-    return handleMirrorEvent(event);
+    return handleSqsEvent(event, context);
   }
   return httpHandler(event, context);
 }

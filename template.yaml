@@ -449,6 +449,19 @@ Resources:
           HELD_STATE: !Ref HeldState
           HELD_STATE_TABLE_NAME: !Ref HeldStateTable
           HELD_STATE_QUEUE_URL: !Ref HeldStateMirrorQueue
+          # The post-commit checks' own queue (node P2-N276): the same
+          # queue as the mirror's, not a second resource — a committed
+          # write's checks message and the mirror's own version
+          # message are told apart by the message body's own `kind`
+          # (src/lambda.ts), not by the queue they arrive on. The
+          # execution role's existing `ReadWriteMirrorQueue` statement
+          # already names this queue's ARN, so no new IAM statement is
+          # needed, and no new queue is created either: the deploy
+          # role's queue-management statement is scoped to
+          # `project-orchestrator-service-HeldStateMirror*`
+          # (ops/iam/deploy-role.policy.json), which only this queue's
+          # name matches.
+          CHECKS_QUEUE_URL: !Ref HeldStateMirrorQueue
       # The fire check's own Secrets Manager read (P2-N048, design 6;
       # owner action O3, node P2-N049): a fire token cannot follow the
       # three dynamic references above, because regenerating one in

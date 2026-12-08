@@ -1624,6 +1624,115 @@ describe("the quiet-task badge (P2-N211, criterion 3)", () => {
   });
 });
 
+describe("an open task's deadline row (P2-N272, criterion 1)", () => {
+  const TASK_LIVENESS_SETTINGS = {
+    taskLiveness: {
+      enabled: true,
+      defaultEstimateMinutes: 30,
+      estimateFactor: 2,
+      minQuietMinutes: 20,
+      etaGraceMinutes: 10,
+      minReportMinutes: 5,
+    },
+  };
+
+  function stateWithOpenTask(
+    partial: Partial<ReturnType<typeof task>> = {},
+  ): ReturnType<typeof sampleState> {
+    const state = sampleState();
+    state.tasks.push(
+      task({
+        id: "T900",
+        node: "P1-N004",
+        step: "execute",
+        status: "open",
+        session: "session_abc",
+        opened: "2026-10-30T11:00:00Z",
+        closed: null,
+        ...partial,
+      }),
+    );
+    return state;
+  }
+
+  it("shows the last activity, the progress note, the ETA and the deadline, beside the quiet badge (criteria 1 and 3)", async () => {
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(
+      SHA_A,
+      "orchestration/state.json",
+      stateJson(
+        stateWithOpenTask({
+          lastUpdate: {
+            at: "2026-10-30T11:50:00Z",
+            note: "Making progress.",
+            etaAt: "2026-10-30T13:00:00Z",
+          },
+        }),
+      ),
+    );
+    repo.setFile(
+      SHA_A,
+      "orchestration/orchestrator.json",
+      JSON.stringify(TASK_LIVENESS_SETTINGS),
+    );
+    repo.setFile(
+      SHA_A,
+      journalPathFor(NOW),
+      JSON.stringify({
+        ts: "2026-10-30T11:30:00Z",
+        event: "task-quiet-raised",
+        task: "T900",
+        node: "P1-N004",
+        step: "execute",
+        session: "session_abc",
+        minutesQuiet: 60,
+      }),
+    );
+    const { html } = await get(appOver(repo), panelPath("P1-N004"));
+    expect(html).toContain("data-quiet-badge");
+    expect(html).toContain("data-task-deadline");
+    expect(html).toContain('data-deadline-from="eta"');
+    expect(html).toContain('data-deadline-at="2026-10-30T13:10:00Z"');
+    expect(html).toContain("Last activity 10 minutes ago.");
+    expect(html).toContain("Making progress.");
+    expect(html).toContain("ETA 2026-10-30T13:00:00Z.");
+    expect(html).toContain("Deadline 2026-10-30T13:10:00Z (eta).");
+  });
+
+  it("shows the deadline without an empty marker for a task with no lastUpdate (criterion 4)", async () => {
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(
+      SHA_A,
+      "orchestration/state.json",
+      stateJson(stateWithOpenTask()),
+    );
+    const { html } = await get(appOver(repo), panelPath("P1-N004"));
+    expect(html).toContain("data-task-deadline");
+    expect(html).toContain('data-deadline-from="cap"');
+    expect(html).toContain("Deadline 2026-10-31T11:00:00Z (cap).");
+    expect(html).not.toContain("ETA");
+    expect(html).not.toContain("undefined");
+  });
+
+  it("shows no deadline row, and does not break the page, for an open task with no clock (criterion 4)", async () => {
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(
+      SHA_A,
+      "orchestration/state.json",
+      stateJson(
+        stateWithOpenTask({ step: "specify", role: "planner", opened: null }),
+      ),
+    );
+    const { res, html } = await get(appOver(repo), panelPath("P1-N004"));
+    expect(res.status).toBe(200);
+    expect(html).toContain('data-task="T900"');
+    expect(html).not.toContain('data-task-deadline-for="T900"');
+  });
+});
+
 describe("a project decision with no node", () => {
   it("does not appear on any node's panel", async () => {
     const state = sampleState();

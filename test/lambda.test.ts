@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   APIGatewayProxyEventV2,
   APIGatewayProxyResult,
@@ -169,6 +169,91 @@ describe("Lambda handler against an SQS event (the mirror consumer, node P2-N190
     });
     expect(result).toEqual({
       batchItemFailures: [{ itemIdentifier: "msg-1" }],
+    });
+  });
+});
+
+/**
+ * node P2-N276, criterion 3: a `kind: "checks"` record goes to the
+ * checks runner, every other `aws:sqs` record to the mirror path
+ * — called with those records only, so a checks-only event needs no
+ * mirror dependency configured, and a mirror-only event needs no
+ * checks queue configured either.
+ */
+describe("Lambda handler against an SQS event (routing checks vs mirror, node P2-N276)", () => {
+  const ORIGINAL_ENV = { ...process.env };
+  afterEach(() => {
+    process.env = { ...ORIGINAL_ENV };
+  });
+
+  it("runs a checks-only event with no mirror dependency configured, never reaching the mirror's own error", async () => {
+    delete process.env.HELD_STATE_TABLE_NAME;
+    delete process.env.STATE_BUCKET_NAME;
+    delete process.env.HELD_STATE_QUEUE_URL;
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const result = await handler({
+      Records: [
+        {
+          messageId: "checks-1",
+          receiptHandle: "receipt-1",
+          body: JSON.stringify({
+            kind: "checks",
+            owner: "majodali",
+            repo: "project-orchestrator",
+            sha: "b".repeat(40),
+            parentSha: "a".repeat(40),
+            session: null,
+          }),
+          eventSource: "aws:sqs",
+        },
+      ],
+    });
+    logSpy.mockRestore();
+    // Each check's own misconfiguration (no GitHub App in this test
+    // environment) is logged and answered `true`, the same as it
+    // would be for an ordinary write — never a batch item failure,
+    // and never the mirror's own "resources are not configured" line:
+    // the mirror path is never reached at all for a checks-only event.
+    expect(result).toEqual({ batchItemFailures: [] });
+  });
+
+  it("routes a mixed event's records independently, concatenating both paths' batch item failures", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const result = await handler({
+      Records: [
+        {
+          messageId: "checks-1",
+          receiptHandle: "receipt-1",
+          body: JSON.stringify({
+            kind: "checks",
+            owner: "majodali",
+            repo: "project-orchestrator",
+            sha: "b".repeat(40),
+            parentSha: "a".repeat(40),
+            session: null,
+          }),
+          eventSource: "aws:sqs",
+        },
+        {
+          messageId: "mirror-1",
+          receiptHandle: "receipt-2",
+          body: JSON.stringify({
+            owner: "majodali",
+            repo: "project-orchestrator",
+            version: 1,
+          }),
+          eventSource: "aws:sqs",
+        },
+      ],
+    });
+    logSpy.mockRestore();
+    // The checks record finishes without failing (its runtime errors
+    // are config facts, not retryable failures); the mirror record,
+    // with no held-state resources configured, is reported as a
+    // batch item failure — each path answering only for its own kind
+    // of record, concatenated into one result.
+    expect(result).toEqual({
+      batchItemFailures: [{ itemIdentifier: "mirror-1" }],
     });
   });
 });
