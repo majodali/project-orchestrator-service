@@ -166,6 +166,8 @@ describe("a cost write drops no field the schema declares", () => {
       findings: [{ kind: "process", text: "A finding, for the fixture." }],
       acceptance: { command: "bash docs/oracle.sh", exitCode: 0, output: "ok" },
       acceptanceAbsent: true,
+      verdicts: [{ id: "1", verdict: "met" }],
+      verdictsAbsent: true,
       toolRuns: [{ workflow: "verify.yml", verdict: "passed" }],
       supersededBy: "majodali/project-orchestrator-service#2",
       undeclared: "kept, after the declared fields",

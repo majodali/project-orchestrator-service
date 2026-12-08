@@ -528,23 +528,70 @@ function verifyJudgementOf(
   };
 }
 
+/** One criterion's status (docs/specs/p5-n092-criterion-status.md,
+ * The status column; node P5-N127, child B): the last verify task's
+ * verdict on that id, when it carries one, or undefined — a row with
+ * none, or whose id the verified node's current `criteria` no longer
+ * names (the specification, The status column). */
+function verdictFor(
+  verdicts:
+    readonly { id: string; verdict: string; text?: string }[] | undefined,
+  currentIds: ReadonlySet<string>,
+  id: string,
+): { verdict: string; text?: string } | undefined {
+  if (!currentIds.has(id)) return undefined;
+  return verdicts?.find((v) => v.id === id);
+}
+
+const VERDICT_WORD: Readonly<Record<string, string>> = {
+  met: "met",
+  "not-met": "not met",
+  "not-assessed": "not assessed",
+};
+
 /** One row of the criteria table (node P5-N091, "The table"), from
  * either source the table reads (node P5-N126, child A): the field's
  * own entries, or a note's items mapped to the same `id`/`text`
  * shape. The text cell wraps anywhere so a criterion with no spaces
  * in it (the longest today is 560 characters, on P2-N218) cannot
- * push the page sideways. */
-function criterionRow(c: { id: string; text: string }): string {
-  return `<tr data-criterion="${escapeHtml(c.id)}"><td>${escapeHtml(c.id)}</td><td>${richText(c.text)}</td></tr>`;
+ * push the page sideways. The status cell, from the last verify
+ * task's verdict on this id (node P5-N127, child B), wraps the same
+ * way; a row with a verdict carries `data-criterion-verdict`, a row
+ * with none shows an empty cell. */
+function criterionRow(
+  c: { id: string; text: string },
+  verdict: { verdict: string; text?: string } | undefined,
+  taskLink: string,
+): string {
+  const verdictAttr =
+    verdict !== undefined
+      ? ` data-criterion-verdict="${escapeHtml(verdict.verdict)}"`
+      : "";
+  const statusCell =
+    verdict === undefined
+      ? "<td></td>"
+      : `<td>${escapeHtml(VERDICT_WORD[verdict.verdict] ?? verdict.verdict)}${verdict.text ? ` — ${richText(verdict.text)}` : ""} (${taskLink})</td>`;
+  return `<tr data-criterion="${escapeHtml(c.id)}"${verdictAttr}><td>${escapeHtml(c.id)}</td><td>${richText(c.text)}</td>${statusCell}</tr>`;
 }
 
-/** The criteria table (node P5-N091, "The table"): two columns, no
- * status, tick or evidence column yet — those are the next chunk. */
-function criteriaTable(items: readonly { id: string; text: string }[]): string {
+/** The criteria table (node P5-N091, "The table"; node P5-N127, child
+ * B): three columns, `#`, `Criterion` and `Status`, the last from the
+ * verified node's check child's last verify task. */
+function criteriaTable(
+  items: readonly { id: string; text: string }[],
+  verdicts:
+    readonly { id: string; verdict: string; text?: string }[] | undefined,
+  currentIds: ReadonlySet<string>,
+  taskLink: string,
+): string {
   return [
     '<div class="table-wrap"><table class="criteria" data-criteria-table>',
-    "<thead><tr><th>#</th><th>Criterion</th></tr></thead>",
-    `<tbody>${items.map(criterionRow).join("")}</tbody>`,
+    "<thead><tr><th>#</th><th>Criterion</th><th>Status</th></tr></thead>",
+    `<tbody>${items
+      .map((c) =>
+        criterionRow(c, verdictFor(verdicts, currentIds, c.id), taskLink),
+      )
+      .join("")}</tbody>`,
     "</table></div>",
   ].join("");
 }
@@ -579,16 +626,26 @@ function documentLine(
  * `data-criteria-reason` carries the reason the rule gave
  * (../model/criteriaFromNote.ts), the fact the next chunk's status
  * needs, recorded rather than announced at the owner. */
-function criteriaPart(node: Node, commit: PageCommit): string {
+function criteriaPart(
+  node: Node,
+  commit: PageCommit,
+  verdicts:
+    readonly { id: string; verdict: string; text?: string }[] | undefined,
+  taskLink: string,
+): string {
   const document = documentLine(node, commit);
+  const currentIds = new Set((node.criteria ?? []).map((c) => c.id));
   if (node.criteria !== undefined && node.criteria.length > 0) {
-    const table = criteriaTable(node.criteria);
+    const table = criteriaTable(node.criteria, verdicts, currentIds, taskLink);
     return `<div data-criteria-source="field">${table}${document ? document.html : ""}</div>`;
   }
   const result = criteriaOf(node.note);
   if (result.kind === "list") {
     const table = criteriaTable(
       result.items.map((i) => ({ id: i.number, text: i.text })),
+      verdicts,
+      currentIds,
+      taskLink,
     );
     return `<div data-criteria-source="note">${table}${document ? document.html : ""}</div>`;
   }
@@ -618,8 +675,6 @@ function criteriaSection(
   commit: PageCommit,
   pullRequests: PullRequestPanelInfo[] | undefined,
 ): string {
-  const criteria = criteriaPart(node, commit);
-  const judgement = verifyJudgementOf(node, state, byId, openTasks);
   // A task link with its own session, when there is one, the same
   // way every other task reference on this panel shows it (node
   // P5-N089).
@@ -627,6 +682,21 @@ function criteriaSection(
     const sessionCell = taskSessionCell(session);
     return `<a href="${escapeHtml(taskPagePath(commit.owner, commit.repo, taskId))}">${escapeHtml(taskId)}</a>${sessionCell ? ` (${sessionCell})` : ""}`;
   };
+  // The status column's own source (node P5-N127, child B): the last
+  // verify task on the node's check child, not the whole-node
+  // judgement above, which stays as it is. The same check child the
+  // search box's anchor below uses, found once here.
+  const check = (children.get(node.id) ?? []).find((c) => c.kind === "check");
+  const latestVerify = check ? latestVerifyTask(check, state) : null;
+  const criteria = criteriaPart(
+    node,
+    commit,
+    latestVerify?.verdicts,
+    latestVerify
+      ? judgementTaskLink(latestVerify.id, latestVerify.session)
+      : "",
+  );
+  const judgement = verifyJudgementOf(node, state, byId, openTasks);
   // The four plain words node P5-N100 (criterion 1) wants, each with
   // the `data-verify-status` the browser check (criterion 6) and the
   // tree row (../view/treePage.ts) share the same attribute name for.
@@ -644,7 +714,6 @@ function criteriaSection(
   // criterion 3): searching it finds this node, and this is the
   // verification "in sight" once chosen — the check node itself has no
   // row of its own to carry the id when it is hidden.
-  const check = (children.get(node.id) ?? []).find((c) => c.kind === "check");
   const judgementSection = check
     ? `<div data-verify-of="${escapeHtml(check.id)}">${judgementHtml}</div>`
     : judgementHtml;

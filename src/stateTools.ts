@@ -53,6 +53,7 @@ import {
   nodeSchema,
   showcaseSchema,
   findingsSchema,
+  verdictsSchema,
   type AcceptanceCheck,
   type Decision,
   type Node,
@@ -3628,6 +3629,20 @@ export function registerStateTools(
               "refused over 200,000. A closed close on such a node " +
               "without this is refused, naming the node's command. " +
               "Refused on any step but verify.",
+          ),
+        verdicts: verdictsSchema
+          .optional()
+          .describe(
+            "What a verify close records on each of the verified node's " +
+              "criteria: at most 20 entries, each an id of a criterion, " +
+              "a verdict of met, not met or not assessed, and optional " +
+              "text of at most 200 characters. An unknown or repeated " +
+              "id is refused, naming the id and the node. On a node " +
+              "with criteria, a closed close must carry met for every " +
+              "one, and a blocked close at least one not met; a node " +
+              "with no criteria, or no criteria entries, takes every " +
+              "verify close exactly as before. Refused on any step but " +
+              "verify.",
           ),
         report: z
           .string()
