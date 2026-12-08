@@ -26,6 +26,13 @@ import {
   type FiredLine,
   type FiredSessionLine,
 } from "../fire/ledger.js";
+import {
+  tasksPastDeadline,
+  TASK_TIME_LIMIT_HOURS,
+  type Deadline,
+  type LastActivityFrom,
+} from "./taskDeadline.js";
+import type { TaskLivenessSettings } from "./taskLiveness.js";
 import { NotFoundError, type WriteEvent } from "./store.js";
 import { parsePullRequestRef } from "../planRegister/pullRequests.js";
 import {
@@ -54,8 +61,7 @@ import {
   type Tools,
 } from "./schema.js";
 
-/** A task open longer than this is closed as stale by `task_next`. */
-export const TASK_TIME_LIMIT_HOURS = 24;
+export { TASK_TIME_LIMIT_HOURS };
 
 /** The role a step belongs to. */
 export const STEP_ROLES: Readonly<Record<Step, string>> = {
@@ -483,38 +489,114 @@ export function stepsNewlyOffered(before: State, after: State): NewlyOffered[] {
   return out;
 }
 
-/** The open tasks past the time limit at `now`. */
-export function staleTasks(state: State, now: Date): Task[] {
-  const limit = now.getTime() - TASK_TIME_LIMIT_HOURS * 3600 * 1000;
-  return state.tasks.filter(
-    (t) =>
-      t.status === "open" &&
-      t.opened !== null &&
-      new Date(t.opened).getTime() < limit,
+/** The open tasks past their deadline at `now` (P2-N271, specification
+ * §5 and §7): one shared function, so `task_next` and
+ * `task_check_quiet` never disagree about which tasks are stale. */
+export function staleTasks(
+  state: State,
+  now: Date,
+  lastWriteByTask: ReadonlyMap<string, string>,
+  settings: TaskLivenessSettings,
+): Task[] {
+  const byId = new Map(state.tasks.map((t) => [t.id, t]));
+  return tasksPastDeadline(state, now, lastWriteByTask, settings).map((d) =>
+    byId.get(d.task)!,
   );
+}
+
+/** What a stale close's last activity was, in words, for the
+ * improvement entry (specification §7). */
+function lastActivityWords(from: LastActivityFrom): string {
+  switch (from) {
+    case "opened":
+      return "task_open";
+    case "write":
+      return "a state write";
+    case "report":
+      return "a progress report";
+  }
+}
+
+/** The improvement entry's own text for one stale close (P2-N271,
+ * specification §7), naming the deadline, the estimate it came from
+ * and what the last activity was. With `from: "cap"` — disabled, or
+ * the cap outrunning the window or an ETA (D653) — this keeps today's
+ * opening words exactly, so `test/loop.test.ts`'s own assertion is
+ * neither removed nor weakened. */
+function staleCloseText(
+  task: Task,
+  deadline: Deadline,
+  closedAt: string,
+  settings: TaskLivenessSettings,
+): string {
+  const head = `${task.id} on ${task.node} (${task.step}) closed stale at ${closedAt}:`;
+  if (deadline.from === "cap") {
+    return `${head} open past the ${TASK_TIME_LIMIT_HOURS}-hour limit.`;
+  }
+  const estimateClause =
+    deadline.estimateFrom === "node"
+      ? `the node's estimate of ${deadline.estimateMinutes} minutes`
+      : `the default estimate of ${deadline.estimateMinutes} minutes`;
+  const etaClause =
+    deadline.from === "eta" ? ", extended by a reported ETA" : "";
+  return (
+    `${head} past its deadline ${deadline.at}, a ${deadline.windowMinutes}-minute ` +
+    `window from ${estimateClause} × ${settings.estimateFactor}${etaClause}, ` +
+    `last activity ${deadline.lastActivity} (${lastActivityWords(deadline.lastActivityFrom)}).`
+  );
+}
+
+/** The refusal a write naming a task, and a `task_close` on one, meet
+ * when it is not open (P2-N271, specification §8): on one closed
+ * `stale` with its `staleDeadline` recorded, names the deadline it
+ * passed and when it was closed, and that its step is offered again
+ * on the branch it left — the refusal site reads neither the journal
+ * nor the settings, so the close that used the deadline is the only
+ * way it can be named here without a second read. */
+export function notOpenTaskMessage(task: Task): string {
+  if (task.status === "stale" && task.staleDeadline !== undefined) {
+    return (
+      `task ${task.id} is stale, not open: it passed its deadline ${task.staleDeadline} ` +
+      `and was closed ${task.closed}. A write needs an open task; its step is offered ` +
+      "again — claim it with task_open, on the branch it left."
+    );
+  }
+  return `task ${task.id} is ${task.status}, not open; a write needs an open task: claim the node with task_open`;
 }
 
 /** Closes the stale tasks at `now`; returns their identifiers. Each
  * closing is also one of the service's own symptoms (P5-N113,
  * criterion 6): an entry naming the node, the step and the time it
- * saw, in the same commit as the close itself. */
+ * saw, in the same commit as the close itself. Records `staleDeadline`
+ * on each task (P2-N271, criterion 2), so the refusal a woken session
+ * meets can name the deadline it passed without a second read. */
 export function closeStale(
   state: State,
   now: Date,
   timestamp: string,
+  lastWriteByTask: ReadonlyMap<string, string>,
+  settings: TaskLivenessSettings,
 ): string[] {
   const ids: string[] = [];
-  for (const t of staleTasks(state, now)) {
+  const byId = new Map(state.tasks.map((t) => [t.id, t]));
+  for (const deadline of tasksPastDeadline(
+    state,
+    now,
+    lastWriteByTask,
+    settings,
+  )) {
+    const t = byId.get(deadline.task)!;
     // The summary stays what the task set out to do; the journal event
     // says why it closed.
     t.status = "stale";
     t.closed = timestamp;
+    t.staleDeadline = deadline.at;
     ids.push(t.id);
     addImprovementEntry(
       state,
       {
         place: { node: t.node },
-        text: `${t.id} on ${t.node} (${t.step}) closed stale at ${timestamp}: open past the ${TASK_TIME_LIMIT_HOURS}-hour limit.`,
+        text: staleCloseText(t, deadline, timestamp, settings),
         source: "service",
         session: "service",
       },
@@ -1163,6 +1245,12 @@ export interface CloseInput {
    * node's criteria (docs/specs/p5-n092-criterion-status.md, The
    * field), as it delivers `docs`, `fence` and `next`. */
   criteria?: Node["criteria"];
+  /** The `execute` step's own estimate, in whole minutes, delivered at
+   * a `plan` or `specify` step's close with status `closed`, as
+   * `title`, `outcome` and `docs` are (P2-N271, specification §3).
+   * Neither writer is refused for a node that has one already; the
+   * later value stands. */
+  estimateMinutes?: Node["estimateMinutes"];
   /** The node's questions, delivered at a `specify` step's close with
    * status `closed`, as `criteria` is (P6-N009, child A2): absent, or
    * 1 to 10 strings. A `closed` close with `next: "break down"` is
@@ -1257,8 +1345,7 @@ export function closeTask(
 ): CloseResult {
   const task = state.tasks.find((t) => t.id === input.taskId);
   if (!task) throw new NotFoundError(`no task ${input.taskId}`);
-  if (task.status !== "open")
-    throw new NotFoundError(`task ${input.taskId} is ${task.status}, not open`);
+  if (task.status !== "open") throw new NotFoundError(notOpenTaskMessage(task));
   const node = state.nodes.find((n) => n.id === task.node);
   if (!node)
     throw new NotFoundError(`no node ${task.node} for task ${task.id}`);
@@ -1510,6 +1597,12 @@ export function closeTask(
       input.criteria !== undefined
     ) {
       node.criteria = input.criteria;
+    }
+    if (
+      (task.step === "plan" || task.step === "specify") &&
+      input.estimateMinutes !== undefined
+    ) {
+      node.estimateMinutes = input.estimateMinutes;
     }
     if (task.step === "specify" && input.questions !== undefined) {
       node.questions = input.questions;

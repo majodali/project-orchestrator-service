@@ -50,6 +50,9 @@ export const TASK_STATUSES = [
 ] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
+/** A `task_progress` note's bound (P2-N271, specification §6). */
+export const TASK_PROGRESS_NOTE_MAX_CHARS = 200;
+
 /** The three ways a task is taken (CLAUDE.md, Delegated tasks;
  * docs/process/how-we-work.md, The three ways a task is taken):
  * `"service"`, run by the service's own fire; `"assistant"`, worked
@@ -359,6 +362,16 @@ export const nodeSchema = z.object({
    * default, so it materialises on no existing record (P6-N008,
    * criterion 1). Not part of the node's scope (`scopeOf`). */
   mergeRule: z.enum(["on-green", "owner-approves"]).optional(),
+  /** The `execute` step's own estimate, in whole minutes, 1 to 1440
+   * (P2-N271, specification §3): advisory, like `budget` and
+   * `mergeRule`, so it is not part of `scopeOf` and re-estimating a
+   * node does not close another session's open task as a changed
+   * scope. Set by `node_update` under an open task or the owner's
+   * instruction, and by a `plan` or `specify` `task_close` at
+   * `closed`, beside `title`, `outcome` and `docs`. `.optional()` with
+   * no default, so it materialises on no existing record and no state
+   * file is migrated. */
+  estimateMinutes: z.number().int().min(1).max(1440).optional(),
 });
 export type Node = z.infer<typeof nodeSchema>;
 
@@ -463,6 +476,22 @@ export const taskSchema = z.object({
    * never by a session's own call, never cleared, and never written
    * on a task whose `pr` is null. */
   supersededBy: z.string().regex(PULL_REQUEST, "owner/repo#number").optional(),
+  /** The task's own progress report (P2-N271, specification §4),
+   * replaced whole by each `task_progress` write, never appended to,
+   * so state growth is one object per task and the journal keeps the
+   * history. Absent until the first report. */
+  lastUpdate: z
+    .object({
+      at: timestamp,
+      note: z.string().min(1).max(TASK_PROGRESS_NOTE_MAX_CHARS),
+      etaAt: timestamp.nullable(),
+    })
+    .optional(),
+  /** The deadline a stale close passed, written only there (P2-N271,
+   * specification §4): the refusal a woken session meets names it
+   * without a second read of the journal or the settings. Absent on
+   * a task closed any other way. */
+  staleDeadline: timestamp.optional(),
 });
 export type Task = z.infer<typeof taskSchema>;
 
