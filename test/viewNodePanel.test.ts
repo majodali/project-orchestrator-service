@@ -341,6 +341,110 @@ describe("GET /view/<owner>/<repo>/api/node/<id>", () => {
     expect(html).toContain('data-criteria-source="document"');
   });
 
+  it("shows the status column from the check child's last verify task, by criterion id (node P5-N127, child B)", async () => {
+    const state = sampleState();
+    const n = state.nodes.find((x) => x.id === "P1-N004")!;
+    n.criteria = [
+      { id: "1", text: "First, met." },
+      { id: "2", text: "Second, not met." },
+      { id: "3", text: "Third, never assessed." },
+      { id: "4", text: "Fourth, no verdict given." },
+    ];
+    state.nodes.push(
+      node({
+        id: "P1-N009",
+        kind: "check",
+        title: "Verification of the part in flight",
+        stage: "executing",
+        parent: "P1-N004",
+      }),
+    );
+    state.tasks.push(
+      task({
+        id: "T010",
+        node: "P1-N009",
+        step: "verify",
+        role: "reviewer",
+        status: "blocked",
+        summary: "Criterion 2 was not met.",
+        verdicts: [
+          { id: "1", verdict: "met" },
+          { id: "2", verdict: "not-met", text: "Fails on an empty input." },
+          { id: "3", verdict: "not-assessed" },
+        ],
+      }),
+    );
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), panelPath("P1-N004"));
+    expect(html).toContain(
+      "<thead><tr><th>#</th><th>Criterion</th><th>Status</th></tr></thead>",
+    );
+    const row1 = html.slice(
+      html.indexOf('<tr data-criterion="1"'),
+      html.indexOf('<tr data-criterion="2"'),
+    );
+    expect(row1).toContain('data-criterion-verdict="met"');
+    expect(row1).toContain(">met (");
+    expect(row1).toContain("T010");
+    const row2 = html.slice(
+      html.indexOf('<tr data-criterion="2"'),
+      html.indexOf('<tr data-criterion="3"'),
+    );
+    expect(row2).toContain('data-criterion-verdict="not-met"');
+    expect(row2).toContain("not met");
+    expect(row2).toContain("Fails on an empty input.");
+    const row3 = html.slice(
+      html.indexOf('<tr data-criterion="3"'),
+      html.indexOf('<tr data-criterion="4"'),
+    );
+    expect(row3).toContain('data-criterion-verdict="not-assessed"');
+    expect(row3).toContain("not assessed");
+    const row4 = html.slice(html.indexOf('<tr data-criterion="4"'));
+    expect(row4.slice(0, row4.indexOf("</tr>"))).not.toContain(
+      "data-criterion-verdict",
+    );
+  });
+
+  it("shows no verdict for a criterion the verified node no longer carries (node P5-N127, child B)", async () => {
+    const state = sampleState();
+    const n = state.nodes.find((x) => x.id === "P1-N004")!;
+    n.criteria = [{ id: "1", text: "The only one left." }];
+    state.nodes.push(
+      node({
+        id: "P1-N009",
+        kind: "check",
+        title: "Verification of the part in flight",
+        stage: "executing",
+        parent: "P1-N004",
+      }),
+    );
+    state.tasks.push(
+      task({
+        id: "T010",
+        node: "P1-N009",
+        step: "verify",
+        role: "reviewer",
+        status: "blocked",
+        summary: "Criterion 2 was not met.",
+        verdicts: [
+          { id: "1", verdict: "met" },
+          { id: "2", verdict: "not-met" },
+        ],
+      }),
+    );
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { html } = await get(appOver(repo), panelPath("P1-N004"));
+    const row1 = html.slice(
+      html.indexOf('<tr data-criterion="1"'),
+      html.indexOf("</tbody>"),
+    );
+    expect(row1).toContain('data-criterion-verdict="met"');
+  });
+
   it("carries the one met-or-not judgement from the check child's last verify task", async () => {
     // Met: the node and its check child both reached `done`.
     const met = sampleState();
