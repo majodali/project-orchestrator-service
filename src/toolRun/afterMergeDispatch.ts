@@ -56,10 +56,15 @@ export interface AfterMergeDispatchNode {
 }
 
 /** What is the same for every merge commit of one merged node: the
- * project the tool was dispatched for, and the node's own fence and
- * acceptance check, resolved once by the caller. */
+ * project the tool was dispatched for, the node's own repository
+ * (criterion 2 — the dispatch is on *this*, never the merge commit's
+ * own pull-request ref, so the lazy read, which resolves the same
+ * node's repository, finds the run it is looking for), and the
+ * node's own fence and acceptance check, all resolved once by the
+ * caller. */
 export interface AfterMergeDispatchAttributes {
   readonly project: string;
+  readonly repository: string;
   readonly fence: ToolAttributesFence | null;
   readonly acceptanceCheck: ToolAttributesAcceptanceCheck | null;
 }
@@ -107,8 +112,15 @@ async function recordUnstarted(
 /**
  * Dispatches `workflows` (the merged node's effective `afterMerge`
  * list) for each of `mergeCommits`, one `tool-run` line per merge
- * commit and tool (criterion 2). `workflows` empty makes no GitHub
- * call at all (criterion 8).
+ * commit and tool (criterion 2). Every dispatch is on
+ * `attributes.repository` — the node's own repository, read once,
+ * never the merge commit's own pull-request ref, which may name a
+ * different repository where the node's work is claimed from one
+ * repository but a dependency's pull request merged in another: the
+ * lazy read (`runAfterMergeToolCheck`, `src/fire/run.ts`) resolves
+ * the same node's own repository the same way, so the two agree and
+ * the lookup stays exact. `workflows` empty makes no GitHub call at
+ * all (criterion 8).
  */
 export async function dispatchAfterMergeTools(
   deps: AfterMergeDispatchDeps,
@@ -119,26 +131,27 @@ export async function dispatchAfterMergeTools(
   attributes: AfterMergeDispatchAttributes,
 ): Promise<void> {
   if (workflows.length === 0) return;
-  for (const mc of mergeCommits) {
-    const parsed = parsePullRequestRef(mc.ref);
-    const repository = parsed ? `${parsed.owner}/${parsed.repo}` : mc.ref;
-    const [owner, repo] = repository.split("/") as [string, string];
-    let dispatchedRef: string;
-    try {
-      dispatchedRef = await deps.defaultBranch(repository);
-    } catch (err) {
+  const [owner, repo] = attributes.repository.split("/") as [string, string];
+  let dispatchedRef: string;
+  try {
+    dispatchedRef = await deps.defaultBranch(attributes.repository);
+  } catch (err) {
+    for (const mc of mergeCommits) {
       for (const workflow of workflows) {
         await recordUnstarted(
           deps,
           toolRunIdentifier(node.id, "afterMerge", workflow, mc.sha),
           node.id,
           workflow,
-          `could not read ${repository}'s default branch: ${describeError(err)}`,
+          `could not read ${attributes.repository}'s default branch: ${describeError(err)}`,
         );
       }
-      continue;
     }
-    const client = deps.getToolRun(owner, repo);
+    return;
+  }
+  const client = deps.getToolRun(owner, repo);
+  for (const mc of mergeCommits) {
+    const parsed = parsePullRequestRef(mc.ref);
     for (const workflow of workflows) {
       try {
         await ensureToolRun(
@@ -163,7 +176,7 @@ export async function dispatchAfterMergeTools(
               node: node.id,
               title: node.title,
               stage: node.stage,
-              repository,
+              repository: attributes.repository,
               task,
               step: null,
               pullRequest: mc.ref,

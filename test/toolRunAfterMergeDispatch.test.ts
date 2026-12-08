@@ -40,6 +40,7 @@ function harness() {
 
 const ATTRIBUTES = {
   project: "majodali/project-orchestrator",
+  repository: "majodali/project-orchestrator-service",
   fence: null,
   acceptanceCheck: null,
 };
@@ -135,16 +136,26 @@ describe("dispatchAfterMergeTools", () => {
     expect(close).toBeNull();
   });
 
-  it("resolves the repository from each merge commit's own ref, never the node's", async () => {
+  it("resolves the repository from the node's own repository, never a merge commit's ref (criterion 2)", async () => {
     const { toolRun, deps } = harness();
     const calls: string[] = [];
+    const branches: string[] = [];
     const dispatchingDeps = {
       ...deps,
       getToolRun: (owner: string, repo: string) => {
         calls.push(`${owner}/${repo}`);
         return toolRun;
       },
+      defaultBranch: async (repository: string) => {
+        branches.push(repository);
+        return "main";
+      },
     };
+    // The merge commit's own ref names a different repository than the
+    // node's: a dependency's pull request, merged by this node's own
+    // write. The dispatch still goes to the node's repository, so the
+    // lazy read — which also resolves `repositoryOf(node, state)` —
+    // finds the run it is looking for (`src/fire/run.ts`).
     await dispatchAfterMergeTools(
       dispatchingDeps,
       [{ ref: "someoneelse/other-repo#9", sha: "a".repeat(40) }],
@@ -153,6 +164,41 @@ describe("dispatchAfterMergeTools", () => {
       "T1",
       ATTRIBUTES,
     );
-    expect(calls).toEqual(["someoneelse/other-repo"]);
+    expect(calls).toEqual(["majodali/project-orchestrator-service"]);
+    expect(branches).toEqual(["majodali/project-orchestrator-service"]);
+  });
+
+  it("records every merge commit unstarted when the node repository's default branch cannot be read", async () => {
+    const { lines, deps } = harness();
+    const failingDeps = {
+      ...deps,
+      defaultBranch: async () => {
+        throw new Error("503 from GitHub");
+      },
+    };
+    const commits = [
+      { ref: "majodali/project-orchestrator-service#1", sha: "a".repeat(40) },
+      { ref: "majodali/project-orchestrator-service#2", sha: "b".repeat(40) },
+    ];
+    await dispatchAfterMergeTools(
+      failingDeps,
+      commits,
+      NODE,
+      ["ci.yml"],
+      "T1",
+      ATTRIBUTES,
+    );
+    const journal = parseToolRunJournal(lines.join("\n"));
+    for (const mc of commits) {
+      const identifier = toolRunIdentifier(
+        NODE.id,
+        "afterMerge",
+        "ci.yml",
+        mc.sha,
+      );
+      const { open, close } = findToolRun(journal, identifier);
+      expect(open).toBeNull();
+      expect(close?.verdict).toBe("none");
+    }
   });
 });

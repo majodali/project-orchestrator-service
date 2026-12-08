@@ -229,6 +229,7 @@ import {
   parseMergeRuleSetting,
   parseToolsSettings,
   pullRequestsOf,
+  repositoryOf,
   supersededPullRequestsOf,
   type MergeRule,
 } from "../model/loop.js";
@@ -2400,10 +2401,15 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
               settings,
             );
             if (workflows.length > 0) {
+              const nodeRepository = repositoryOf(mergedNode, written!);
               const resolvedFence = mergedNode.fence
                 ? resolveFence(written!, mergedNode.fence)
                 : null;
-              const runtime = fireRuntimeFn(owner, repo);
+              const [toolOwner, toolRepo] = nodeRepository.split("/") as [
+                string,
+                string,
+              ];
+              const runtime = fireRuntimeFn(toolOwner, toolRepo);
               await dispatchAfterMergeTools(
                 {
                   getToolRun: runtime?.getToolRun ?? getDefaultToolRun,
@@ -2424,6 +2430,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
                 null,
                 {
                   project: `${owner}/${repo}`,
+                  repository: nodeRepository,
                   fence: resolvedFence
                     ? {
                         name: mergedNode.fence!,

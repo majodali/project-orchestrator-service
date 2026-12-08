@@ -960,6 +960,7 @@ export function registerStateTools(
       const workflows = effectiveTools(node, "afterMerge", settings);
       if (workflows.length === 0) return;
       const { owner: projectOwner, repo: projectRepo } = requireProject();
+      const nodeRepository = repositoryOf(node, state);
       const resolvedFence = node.fence ? resolveFence(state, node.fence) : null;
       await dispatchAfterMergeTools(
         {
@@ -977,6 +978,7 @@ export function registerStateTools(
         task,
         {
           project: `${projectOwner}/${projectRepo}`,
+          repository: nodeRepository,
           fence: resolvedFence
             ? {
                 name: node.fence!,
