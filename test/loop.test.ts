@@ -443,6 +443,10 @@ describe("the step's repository and the break down offer (P2-N111)", () => {
       status: "closed",
       summary: "Specified.",
       next: "break down",
+      // A `break down` close needs questions, since an interior
+      // node's check node has criteria to read nowhere else (P6-N009,
+      // child A2, criterion 7).
+      questions: ["Does the plan's cut still make sense?"],
     });
     expect(closed.isError).toBeUndefined();
     expect(
@@ -666,15 +670,28 @@ describe("the claim and the close-out", () => {
       .get(journalPathFor(NOW))!
       .trim()
       .split("\n")
-      .map(
-        (l) => JSON.parse(l) as { task: string; session: string; note: string },
-      );
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    // Two `step-offered` lines ride beside their own commit's own
+    // `state-written` line (P5-N101, child 4), carrying no task or
+    // session: the check node P1-N005 newly offers verify the moment
+    // T001 closes it into being, and P1-N004 newly offers plan the
+    // moment T002's close marks P1-N003 done.
     expect(journal.map((e) => `${e.task} ${e.session}`)).toEqual([
       "T001 session one",
       "T001 null",
+      "undefined undefined",
       "T002 session two",
       "T002 null",
+      "undefined undefined",
       "T002 null",
+    ]);
+    expect(
+      journal
+        .filter((e) => e.event === "step-offered")
+        .map((e) => ({ node: e.node, step: e.step })),
+    ).toEqual([
+      { node: "P1-N005", step: "verify" },
+      { node: "P1-N004", step: "plan" },
     ]);
   });
 
@@ -909,6 +926,7 @@ describe("the claim and the close-out", () => {
       summary: "Specified.",
       docs: { spec: "docs/specs/fourth.md" },
       next: "break down",
+      questions: ["Does the plan's cut still make sense?"],
     });
     expect(
       stateAtHead(repo).nodes.find((n) => n.id === "P1-N004"),
@@ -1242,7 +1260,10 @@ describe("the way a task was taken (P5-N010)", () => {
         content: Array<{ text: string }>;
       };
     };
-    return body.result;
+    // The HTTP status alongside the tool result (P2-N252, criterion
+    // 2): a worded refusal is never carried on a bare 500, the exact
+    // fault D581 records task_open answering twice for P2-N250.
+    return { ...body.result, status: res.status };
   }
 
   function firedLine(overrides: Record<string, unknown> = {}): string {
@@ -1311,6 +1332,37 @@ describe("the way a task was taken (P5-N010)", () => {
       nodeId: "P1-N003",
       step: "execute",
     });
+    // A worded refusal, at 200 — never the bare HTTP 500 D581 records
+    // task_open answering twice for P2-N250 under exactly this
+    // condition (P2-N252, criterion 2).
+    expect(opened.status).toBe(200);
+    expect(opened.isError).toBe(true);
+    expect(opened.content[0]!.text).toContain("no fired event precedes");
+    expect(stateAtHead(repo).tasks).toHaveLength(0);
+  });
+
+  it("refuses a bare claim on a verify step the same way, never a bare HTTP 500 (D581, P2-N252, criterion 2)", async () => {
+    // The exact shape of D581's fault: a check node's own `verify`
+    // step, no `taken`, no fired precedent — task_open for P2-N250 was
+    // answered twice with HTTP 500 under this condition; the call
+    // naming `taken: "service"` explicitly committed as T923.
+    const state = plan();
+    state.nodes.push(
+      node({
+        id: "P1-N005",
+        kind: "check",
+        title: "Verification of The line of work",
+        outcome: "P1-N001 is verified against its outcome.",
+        stage: "specified",
+        parent: "P1-N001",
+      }),
+    );
+    const repo = repoWith(state);
+    const opened = await openRaw(appOver(repo), {
+      nodeId: "P1-N005",
+      step: "verify",
+    });
+    expect(opened.status).toBe(200);
     expect(opened.isError).toBe(true);
     expect(opened.content[0]!.text).toContain("no fired event precedes");
     expect(stateAtHead(repo).tasks).toHaveLength(0);

@@ -51,6 +51,8 @@ export interface ImprovementGroupInput {
    * in which case no node is proposed and the answer says so. */
   causeParent: string | null;
   session: string;
+  /** The node's `added` field (lead time, D605) when this call proposes one. */
+  addedAt: string;
 }
 
 export interface ImprovementGroupResult {
@@ -128,19 +130,23 @@ export function groupImprovementEntries(
     if (input.causeParent === null) {
       causeParentMissing = true;
     } else {
-      const added = addNode(state, {
-        parentId: input.causeParent,
-        title: `Repeat cause: ${input.cause}`,
-        outcome: input.reason,
-        stage: "identified",
-        start: "approve",
-        session: input.session,
-        note:
-          `Proposed by the triager (improvement_group) from ` +
-          `${sharing.length} entr${sharing.length === 1 ? "y" : "ies"} ` +
-          `under cause "${input.cause}": ${input.reason} ` +
-          `(entries: ${sharing.map((e) => e.id).join(", ")}).`,
-      });
+      const added = addNode(
+        state,
+        {
+          parentId: input.causeParent,
+          title: `Repeat cause: ${input.cause}`,
+          outcome: input.reason,
+          stage: "identified",
+          start: "approve",
+          session: input.session,
+          note:
+            `Proposed by the triager (improvement_group) from ` +
+            `${sharing.length} entr${sharing.length === 1 ? "y" : "ies"} ` +
+            `under cause "${input.cause}": ${input.reason} ` +
+            `(entries: ${sharing.map((e) => e.id).join(", ")}).`,
+        },
+        input.addedAt,
+      );
       nodeId = added.node.id;
       nodeCreated = true;
     }

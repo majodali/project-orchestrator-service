@@ -1050,10 +1050,11 @@ describe("close validated before its pull request is merged (P4-N073)", () => {
     expect(refused.content[0]!.text).toContain("nothing was committed");
     expect(prs.created).toEqual([]);
     expect(prs.merges).toEqual([]);
-    // One commit, not zero: the refused close's own write committed
+    // Two commits, not zero: the refused close's own write committed
     // nothing, but the service's own symptom (P5-N113, criterion 6)
-    // is its own, separate commit.
-    expect(repo.commits).toHaveLength(before + 1);
+    // and the refusal itself (`close-refused`, P5-N101, child 4) are
+    // each their own, separate commit.
+    expect(repo.commits).toHaveLength(before + 2);
     expect(stateAtHead(repo).tasks.find((t) => t.id === "T001")!.status).toBe(
       "open",
     );
@@ -1102,9 +1103,11 @@ describe("close validated before its pull request is merged (P4-N073)", () => {
     expect(refused.isError).toBe(true);
     expect(refused.content[0]!.text).toContain("T002 is stale, not open");
     expect(prs.merges).toEqual([]);
-    // The service's own symptom (P5-N113, criterion 6): one commit
-    // for the refusal, beyond the refused close's own zero.
-    expect(repo.commits).toHaveLength(before + 1);
+    // Two commits for the refusal, beyond the refused close's own
+    // zero: the service's own symptom (P5-N113, criterion 6) and
+    // `close-refused` (P5-N101, child 4), as the invariant-violation
+    // refusal above also gets.
+    expect(repo.commits).toHaveLength(before + 2);
     expect(stateAtHead(repo).improvements).toMatchObject([
       { source: "service", place: { node: "P1-N004" } },
     ]);
@@ -1446,7 +1449,7 @@ describe("GithubAppPullRequests", () => {
 });
 
 describe("what a session is told", () => {
-  it("sends the loop's protocol as the server's instructions, and lists thirty tools", async () => {
+  it("sends the loop's protocol as the server's instructions, and lists thirty-one tools", async () => {
     const app = appOver(repoWith(plan()));
     const init = await rpc(app, "initialize", {
       protocolVersion: "2025-03-26",
@@ -1465,7 +1468,7 @@ describe("what a session is told", () => {
       expect(SERVER_INSTRUCTIONS).toContain(word);
     }
     const tools = await rpc(app, "tools/list", {});
-    expect((tools.result.tools as unknown[]).length).toBe(30);
+    expect((tools.result.tools as unknown[]).length).toBe(31);
   });
 });
 
@@ -2077,9 +2080,21 @@ describe("a session's write needs a task", () => {
       .get(journalPathFor(NOW))!
       .trim()
       .split("\n")
-      .map((l) => JSON.parse(l) as { task: string | null; note: string });
-    expect(events.at(-1)!.task).toBe("T001");
-    expect(events.at(-1)!.note).not.toContain("no task");
+      .map(
+        (l) =>
+          JSON.parse(l) as {
+            event: string;
+            task: string | null;
+            note?: string;
+          },
+      );
+    // The new node ("A first piece") offers `plan` the moment it is
+    // added, so a `step-offered` line rides beside this commit's own
+    // `state-written` line (P5-N101, child 4); that one carries no
+    // task, so this reads the write's own line, not just the last one.
+    const written = events.filter((e) => e.event === "state-written");
+    expect(written.at(-1)!.task).toBe("T001");
+    expect(written.at(-1)!.note).not.toContain("no task");
   });
 
   it("refuses a task that is closed or unknown, and one closed since the write began", async () => {

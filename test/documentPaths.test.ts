@@ -303,10 +303,11 @@ describe("moving a linked document", () => {
       "Nothing was merged or committed",
     );
     expect(pullRequests.merges).toEqual([]);
-    // One more commit than the refused close's own zero: the
+    // Two more commits than the refused close's own zero: the
     // service's own symptom (P5-N113, criterion 6), naming the node,
-    // the step and the time it saw.
-    expect(repo.commits).toHaveLength(commits + 1);
+    // the step and the time it saw, and the refusal itself
+    // (`close-refused`, P5-N101, child 4).
+    expect(repo.commits).toHaveLength(commits + 2);
     expect(stateAtHead(repo).improvements).toMatchObject([
       { source: "service", place: { node: check } },
     ]);

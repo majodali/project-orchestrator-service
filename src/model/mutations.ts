@@ -70,6 +70,12 @@ export interface NodeUpdateInput {
    * (docs/specs/p5-n092-criterion-status.md, The field). Counts as
    * the node's scope, like `fence` and `acceptanceCheck`. */
   criteria?: Node["criteria"] | null;
+  /** The node's questions, by string, or null to clear them (P6-N009,
+   * child A2). Counts as the node's scope. Refused, naming the task,
+   * while an open `execute` or `verify` task stands on this node: the
+   * questions are no more the worker's or the reviewer's to edit than
+   * the oracle is. */
+  questions?: Node["questions"] | null;
   /** The node's custom tools, by the three points, or null to clear
    * them (P6-N007, child A1). Counts as the node's scope. Refused,
    * naming the task, while an open `execute` or `verify` task stands
@@ -296,6 +302,24 @@ export function updateNode(
       changes.push("criteria cleared");
       n.criteria = undefined;
     }
+  }
+  if (
+    input.questions !== undefined &&
+    JSON.stringify(input.questions ?? null) !==
+      JSON.stringify(n.questions ?? null)
+  ) {
+    const openTask = openExecuteOrVerifyTask(state, n.id);
+    if (openTask) {
+      throw new NotFoundError(
+        `refused: ${openTask.id} is an open ${openTask.step} task on ${n.id}; its questions are not the worker's or the reviewer's to edit. Nothing was committed.`,
+      );
+    }
+    changes.push(
+      input.questions
+        ? `questions ${input.questions.length} item(s)`
+        : "questions cleared",
+    );
+    n.questions = input.questions === null ? undefined : input.questions;
   }
   if (
     input.tools !== undefined &&
