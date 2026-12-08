@@ -205,7 +205,10 @@ describe("the marker and the held-state write run under a time budget too (P2-N2
     const result = await doWrite(store);
 
     expect(result.sha).toBeDefined();
-    expect(repo.commits).toHaveLength(1);
+    // Node P2-N266 (criteria 1 and 3): the failure now also appends a
+    // service-error journal line, one more commit beside the write's
+    // own.
+    expect(repo.commits).toHaveLength(2);
     // The failure finished (quickly) within budget; it is logged and
     // swallowed (writeMarker's own try/catch), never left running, so
     // it is not the budget-ran-out case `markerDeferred` reports.
@@ -229,7 +232,9 @@ describe("the marker and the held-state write run under a time budget too (P2-N2
     const result = await doWrite(store);
 
     expect(result.sha).toBeDefined();
-    expect(repo.commits).toHaveLength(1);
+    // Node P2-N266 (criteria 1 and 3): see the marker case above for
+    // why this is now two commits.
+    expect(repo.commits).toHaveLength(2);
     expect(result.heldStateDeferred).toBeUndefined();
     expect(held.recordMirrored).toHaveBeenCalledTimes(1);
   });

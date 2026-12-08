@@ -181,6 +181,88 @@ export const criterionSchema = z.object({
 });
 export type Criterion = z.infer<typeof criterionSchema>;
 
+/** Where a node's `complexity` and `value` levels are read from: an
+ * `estimate` entered by hand, or a reading from a project's target
+ * domain model (P5-N121, criterion 14). Nothing in this service
+ * writes `"model"`: no project carries one yet; the value exists so
+ * that one that gains a model fills the same field, on either
+ * scale, with no schema change. */
+export const LEVEL_BASIS = ["estimate", "model"] as const;
+export type LevelBasis = (typeof LEVEL_BASIS)[number];
+
+export const LEVEL_MIN = 1;
+export const LEVEL_MAX = 5;
+
+/** The scale `complexity` and `value` share is fixed by the five
+ * levels of docs/process/state-model.md (P5-N121, criterion 3): the
+ * owner's page carries their meanings; this names only where a level
+ * outside the bound is refused to. */
+export const LEVEL_SCALE_PAGE = "docs/process/state-model.md";
+
+/** Why a `complexity` or `value` level is refused: not an integer 1
+ * to 5, the scale `LEVEL_SCALE_PAGE` fixes (P5-N121, criterion 3). */
+export function levelProblem(level: number): string | null {
+  if (!Number.isInteger(level) || level < LEVEL_MIN || level > LEVEL_MAX) {
+    return (
+      `a level must be an integer ${LEVEL_MIN} to ${LEVEL_MAX}, the scale ` +
+      `${LEVEL_SCALE_PAGE} fixes (${level} is not)`
+    );
+  }
+  return null;
+}
+
+const level = z.number().superRefine((value, ctx) => {
+  const problem = levelProblem(value);
+  if (problem !== null) ctx.addIssue({ code: "custom", message: problem });
+});
+
+/** A node's `complexity` (P5-N121, criterion 1): the planner's
+ * estimate of the work, before it starts — `level`, 1 to 5; `basis`;
+ * `at`; and `by`, the task that set it, or the literal `"owner"` for
+ * the owner's own write (D662 on P5-N121). Absent until first
+ * written, as `added` is. */
+export const complexitySchema = z
+  .object({
+    level,
+    basis: z.enum(LEVEL_BASIS),
+    at: timestamp,
+    by: z.union([taskIdField, z.literal("owner")]),
+  })
+  .strict();
+export type Complexity = z.infer<typeof complexitySchema>;
+
+/** A node's `value` (P5-N121, criterion 2): what the owner judged its
+ * outcome worth, the same four fields as `complexity`, `by` always
+ * the literal `"owner"` — a session's write stands under no task.
+ * Absent until first written. */
+export const valueSchema = z
+  .object({
+    level,
+    basis: z.enum(LEVEL_BASIS),
+    at: timestamp,
+    by: z.literal("owner"),
+  })
+  .strict();
+export type Value = z.infer<typeof valueSchema>;
+
+/** What a caller gives to set `complexity` or `value`: `level` and
+ * `basis` only — `at` and `by` are the write's own (P5-N121,
+ * criteria 1, 2). Shared by `node_update` and `task_close`. */
+export const levelInputSchema = z
+  .object({
+    level,
+    basis: z.enum(LEVEL_BASIS),
+  })
+  .strict();
+export type LevelInput = z.infer<typeof levelInputSchema>;
+
+/** One row of a level scale's meanings (`src/model/levelScale.ts`),
+ * read by the view's picker rather than restated there (criterion 3). */
+export interface LevelScaleEntry {
+  level: number;
+  meaning: string;
+}
+
 /** The three points a node names custom tools at (docs/plans/
  * p6-n007-tool-points-on-a-node.md, The three points). */
 export const TOOL_POINTS = ["beforeClose", "atVerify", "afterMerge"] as const;
@@ -281,6 +363,25 @@ export const nodeSchema = z.object({
    * `.optional()` with no default, so no existing record migrates and
    * a file without the key validates. */
   criteria: z.array(criterionSchema).max(CRITERIA_MAX_ENTRIES).optional(),
+  /** The planner's complexity estimate (P5-N121, criterion 1): absent
+   * until first written. Written by `task_close` on a `plan` or
+   * `specify` step, and by `node_update` under a task while the
+   * node's stage is `identified`, `planned` or `specified` — a write
+   * under a task at any later stage is refused, naming the stage
+   * (criterion 4); the owner's own write (no task) is never refused
+   * (D662). Not part of the node's scope (`scopeOf`), as `budget` and
+   * `mergeRule` are not (criterion 17). `.optional()` with no
+   * default, so no existing record migrates and a file without the
+   * key validates. */
+  complexity: complexitySchema.optional(),
+  /** The owner's rating of what the node delivered (P5-N121,
+   * criterion 2): absent until first written. Written only by the
+   * owner — the view's one control, or `node_update` with
+   * `ownerInstruction` — and only while the node's stage is
+   * `verifying` or `done`; a session's write under a task is refused
+   * (criterion 5). Not part of the node's scope, as `complexity` is
+   * not (criterion 17). `.optional()` with no default. */
+  value: valueSchema.optional(),
   /** A node's questions (P6-N009, child A2): absent, or 1 to
    * `QUESTIONS_MAX_ENTRIES` strings of at most `QUESTION_MAX_CHARS`
    * characters each — what a higher review (the check node of a

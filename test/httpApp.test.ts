@@ -335,7 +335,13 @@ describe("mcpFaultResponse (P2-N252, criterion 2)", () => {
    * still be reproduced directly, without reproducing whatever
    * transport- or runtime-level trigger reached it live. */
   it("answers a JSON-RPC error body at 200, never a bare 500", async () => {
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    // Node P2-N266 (criteria 1 and 2): `mcpFaultResponse` now logs a
+    // structured `service-error` line on `console.log`, not free text
+    // on `console.error`.
+    const logged: unknown[] = [];
+    const logSpy = vi.spyOn(console, "log").mockImplementation((line) => {
+      logged.push(JSON.parse(String(line)));
+    });
     const app = new Hono();
     app.get("/boom", (c) => mcpFaultResponse(c, new Error("transport fault")));
     const res = await app.request("/boom");
@@ -349,18 +355,24 @@ describe("mcpFaultResponse (P2-N252, criterion 2)", () => {
     expect(body.id).toBeNull();
     expect(body.error.code).toBe(-32603);
     expect(body.error.message).toContain("transport fault");
-    expect(errorSpy).toHaveBeenCalledTimes(1);
-    errorSpy.mockRestore();
+    expect(logged).toContainEqual(
+      expect.objectContaining({
+        event: "service-error",
+        step: "mcp-dispatch",
+        message: "transport fault",
+      }),
+    );
+    logSpy.mockRestore();
   });
 
   it("answers the same way for a non-Error throw", async () => {
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     const app = new Hono();
     app.get("/boom", (c) => mcpFaultResponse(c, "a plain string fault"));
     const res = await app.request("/boom");
     expect(res.status).toBe(200);
     const body = (await res.json()) as { error: { message: string } };
     expect(body.error.message).toContain("a plain string fault");
-    errorSpy.mockRestore();
+    logSpy.mockRestore();
   });
 });

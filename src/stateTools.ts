@@ -52,6 +52,7 @@ import {
   holdSchema,
   improvementAboutSchema,
   improvementPlaceSchema,
+  levelInputSchema,
   lineOrderField,
   lineSchema,
   nodeSchema,
@@ -292,7 +293,11 @@ import {
   latestIdempotentResultLine,
   parseIdempotentResults,
 } from "./model/idempotency.js";
-import { logWriteStep } from "./model/writeLog.js";
+import {
+  logServiceError,
+  logWriteStep,
+  recordServiceError,
+} from "./model/writeLog.js";
 
 /** What every enlisted session is told when it connects: the loop's
  * protocol, since nothing else reaches a session that was simply
@@ -1021,7 +1026,12 @@ export function registerStateTools(
         },
       );
     } catch (err) {
-      console.error("after-merge tool dispatch failed:", describeError(err));
+      await recordServiceError(
+        (message, buildLine) => store().appendJournalLine(message, buildLine),
+        "after-merge-tool-dispatch",
+        err,
+        { node: node.id, task },
+      );
     }
   };
 
@@ -1072,8 +1082,12 @@ export function registerStateTools(
       // A misconfigured deployment (no project, no GitHub App) never
       // succeeds on a retry: nothing is deferred for it, the same as
       // `!runtime` just below — only the check's own execution, once a
-      // runtime exists, answers `false` (P2-N171, criterion 2).
-      console.error("watch check failed:", describeError(err));
+      // runtime exists, answers `false` (P2-N171, criterion 2). Logged
+      // only, never journalled: a standing configuration fact, not a
+      // transient fault, would otherwise add one commit to every
+      // single write this deployment ever makes (node P2-N266,
+      // criterion 1, "each one left, with why").
+      logServiceError("watch-check-runtime", err, { sha: sha.sha });
       return true;
     }
     if (!runtime) return true;
@@ -1085,7 +1099,12 @@ export function registerStateTools(
       await runWatchCheck(store(), runtime, diff);
       return true;
     } catch (err) {
-      console.error("watch check failed:", describeError(err));
+      await recordServiceError(
+        (message, buildLine) => store().appendJournalLine(message, buildLine),
+        "watch-check",
+        err,
+        { sha: sha.sha },
+      );
       return false;
     }
   };
@@ -1103,9 +1122,10 @@ export function registerStateTools(
     try {
       runtime = fireRuntime();
     } catch (err) {
-      // See checkWatches's own first catch above: a misconfigured
-      // deployment is never deferred, only an execution failure is.
-      console.error("run check failed:", describeError(err));
+      // See checkWatches's own first catch above: logged only, never
+      // journalled — a standing configuration fact, never a transient
+      // fault (node P2-N266, criterion 1).
+      logServiceError("run-done-check-runtime", err, { sha: sha.sha });
       return true;
     }
     if (!runtime) return true;
@@ -1126,7 +1146,12 @@ export function registerStateTools(
       });
       return true;
     } catch (err) {
-      console.error("run check failed:", describeError(err));
+      await recordServiceError(
+        (message, buildLine) => store().appendJournalLine(message, buildLine),
+        "run-done-check",
+        err,
+        { sha: sha.sha },
+      );
       return false;
     }
   };
@@ -1143,14 +1168,23 @@ export function registerStateTools(
     try {
       runtime = watchRuntime();
     } catch (err) {
-      console.error("watch check failed:", describeError(err));
+      // Logged only, never journalled: see checkWatches's own first
+      // catch above for why (node P2-N266, criterion 1).
+      logServiceError("pull-request-watch-check-runtime", err, {
+        node: nodeId,
+      });
       return;
     }
     if (!runtime) return;
     try {
       await runPullRequestWatchCheck(store(), runtime, nodeId, cause);
     } catch (err) {
-      console.error("watch check failed:", describeError(err));
+      await recordServiceError(
+        (message, buildLine) => store().appendJournalLine(message, buildLine),
+        "pull-request-watch-check",
+        err,
+        { node: nodeId },
+      );
     }
   };
 
@@ -1175,9 +1209,9 @@ export function registerStateTools(
     try {
       runtime = fireRuntime();
     } catch (err) {
-      // See checkWatches's own first catch above: a misconfigured
-      // deployment is never deferred, only an execution failure is.
-      console.error("fire check failed:", describeError(err));
+      // Logged only, never journalled: see checkWatches's own first
+      // catch above for why (node P2-N266, criterion 1).
+      logServiceError("fire-check-runtime", err);
       return true;
     }
     if (!runtime) return true;
@@ -1193,7 +1227,11 @@ export function registerStateTools(
         session: session ?? null,
       });
     } catch (err) {
-      console.error("fire check failed:", describeError(err));
+      await recordServiceError(
+        (message, buildLine) => store().appendJournalLine(message, buildLine),
+        "fire-check",
+        err,
+      );
       ok = false;
     }
     // The merge watch (P2-N080): its own export, run at this same
@@ -1214,7 +1252,11 @@ export function registerStateTools(
         preRead ?? undefined,
       );
     } catch (err) {
-      console.error("merge watch check failed:", describeError(err));
+      await recordServiceError(
+        (message, buildLine) => store().appendJournalLine(message, buildLine),
+        "merge-watch-check",
+        err,
+      );
       ok = false;
     }
     // The after-merge tool point's own lazy verdict read (P6-N007,
@@ -1229,7 +1271,11 @@ export function registerStateTools(
         preRead ?? undefined,
       );
     } catch (err) {
-      console.error("after-merge tool check failed:", describeError(err));
+      await recordServiceError(
+        (message, buildLine) => store().appendJournalLine(message, buildLine),
+        "after-merge-tool-check",
+        err,
+      );
       ok = false;
     }
     await recordBareFireSymptoms(preRead);
@@ -1290,7 +1336,11 @@ export function registerStateTools(
         );
       }
     } catch (err) {
-      console.error("bare fire symptom recording failed:", describeError(err));
+      await recordServiceError(
+        (message, buildLine) => store().appendJournalLine(message, buildLine),
+        "bare-fire-symptom-recording",
+        err,
+      );
     }
   };
 
@@ -1329,9 +1379,11 @@ export function registerStateTools(
           ).event,
       );
     } catch (err) {
-      console.error(
-        "refused task_close symptom recording failed:",
-        describeError(err),
+      await recordServiceError(
+        (message, buildLine) => store().appendJournalLine(message, buildLine),
+        "refused-task-close-symptom-recording",
+        err,
+        { task: taskId },
       );
     }
   };
@@ -1350,9 +1402,9 @@ export function registerStateTools(
     try {
       runtime = triagerRuntime();
     } catch (err) {
-      // See checkWatches's own first catch above: a misconfigured
-      // deployment is never deferred, only an execution failure is.
-      console.error("triager check failed:", describeError(err));
+      // Logged only, never journalled: see checkWatches's own first
+      // catch above for why (node P2-N266, criterion 1).
+      logServiceError("triager-check-runtime", err);
       return true;
     }
     if (!runtime) return true;
@@ -1365,7 +1417,11 @@ export function registerStateTools(
       await runTriagerCheck(store(), runtime, { session: session ?? null });
       return true;
     } catch (err) {
-      console.error("triager check failed:", describeError(err));
+      await recordServiceError(
+        (message, buildLine) => store().appendJournalLine(message, buildLine),
+        "triager-check",
+        err,
+      );
       return false;
     }
   };
@@ -1483,9 +1539,10 @@ export function registerStateTools(
       const headSha = await store().headSha();
       journalText = await store().readJournalAt(headSha);
     } catch (err) {
-      console.error(
-        "resuming deferred checks failed (journal unreadable):",
-        describeError(err),
+      await recordServiceError(
+        (message, buildLine) => store().appendJournalLine(message, buildLine),
+        "resume-deferred-checks",
+        err,
       );
       return;
     }
@@ -1514,7 +1571,13 @@ export function registerStateTools(
               }),
           );
         } catch (err) {
-          console.error("checks-resumed append failed:", describeError(err));
+          await recordServiceError(
+            (message, buildLine) =>
+              store().appendJournalLine(message, buildLine),
+            "checks-resumed-append",
+            err,
+            { sha: entry.sha },
+          );
         }
       }
       // Out of budget partway through this entry: later, older-still
@@ -1581,7 +1644,12 @@ export function registerStateTools(
             }),
         );
       } catch (err) {
-        console.error("checks-deferred append failed:", describeError(err));
+        await recordServiceError(
+          (message, buildLine) => store().appendJournalLine(message, buildLine),
+          "checks-deferred-append",
+          err,
+          { sha: result.sha },
+        );
       }
     }
     return final;
@@ -1661,9 +1729,10 @@ export function registerStateTools(
           }),
       );
     } catch (err) {
-      console.error(
-        `idempotency record failed for ${idempotency.tool} ${idempotency.key}:`,
-        describeError(err),
+      await recordServiceError(
+        (message, buildLine) => store().appendJournalLine(message, buildLine),
+        "idempotency-record",
+        err,
       );
     }
   };
@@ -1713,9 +1782,10 @@ export function registerStateTools(
         return ok(latest.result);
       }
     } catch (err) {
-      console.error(
-        `idempotency lookup failed for ${tool} ${key}:`,
-        describeError(err),
+      await recordServiceError(
+        (message, buildLine) => store().appendJournalLine(message, buildLine),
+        "idempotency-lookup",
+        err,
       );
     }
     return perform(argsHash);
@@ -2305,6 +2375,24 @@ export function registerStateTools(
             "The node's criteria, by id and text, or null to clear them. " +
               "Counts as the node's scope, like title and outcome.",
           ),
+        complexity: levelInputSchema
+          .optional()
+          .describe(
+            "The node's complexity, by level (1 to 5) and basis. Refused " +
+              "under a task while the node's stage is past identified, " +
+              "planned or specified, naming the stage; the owner's own " +
+              "write (ownerInstruction, no task) is never refused. Not " +
+              "part of the node's scope.",
+          ),
+        value: levelInputSchema
+          .optional()
+          .describe(
+            "The node's delivered value, by level (1 to 5) and basis. " +
+              "Written only by the owner — ownerInstruction, with no " +
+              "task — and only while the node is verifying or done; a " +
+              "session's write under a task is refused, naming who may " +
+              "write it. Not part of the node's scope.",
+          ),
         questions: nodeSchema.shape.questions
           .nullable()
           .optional()
@@ -2430,6 +2518,7 @@ export function registerStateTools(
                     state,
                     input,
                     today(now),
+                    timestamp(now),
                     mergeRuleSetting,
                   );
                   changes = applied.changes;
@@ -3725,6 +3814,13 @@ export function registerStateTools(
             "the node's criteria, by id and text, as it delivers `docs`, " +
             "`title` and `outcome`.",
         ),
+        complexity: levelInputSchema
+          .optional()
+          .describe(
+            "What a `plan` or `specify` step closing `closed` delivers " +
+              "as the node's complexity, by level (1 to 5) and basis, as " +
+              "it delivers `criteria`.",
+          ),
         questions: nodeSchema.shape.questions.describe(
           "What a `specify` step closing `closed` delivers as the " +
             "node's questions, 1 to 10 strings, as it delivers `criteria`. " +
@@ -5037,10 +5133,11 @@ export function registerStateTools(
     source: (typeof IMPROVEMENT_SOURCES)[number],
     session: string,
   ): Promise<void> => {
+    let target: ReturnType<typeof parseProjectId> = null;
     try {
       const settings = await improveSettings();
       if (settings.orchestratorProject === null) return;
-      const target = parseProjectId(settings.orchestratorProject);
+      target = parseProjectId(settings.orchestratorProject);
       if (!target) return;
       const here = requireProject();
       if (projectId(target) === projectId(here)) return;
@@ -5061,9 +5158,14 @@ export function registerStateTools(
           ).event,
       );
     } catch (err) {
-      console.error(
-        "improvement entry routing to the orchestrator failed:",
-        describeError(err),
+      await recordServiceError(
+        target
+          ? (message, buildLine) =>
+              otherProjectStore(target!).appendJournalLine(message, buildLine)
+          : undefined,
+        "improvement-entry-routing",
+        err,
+        target ? { project: projectId(target) } : {},
       );
     }
   };
@@ -5237,7 +5339,13 @@ export function registerStateTools(
                     }),
                 );
               } catch (err) {
-                console.error("review-due append failed:", describeError(err));
+                await recordServiceError(
+                  (message, buildLine) =>
+                    store().appendJournalLine(message, buildLine),
+                  "review-due-append",
+                  err,
+                  { node: groupResult!.node },
+                );
               }
             }
             return afterWrite(
@@ -6332,6 +6440,7 @@ export function registerStateTools(
           RUN_JOURNAL_MONTHS,
         );
         const { firedSession } = parseJournal(journalText);
+        const settings = await improveSettings();
         const windows = buildProjectMeasuresOverWindows(
           {
             state: read.state,
@@ -6342,6 +6451,7 @@ export function registerStateTools(
             firedSession,
             taskOpens: parseTaskOpens(journalText),
             viewSessionLabel: VIEW_SESSION,
+            minimumPerCell: settings.minimumPerCell,
           },
           until,
         );

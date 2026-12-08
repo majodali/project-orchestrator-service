@@ -708,20 +708,26 @@ describe("runFireCheck", () => {
     expect(fireNoSession).toHaveLength(0);
   });
 
-  it("logs the session identifier and writes a fire-no-session line (reason session-unconfirmed) when the fired-session append fails twice (P2-N252, criteria 1 and 3)", async () => {
-    // Before this node, a double append failure here left no trace
+  it("logs a service-error line and writes a fire-no-session line (reason session-unconfirmed) when the fired-session append fails twice (P2-N252, criteria 1 and 3; P2-N266, criteria 1 and 2)", async () => {
+    // Before node P2-N252, a double append failure here left no trace
     // but the function's own logs: the live journal showed several
     // `fired` lines with neither a `fired-session` nor a
     // `fire-no-session` line after them, and zero `fire-no-session`
     // lines in the same month. This test's expectation changed with
-    // this node: it used to assert `fireNoSession` had length 0.
+    // that node: it used to assert `fireNoSession` had length 0. Node
+    // P2-N266 changed it again: the failure is now a structured
+    // `service-error` line on `console.log`, not a free-text
+    // `console.error` call, so this reads that instead.
     const repo = repoWith(baseState(), ENABLED_SETTINGS);
     const store = new StateStore({
       reader: repo,
       writer: writerFailingOn(repo, isFiredSessionWrite, 2),
       now: () => NOW,
     });
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const logged: unknown[] = [];
+    const logSpy = vi.spyOn(console, "log").mockImplementation((line) => {
+      logged.push(JSON.parse(String(line)));
+    });
 
     // Resolves to the preRead `runMergeWatchCheck` can reuse (node
     // P2-N179), not undefined: the state read fine, so it is never
@@ -737,9 +743,15 @@ describe("runFireCheck", () => {
       ),
     ).resolves.not.toBeNull();
 
-    expect(errorSpy).toHaveBeenCalledTimes(1);
-    expect(String(errorSpy.mock.calls[0]?.[0])).toContain("session_fired");
-    errorSpy.mockRestore();
+    const serviceErrors = logged.filter(
+      (l) => (l as { event?: string }).event === "service-error",
+    );
+    expect(serviceErrors).toHaveLength(1);
+    expect(serviceErrors[0]).toMatchObject({
+      step: "fire-session-append",
+      node: "P2-N001",
+    });
+    logSpy.mockRestore();
     const { fired, firedSession, fireNoSession } = parseJournal(
       journalAt(repo),
     );
@@ -756,7 +768,7 @@ describe("runFireCheck", () => {
     expect(fireNoSession[0]!.detail).toContain("session_fired");
   });
 
-  it("does not throw when the fire-no-session fallback write also fails after a double append failure (P2-N252, criterion 1)", async () => {
+  it("does not throw when the fire-no-session fallback write also fails after a double append failure (P2-N252, criterion 1; P2-N266, criteria 1 and 2)", async () => {
     const repo = repoWith(baseState(), ENABLED_SETTINGS);
     const isNoSessionWrite = (request: CommitRequest): boolean =>
       request.message.startsWith("fire-no-session ");
@@ -769,7 +781,10 @@ describe("runFireCheck", () => {
       ),
       now: () => NOW,
     });
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const logged: unknown[] = [];
+    const logSpy = vi.spyOn(console, "log").mockImplementation((line) => {
+      logged.push(JSON.parse(String(line)));
+    });
 
     await expect(
       runFireCheck(
@@ -779,8 +794,14 @@ describe("runFireCheck", () => {
       ),
     ).resolves.not.toBeNull();
 
-    expect(errorSpy).toHaveBeenCalledTimes(2);
-    errorSpy.mockRestore();
+    const serviceErrorSteps = logged
+      .filter((l) => (l as { event?: string }).event === "service-error")
+      .map((l) => (l as { step: string }).step);
+    expect(serviceErrorSteps).toEqual([
+      "fire-session-append",
+      "fire-no-session-fallback",
+    ]);
+    logSpy.mockRestore();
     const { fired, firedSession, fireNoSession } = parseJournal(
       journalAt(repo),
     );
