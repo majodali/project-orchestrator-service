@@ -236,6 +236,14 @@ import {
   runAttentionLine,
   viewFocusLine,
 } from "../model/runLedger.js";
+import { parseJournal, parseTaskOpens } from "../fire/ledger.js";
+import { RUN_JOURNAL_MONTHS } from "../fire/budgetRun.js";
+import {
+  parseCloseRefusedLines,
+  parseStepOfferedLines,
+} from "../model/measuresLedger.js";
+import { parseMergeRefusedLines } from "../planRegister/pullRequests.js";
+import { buildProjectMeasuresOverWindows } from "../model/projectMeasures.js";
 import { parseMeasureSettings } from "../measure/settings.js";
 import { readSettingsText } from "../settingsFile.js";
 import {
@@ -285,6 +293,7 @@ import {
   improvementsPagePath,
   renderImprovementsPage,
 } from "./improvementsPage.js";
+import { measuresPagePath, renderMeasuresPage } from "./measuresPage.js";
 import { renderNodeMain, renderNodePage } from "./nodePage.js";
 import {
   renderNodePanel,
@@ -3059,6 +3068,79 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     return htmlResponse(
       c,
       renderImprovementsPage(state, read.commit, resolved.projects),
+      200,
+    );
+  });
+
+  // The measures page (P5-N101, child 4, criterion 10): the project's
+  // seven value measures, each as a trend over its five windows.
+  app.get("/view/:owner/:repo/measures", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const resolved = resolveProject(owner, repo);
+    if (!resolved.ok) {
+      return simplePage(
+        c,
+        resolved.status === 500 ? "The view is not configured" : "Not found",
+        resolved.message,
+        resolved.status,
+      );
+    }
+    const requestedRef = c.req.query("ref") || undefined;
+    const selfPath = measuresPagePath(owner, repo);
+    const read = await statePage(
+      c,
+      owner,
+      repo,
+      requestedRef,
+      selfPath,
+      resolved.projects,
+    );
+    if (!read.ok) return read.response;
+    const { state } = stateAtPage(read.page.files.get(STATE_PATH)!);
+    if (state === null) {
+      return notFoundPage(
+        c,
+        read.commit,
+        selfPath,
+        `${STATE_PATH} at ${read.page.sha} does not validate; the plan tree lists the problems.`,
+        resolved.projects,
+      );
+    }
+    // Read-only, as `readJournalTextOf` above reads two months: a
+    // view page writes nothing, so it never needs `projectStoreFn`'s
+    // own writer, which refuses to build with no GitHub App
+    // configured (criterion 10 asks only that the figures show, not
+    // that the view gain a write path it never had).
+    let journalText = "";
+    let month = now();
+    for (let i = 0; i < RUN_JOURNAL_MONTHS; i += 1) {
+      const text = await readOptionalAtPageSha(
+        read.source,
+        cache,
+        read.page,
+        journalPathFor(month),
+      );
+      journalText = (text ?? "") + journalText;
+      month = previousMonth(month);
+    }
+    const { firedSession } = parseJournal(journalText);
+    const windows = buildProjectMeasuresOverWindows(
+      {
+        state,
+        journalText,
+        stepOffered: parseStepOfferedLines(journalText),
+        closeRefused: parseCloseRefusedLines(journalText),
+        mergeRefused: parseMergeRefusedLines(journalText),
+        firedSession,
+        taskOpens: parseTaskOpens(journalText),
+        viewSessionLabel: VIEW_SESSION,
+      },
+      now(),
+    );
+    return htmlResponse(
+      c,
+      renderMeasuresPage(windows, read.commit, resolved.projects),
       200,
     );
   });

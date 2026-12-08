@@ -160,6 +160,7 @@ import {
   appendMergeRefusalLine,
   ensureMerged,
   mergeRefusalRawText,
+  parseMergeRefusedLines,
   type ChangedFile,
   type PullRequests,
   type PullRequestState,
@@ -223,6 +224,12 @@ import {
 } from "./fire/ledger.js";
 import { buildRunMeasures } from "./model/runMeasures.js";
 import { reduceRunMeasures } from "./model/runFiguresBudget.js";
+import {
+  appendCloseRefusedLine,
+  parseCloseRefusedLines,
+  parseStepOfferedLines,
+} from "./model/measuresLedger.js";
+import { buildProjectMeasuresOverWindows } from "./model/projectMeasures.js";
 import { VIEW_SESSION } from "./view/parts.js";
 import {
   appendMergeWatchLines,
@@ -4458,12 +4465,40 @@ export function registerStateTools(
           // own result to do it, then lets `run` answer exactly the
           // refusal it always has.
           await recordRefusedTaskClose(input.taskId, describeError(err));
+          // `close-refused` (P5-N101, child 4, "Rework and refusals"):
+          // every other refusal of this close, mirroring the symptom
+          // above with its own event — a merge refusal already has
+          // one (`appendMergeRefusalLine`, inside the trial above), so
+          // this never fires for it, the two mutually exclusive
+          // outcomes of the same throw.
+          if (!(err instanceof NotMergeableError)) {
+            await appendCloseRefusedLine(
+              store(),
+              {
+                task: input.taskId,
+                node: null,
+                session: input.session ?? null,
+                reason: describeError(err),
+              },
+              now(),
+            );
+          }
           throw err;
         });
         if (result.isError) {
           await recordRefusedTaskClose(
             input.taskId,
             result.content[0]?.text ?? "refused",
+          );
+          await appendCloseRefusedLine(
+            store(),
+            {
+              task: input.taskId,
+              node: null,
+              session: input.session ?? null,
+              reason: result.content[0]?.text ?? "refused",
+            },
+            now(),
           );
         }
         return result;
@@ -4859,6 +4894,7 @@ export function registerStateTools(
                 reason: input.reason,
                 causeParent: settings.causeParent,
                 session: input.session,
+                addedAt: timestamp(now),
               });
               groupResult = grouped.result;
               return grouped.event;
@@ -4995,7 +5031,7 @@ export function registerStateTools(
               input,
               `${input.parentId ?? input.line ?? "plan"}: node added`,
               (state) => {
-                const added = addNode(state, input);
+                const added = addNode(state, input, timestamp(now));
                 id = added.node.id;
                 return added.event;
               },
@@ -5439,6 +5475,7 @@ export function registerStateTools(
                   node: resolvedNode,
                   question,
                   ...(input.summary ? { summary: input.summary } : {}),
+                  opened: timestamp(now),
                   options: input.options ?? [],
                   default: input.default,
                   chosen: null,
@@ -5828,6 +5865,71 @@ export function registerStateTools(
             endedAt: e.ts,
           })),
         });
+      }),
+  );
+
+  server.registerTool(
+    "measures_read",
+    {
+      title: "Read the project's measures",
+      description:
+        "Answers the project's seven value measures (P5-N101, child 4; D605's " +
+        "answer) over its fixed five windows — the last 7 days and each of the " +
+        "4 weeks before — each naming the value it returns, its unit, its " +
+        "direction and its source; a window with no line to read answers null " +
+        "with its reason. Rests on no text match of a note: two journal " +
+        "events carry it, `step-offered` and `close-refused`, decision wait " +
+        "and lead time taking fields instead (`opened` on the decision, " +
+        "`added` on the node). A measure that overlaps a `run_read` figure " +
+        "cites it there; `run_read` is unchanged.",
+      inputSchema: {
+        until: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            "The instant the five windows count back from, read by `Date`; " +
+              "default: now.",
+          ),
+      },
+    },
+    async (input) =>
+      run(async () => {
+        let until = now();
+        if (input.until !== undefined) {
+          const parsed = new Date(input.until);
+          if (Number.isNaN(parsed.getTime())) {
+            return toolError(
+              `refused: until ${JSON.stringify(input.until)} is not a date.`,
+            );
+          }
+          until = parsed;
+        }
+        const read = await store().read();
+        if (read.state === null) {
+          return toolError(
+            `orchestration/state.json at ${read.sha} does not validate`,
+          );
+        }
+        const journalText = await store().readJournalMonths(
+          read.sha,
+          RUN_JOURNAL_MONTHS,
+        );
+        const { firedSession } = parseJournal(journalText);
+        const windows = buildProjectMeasuresOverWindows(
+          {
+            state: read.state,
+            journalText,
+            stepOffered: parseStepOfferedLines(journalText),
+            closeRefused: parseCloseRefusedLines(journalText),
+            mergeRefused: parseMergeRefusedLines(journalText),
+            firedSession,
+            taskOpens: parseTaskOpens(journalText),
+            viewSessionLabel: VIEW_SESSION,
+          },
+          until,
+        );
+        return ok({ windows });
       }),
   );
 }

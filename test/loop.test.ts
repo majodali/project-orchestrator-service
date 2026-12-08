@@ -666,15 +666,28 @@ describe("the claim and the close-out", () => {
       .get(journalPathFor(NOW))!
       .trim()
       .split("\n")
-      .map(
-        (l) => JSON.parse(l) as { task: string; session: string; note: string },
-      );
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    // Two `step-offered` lines ride beside their own commit's own
+    // `state-written` line (P5-N101, child 4), carrying no task or
+    // session: the check node P1-N005 newly offers verify the moment
+    // T001 closes it into being, and P1-N004 newly offers plan the
+    // moment T002's close marks P1-N003 done.
     expect(journal.map((e) => `${e.task} ${e.session}`)).toEqual([
       "T001 session one",
       "T001 null",
+      "undefined undefined",
       "T002 session two",
       "T002 null",
+      "undefined undefined",
       "T002 null",
+    ]);
+    expect(
+      journal
+        .filter((e) => e.event === "step-offered")
+        .map((e) => ({ node: e.node, step: e.step })),
+    ).toEqual([
+      { node: "P1-N005", step: "verify" },
+      { node: "P1-N004", step: "plan" },
     ]);
   });
 

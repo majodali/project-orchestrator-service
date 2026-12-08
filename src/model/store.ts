@@ -11,6 +11,8 @@
  */
 
 import { checkState, childrenOf, type Finding } from "./check.js";
+import { stepsNewlyOffered } from "./loop.js";
+import { stepOfferedLine } from "./measuresLedger.js";
 import { orderSiblingsByDependency } from "./order.js";
 import { renderBacklog, renderPlan, renderRegister } from "./render.js";
 import { formatState, type State } from "./schema.js";
@@ -742,10 +744,11 @@ export class StateStore {
     const violations = findings.filter((f) => f.severity === "violation");
     if (violations.length > 0) throw new WriteRefusedError(violations);
 
+    const ts = this.now()
+      .toISOString()
+      .replace(/\.\d{3}Z$/, "Z");
     const line = JSON.stringify({
-      ts: this.now()
-        .toISOString()
-        .replace(/\.\d{3}Z$/, "Z"),
+      ts,
       event: "state-written",
       task: event.task,
       node: event.node,
@@ -757,12 +760,22 @@ export class StateStore {
       note: event.note,
       kind: event.kind,
     });
+    // `step-offered` (P5-N101, child 4, refinement 1): one line for
+    // every (node, step) pair this commit newly offers, read off the
+    // state before and after rather than taught to each of the many
+    // writes that can offer one — a hold lifted, a decision closed,
+    // a dependency done, a node added. Appended beside the
+    // `state-written` line, in the same commit, never its own.
+    const stepOfferedLines = stepsNewlyOffered(parsed.state, next).map((o) =>
+      stepOfferedLine({ ts, node: o.node, step: o.step }),
+    );
+    const journalLine = [line, ...stepOfferedLines].join("\n");
     const files = new Map<string, string>([
       [STATE_PATH, formatState(next)],
       [REGISTER_PATH, renderRegister(next)],
       [PLAN_PATH, renderPlan(next)],
       [BACKLOG_PATH, renderBacklog(next)],
-      [journalPath, appendLine(journal, line)],
+      [journalPath, appendLine(journal, journalLine)],
     ]);
     if (event.reportFile) {
       files.set(event.reportFile.path, event.reportFile.content);
@@ -783,7 +796,7 @@ export class StateStore {
       files.get(STATE_PATH)!,
       result.sha,
       journalPath,
-      line,
+      journalLine,
       message,
     );
     const heldStatus = await this.readHeldStatus();
@@ -877,10 +890,11 @@ export class StateStore {
     const violations = findings.filter((f) => f.severity === "violation");
     if (violations.length > 0) throw new WriteRefusedError(violations);
 
+    const ts = this.now()
+      .toISOString()
+      .replace(/\.\d{3}Z$/, "Z");
     const line = JSON.stringify({
-      ts: this.now()
-        .toISOString()
-        .replace(/\.\d{3}Z$/, "Z"),
+      ts,
       event: "state-written",
       task: event.task,
       node: event.node,
@@ -892,11 +906,16 @@ export class StateStore {
       note: event.note,
       kind: event.kind,
     });
+    // `step-offered`, as `attemptGitFirst` above writes it.
+    const stepOfferedLines = stepsNewlyOffered(parsed.state, next).map((o) =>
+      stepOfferedLine({ ts, node: o.node, step: o.step }),
+    );
+    const journalLine = [line, ...stepOfferedLines].join("\n");
 
     const { version } = await this.held!.takePending!(owner, repo, {
       state: formatState(next),
       journalPath,
-      journalLine: line,
+      journalLine,
       message,
     });
     await this.writeMarker(baseSha, version);

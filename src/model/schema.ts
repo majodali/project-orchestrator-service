@@ -305,6 +305,11 @@ export const nodeSchema = z.object({
     plan: z.string().min(1).nullable(),
     spec: z.string().min(1).nullable(),
   }),
+  /** When the node was added (P5-N101, child 4, "Lead time"):
+   * `.optional()` with no default, written only by `node_add`, so a
+   * node added before this field existed reads as absent rather than
+   * a false `null` (RU-019 answers that gap at the measure, not here). */
+  added: timestamp.optional(),
   /** The date the node reached `done`, when known. */
   done: date.nullable(),
   /** Short free text: dates, gate facts, what the register line carried
@@ -591,6 +596,11 @@ export const decisionSchema = z.object({
    * bound. Written only by `decision_open`; absent on a decision
    * opened before this field existed. */
   summary: z.string().min(1).max(DECISION_SUMMARY_MAX_CHARS).optional(),
+  /** When the decision was opened (P5-N101, child 4, "Decision wait"):
+   * `.optional()` with no default, written only by `decision_open`, so
+   * a decision opened before this field existed reads as absent
+   * (RU-019 answers that gap at the measure, not here). */
+  opened: timestamp.optional(),
   options: z.array(z.string().min(1)),
   default: z.string().min(1).nullable(),
   chosen: z.string().min(1).nullable(),

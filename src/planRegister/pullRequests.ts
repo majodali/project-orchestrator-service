@@ -764,3 +764,49 @@ export async function appendMergeRefusalLine(
     } satisfies MergeRefusedLine),
   );
 }
+
+/** Parses every `merge-refused` line of a journal's text (P5-N101,
+ * child 4, "Rework and refusals"): the first reader of a line this
+ * module has only written until now. A line that is not JSON, or
+ * JSON missing a field this shape needs, is skipped rather than
+ * thrown on (mirrors `src/fire/ledger.ts`'s `parseJournal`). */
+export function parseMergeRefusedLines(text: string): MergeRefusedLine[] {
+  const out: MergeRefusedLine[] = [];
+  for (const rawLine of text.split("\n")) {
+    const trimmed = rawLine.trim();
+    if (trimmed === "") continue;
+    let value: unknown;
+    try {
+      value = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    if (typeof value !== "object" || value === null) continue;
+    const obj = value as Record<string, unknown>;
+    if (
+      obj.event === "merge-refused" &&
+      typeof obj.ts === "string" &&
+      typeof obj.ref === "string" &&
+      typeof obj.mergeableState === "string" &&
+      typeof obj.reason === "string"
+    ) {
+      out.push({
+        ts: obj.ts,
+        event: "merge-refused",
+        node: typeof obj.node === "string" ? obj.node : null,
+        task: typeof obj.task === "string" ? obj.task : null,
+        session: typeof obj.session === "string" ? obj.session : null,
+        ref: obj.ref,
+        mergeable: typeof obj.mergeable === "boolean" ? obj.mergeable : null,
+        mergeableState: obj.mergeableState,
+        mergeCall:
+          typeof obj.mergeCall === "object" && obj.mergeCall !== null
+            ? (obj.mergeCall as MergeRefusedLine["mergeCall"])
+            : null,
+        reason: obj.reason,
+        rules: (obj.rules ?? null) as MergeRefusedLine["rules"],
+      });
+    }
+  }
+  return out;
+}
