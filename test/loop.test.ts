@@ -1260,7 +1260,10 @@ describe("the way a task was taken (P5-N010)", () => {
         content: Array<{ text: string }>;
       };
     };
-    return body.result;
+    // The HTTP status alongside the tool result (P2-N252, criterion
+    // 2): a worded refusal is never carried on a bare 500, the exact
+    // fault D581 records task_open answering twice for P2-N250.
+    return { ...body.result, status: res.status };
   }
 
   function firedLine(overrides: Record<string, unknown> = {}): string {
@@ -1329,6 +1332,37 @@ describe("the way a task was taken (P5-N010)", () => {
       nodeId: "P1-N003",
       step: "execute",
     });
+    // A worded refusal, at 200 — never the bare HTTP 500 D581 records
+    // task_open answering twice for P2-N250 under exactly this
+    // condition (P2-N252, criterion 2).
+    expect(opened.status).toBe(200);
+    expect(opened.isError).toBe(true);
+    expect(opened.content[0]!.text).toContain("no fired event precedes");
+    expect(stateAtHead(repo).tasks).toHaveLength(0);
+  });
+
+  it("refuses a bare claim on a verify step the same way, never a bare HTTP 500 (D581, P2-N252, criterion 2)", async () => {
+    // The exact shape of D581's fault: a check node's own `verify`
+    // step, no `taken`, no fired precedent — task_open for P2-N250 was
+    // answered twice with HTTP 500 under this condition; the call
+    // naming `taken: "service"` explicitly committed as T923.
+    const state = plan();
+    state.nodes.push(
+      node({
+        id: "P1-N005",
+        kind: "check",
+        title: "Verification of The line of work",
+        outcome: "P1-N001 is verified against its outcome.",
+        stage: "specified",
+        parent: "P1-N001",
+      }),
+    );
+    const repo = repoWith(state);
+    const opened = await openRaw(appOver(repo), {
+      nodeId: "P1-N005",
+      step: "verify",
+    });
+    expect(opened.status).toBe(200);
     expect(opened.isError).toBe(true);
     expect(opened.content[0]!.text).toContain("no fired event precedes");
     expect(stateAtHead(repo).tasks).toHaveLength(0);

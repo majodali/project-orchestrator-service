@@ -708,7 +708,13 @@ describe("runFireCheck", () => {
     expect(fireNoSession).toHaveLength(0);
   });
 
-  it("logs the session identifier when the fired-session append fails twice, without throwing or writing fire-no-session (P2-N154, criterion 2)", async () => {
+  it("logs the session identifier and writes a fire-no-session line (reason session-unconfirmed) when the fired-session append fails twice (P2-N252, criteria 1 and 3)", async () => {
+    // Before this node, a double append failure here left no trace
+    // but the function's own logs: the live journal showed several
+    // `fired` lines with neither a `fired-session` nor a
+    // `fire-no-session` line after them, and zero `fire-no-session`
+    // lines in the same month. This test's expectation changed with
+    // this node: it used to assert `fireNoSession` had length 0.
     const repo = repoWith(baseState(), ENABLED_SETTINGS);
     const store = new StateStore({
       reader: repo,
@@ -719,8 +725,8 @@ describe("runFireCheck", () => {
 
     // Resolves to the preRead `runMergeWatchCheck` can reuse (node
     // P2-N179), not undefined: the state read fine, so it is never
-    // null here. The test's own point — no throw, no fire-no-session
-    // line — stands either way.
+    // null here. The test's own point — no throw, and the journal
+    // carries the outcome — stands either way.
     await expect(
       runFireCheck(
         store,
@@ -733,6 +739,47 @@ describe("runFireCheck", () => {
 
     expect(errorSpy).toHaveBeenCalledTimes(1);
     expect(String(errorSpy.mock.calls[0]?.[0])).toContain("session_fired");
+    errorSpy.mockRestore();
+    const { fired, firedSession, fireNoSession } = parseJournal(
+      journalAt(repo),
+    );
+    expect(fired).toHaveLength(1);
+    expect(firedSession).toHaveLength(0);
+    expect(fireNoSession).toHaveLength(1);
+    expect(fireNoSession[0]).toMatchObject({
+      node: fired[0]!.node,
+      step: fired[0]!.step,
+      task: fired[0]!.task,
+      reason: "session-unconfirmed",
+      status: null,
+    });
+    expect(fireNoSession[0]!.detail).toContain("session_fired");
+  });
+
+  it("does not throw when the fire-no-session fallback write also fails after a double append failure (P2-N252, criterion 1)", async () => {
+    const repo = repoWith(baseState(), ENABLED_SETTINGS);
+    const isNoSessionWrite = (request: CommitRequest): boolean =>
+      request.message.startsWith("fire-no-session ");
+    const store = new StateStore({
+      reader: repo,
+      writer: writerFailingOn(
+        repo,
+        (request) => isFiredSessionWrite(request) || isNoSessionWrite(request),
+        3,
+      ),
+      now: () => NOW,
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await expect(
+      runFireCheck(
+        store,
+        fakeRuntime(repo, async () => OK_RESPONSE),
+        { session: null },
+      ),
+    ).resolves.not.toBeNull();
+
+    expect(errorSpy).toHaveBeenCalledTimes(2);
     errorSpy.mockRestore();
     const { fired, firedSession, fireNoSession } = parseJournal(
       journalAt(repo),
