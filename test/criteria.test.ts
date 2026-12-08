@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { criteriaOf } from "../src/view/criteria.js";
+import { criteriaOf } from "../src/model/criteriaFromNote.js";
 
 /**
  * The rule that reads a node's criteria list from its note (node

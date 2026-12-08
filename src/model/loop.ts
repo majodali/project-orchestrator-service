@@ -37,7 +37,9 @@ import {
   type CostSource,
   type Decision,
   type FindingEntry,
+  type ImprovementAbout,
   type ImprovementEntry,
+  type ImprovementFrom,
   type ImprovementPlace,
   type ImprovementSource,
   type Node,
@@ -47,6 +49,7 @@ import {
   type TaskStatus,
   type Taken,
   type ToolPoint,
+  type ToolRunResult,
   type Tools,
 } from "./schema.js";
 
@@ -813,6 +816,7 @@ export function scopeOf(node: Node): string {
     tools: node.tools ?? null,
     after: node.after,
     docs: node.docs,
+    criteria: node.criteria ?? null,
   });
 }
 
@@ -1004,6 +1008,10 @@ export interface CloseInput {
    * nothing committed unless every path is provably disjoint from the
    * node's fence. */
   acceptanceCheck?: AcceptanceCheck | null;
+  /** What a `plan` or `specify` step closing `closed` delivers as the
+   * node's criteria (docs/specs/p5-n092-criterion-status.md, The
+   * field), as it delivers `docs`, `fence` and `next`. */
+  criteria?: Node["criteria"];
   /** The node's custom tools, delivered at a `specify` step's close
    * with status `closed`, as `fence`, `docs` and `next` are (P6-N007,
    * child A1): null, or an object of the three tool points. */
@@ -1033,6 +1041,14 @@ export interface CloseInput {
    * outright over `ACCEPTANCE_OUTPUT_MAX_CHARS`. Refused on any step
    * but `verify`. Needs no I/O, so this runs the whole check itself. */
   acceptance?: AcceptanceRecord;
+  /** Each effective `atVerify` tool's result (P6-N007, child A3,
+   * criteria 4, 5 and 9): read by the caller through A2's own module
+   * before this runs (this needs no I/O), and recorded on the task
+   * whichever way a verdict falls (D610) — never refused, and never
+   * checked against the step here beyond where it is applied below.
+   * Refused on any step but `verify`, as `findings` and `acceptance`
+   * are. */
+  toolRuns?: ToolRunResult[];
   /** The review round's full text (P6-N052): required at a verify
    * close's `closed`, `blocked` and `needs-judgment`, refused over
    * `REPORT_MAX_CHARS`. Refused on any step but `verify`. Written, in
@@ -1107,6 +1123,11 @@ export function closeTask(
       `refused: acceptance is only for a verify close, not ${task.step}. Nothing was committed.`,
     );
   }
+  if (input.toolRuns !== undefined && task.step !== "verify") {
+    throw new NotFoundError(
+      `refused: toolRuns is only for a verify close, not ${task.step}. Nothing was committed.`,
+    );
+  }
   if (input.report !== undefined && task.step !== "verify") {
     throw new NotFoundError(
       `refused: report is only for a verify close, not ${task.step}. Nothing was committed.`,
@@ -1154,6 +1175,7 @@ export function closeTask(
   }
   if (input.showcase !== undefined) task.showcase = input.showcase;
   if (input.findings !== undefined) task.findings = input.findings;
+  if (input.toolRuns !== undefined) task.toolRuns = input.toolRuns;
   // Criterion 4 (P5-N111): on every step and every status, before the
   // ask-driven hold below, so a fault is recorded even when the close
   // itself cannot finish the node.
@@ -1311,6 +1333,12 @@ export function closeTask(
       (input.fence !== undefined || input.acceptanceCheck !== undefined)
     ) {
       assertAcceptanceCheckDisjoint(state, node);
+    }
+    if (
+      (task.step === "plan" || task.step === "specify") &&
+      input.criteria !== undefined
+    ) {
+      node.criteria = input.criteria;
     }
     if (task.step === "specify" && input.tools !== undefined) {
       node.tools = input.tools;
@@ -1486,6 +1514,11 @@ export interface AddInput {
    * set (P6-N006, child A1). Refused with nothing committed unless
    * every path is provably disjoint from `fence`. */
   acceptanceCheck?: AcceptanceCheck | null;
+  /** The node's criteria, by id and text, or absent (the default): a
+   * `break down` step may enter a child with its criteria already
+   * set, as it may `fence` and `acceptanceCheck` (docs/specs/
+   * p5-n092-criterion-status.md, The field). */
+  criteria?: Node["criteria"];
   /** The node's custom tools, by the three points, or null (the
    * default): a `break down` step may enter a child with its tools
    * already set (P6-N007, child A1). */
@@ -1560,6 +1593,7 @@ export function addNode(
     ...(input.acceptanceCheck !== undefined
       ? { acceptanceCheck: input.acceptanceCheck }
       : {}),
+    ...(input.criteria !== undefined ? { criteria: input.criteria } : {}),
     ...(input.tools !== undefined ? { tools: input.tools } : {}),
     ...(input.budget !== undefined ? { budget: input.budget } : {}),
     ...(input.mergeRule !== undefined ? { mergeRule: input.mergeRule } : {}),
@@ -1843,6 +1877,12 @@ export interface ImprovementInput {
   text: string;
   source: ImprovementSource;
   session: string;
+  /** What the entry concerns (P5-N101, child 10, criterion 16): absent
+   * reads as this project's own product. */
+  about?: ImprovementAbout;
+  /** Present only on a copy routed in from another project's own list
+   * (criterion 16): names that project and the entry it came from. */
+  from?: ImprovementFrom;
 }
 
 /**
@@ -1865,6 +1905,8 @@ export function addImprovementEntry(
     by: input.session,
     place: input.place,
     text: input.text,
+    ...(input.about !== undefined ? { about: input.about } : {}),
+    ...(input.from !== undefined ? { from: input.from } : {}),
   };
   state.improvements = [...(state.improvements ?? []), entry];
   return {

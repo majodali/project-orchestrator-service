@@ -35,6 +35,13 @@ import type {
 } from "../../src/planRegister/pullRequestDetails.js";
 import { PreviewDispatchError } from "../../src/planRegister/previewDispatch.js";
 import type { PreviewDispatch } from "../../src/planRegister/previewDispatch.js";
+import { ToolRunError } from "../../src/planRegister/toolRunClient.js";
+import type {
+  ToolDispatch,
+  ToolDispatchResult,
+  ToolRunReadResult,
+  ToolRunReader,
+} from "../../src/planRegister/toolRunClient.js";
 import type {
   StoredVersionMarker,
   VersionMarker,
@@ -408,6 +415,90 @@ export class FakePreviewDispatch implements PreviewDispatch {
       this.nextFailure = undefined;
       throw new PreviewDispatchError(reason, 403, "fake failure");
     }
+  }
+}
+
+/**
+ * A fake tool-run client (P6-N007, child A2): `dispatch` and
+ * `readVerdict` each record every call; a workflow not named in
+ * `verdicts` reads `passed`, so a test with no stake in the dispatch
+ * itself (such as A1's, test/toolsOnNode.test.ts) needs no setup for
+ * an execute close to go through. `failDispatch`/`failRead` make the
+ * next call of each throw once, as a real GitHub refusal would.
+ */
+export class FakeToolRun implements ToolDispatch, ToolRunReader {
+  readonly dispatches: Array<{
+    owner: string;
+    repo: string;
+    workflowFile: string;
+    ref: string;
+    toolInputText: string;
+  }> = [];
+  readonly reads: Array<{
+    owner: string;
+    repo: string;
+    workflowFile: string;
+    headSha: string;
+    dispatchedAt: Date;
+    identifier: string;
+  }> = [];
+  readonly verdicts = new Map<string, ToolRunReadResult>();
+  private refHeadShaValue = "f".repeat(40);
+  private dispatchFailure: string | undefined;
+  private readFailure: string | undefined;
+
+  setVerdict(workflowFile: string, result: ToolRunReadResult): void {
+    this.verdicts.set(workflowFile, result);
+  }
+
+  setRefHeadSha(sha: string): void {
+    this.refHeadShaValue = sha;
+  }
+
+  failDispatch(reason: string): void {
+    this.dispatchFailure = reason;
+  }
+
+  failRead(reason: string): void {
+    this.readFailure = reason;
+  }
+
+  async dispatch(input: {
+    owner: string;
+    repo: string;
+    workflowFile: string;
+    ref: string;
+    toolInputText: string;
+  }): Promise<ToolDispatchResult> {
+    this.dispatches.push(input);
+    if (this.dispatchFailure !== undefined) {
+      const reason = this.dispatchFailure;
+      this.dispatchFailure = undefined;
+      throw new ToolRunError(reason, 404, "fake failure");
+    }
+    return { refHeadSha: this.refHeadShaValue };
+  }
+
+  async readVerdict(input: {
+    owner: string;
+    repo: string;
+    workflowFile: string;
+    headSha: string;
+    dispatchedAt: Date;
+    identifier: string;
+  }): Promise<ToolRunReadResult> {
+    this.reads.push(input);
+    if (this.readFailure !== undefined) {
+      const reason = this.readFailure;
+      this.readFailure = undefined;
+      throw new ToolRunError(reason, 500, "fake failure");
+    }
+    return (
+      this.verdicts.get(input.workflowFile) ?? {
+        state: "passed",
+        runUrl: `https://github.com/${input.owner}/${input.repo}/actions/runs/1`,
+      }
+    );
   }
 }
 

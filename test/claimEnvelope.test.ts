@@ -151,6 +151,33 @@ describe("buildEnvelope (P2-N081 §2-3, C2)", () => {
     expect(envelope.tasksOmitted).toBe(3);
   });
 
+  it("carries a task's toolRuns, when it has any (P6-N007, child A3, criterion 9)", () => {
+    const state = baseState({
+      tasks: [
+        task({
+          id: "T001",
+          node: CLAIMED,
+          step: "verify",
+          toolRuns: [
+            {
+              workflow: "verify.yml",
+              pullRequest: `${OTHER}#1`,
+              verdict: "passed",
+            },
+          ],
+        }),
+        task({ id: "T002", node: CLAIMED }),
+      ],
+    });
+    const envelope = buildEnvelope(state, CLAIMED, {}, Infinity);
+    const withTools = envelope.tasks.find((t) => t.id === "T001")!;
+    const withoutTools = envelope.tasks.find((t) => t.id === "T002")!;
+    expect(withTools.toolRuns).toEqual([
+      { workflow: "verify.yml", pullRequest: `${OTHER}#1`, verdict: "passed" },
+    ]);
+    expect(withoutTools.toolRuns).toBeUndefined();
+  });
+
   it("answers an empty envelope with no reduction when there is nothing to lean (baseline)", () => {
     const state = baseState();
     const envelope = buildEnvelope(
