@@ -63,7 +63,11 @@ import {
   appendServiceErrorJournalLine,
   logServiceError,
 } from "./model/writeLog.js";
-import { getRequestScope, runWithRequestScope } from "./model/requestScope.js";
+import {
+  getRequestScope,
+  logGithubCalls,
+  runWithRequestScope,
+} from "./model/requestScope.js";
 import { getServiceIdentity } from "./serviceInfo.js";
 import type { InvokedQualifierInfo } from "./serviceInfo.js";
 import { describeLastSeenGithubRateLimit } from "./planRegister/defaultFetcher.js";
@@ -243,7 +247,13 @@ export function createApp(options: CreateAppOptions = {}): Hono {
         project: projectFromPath(c.req.path),
         place: c.req.routePath,
       },
-      () => next(),
+      async () => {
+        await next();
+        // One `github-calls` line per request, `/mcp` and `/view`
+        // alike (node P2-N289, criterion 1): after every call this
+        // request's own work was going to make has already run.
+        logGithubCalls();
+      },
     );
   });
 

@@ -21,6 +21,14 @@ export interface CommitRequest {
   message: string;
   /** Repository path to the file's full new content. */
   files: ReadonlyMap<string, string>;
+  /** `expectedHeadSha`'s own tree SHA, when the caller already read it
+   * resolving the ref (node P2-N289, criterion 5, `ResolvedCommit.treeSha`):
+   * lets this call skip the two GETs it otherwise makes to learn the
+   * same thing, going straight to the tree/commit/ref-update three
+   * calls below. A caller that passes none keeps today's five —
+   * reading the ref and the head commit itself, and still detecting a
+   * moved branch there, before creating anything. */
+  treeSha?: string;
 }
 
 export interface CommitResult {
@@ -94,25 +102,34 @@ export class GithubAppGitWriter implements GitWriter {
     const headers = await this.requestHeaders();
     const refPath = `refs/heads/${request.branch}`;
 
-    // The head as it stands. A branch that already moved fails here,
-    // before any object is created.
-    const ref = (await this.get(
-      `git/ref/heads/${request.branch}`,
-      headers,
-    )) as {
-      object: { sha: string };
-    };
-    if (ref.object.sha !== request.expectedHeadSha) {
-      throw new GitConflictError(
-        request.branch,
-        request.expectedHeadSha,
-        ref.object.sha,
-      );
+    // With no `treeSha` given, read the head as it stands first: a
+    // branch that already moved fails here, before any object is
+    // created (today's five-call path, kept for a caller that has not
+    // already resolved the ref). A caller that passes `treeSha`
+    // (node P2-N289, criterion 5) skips both these GETs — the three
+    // calls below still detect a moved branch, from the ref update's
+    // own refusal.
+    let baseTreeSha = request.treeSha;
+    if (baseTreeSha === undefined) {
+      const ref = (await this.get(
+        `git/ref/heads/${request.branch}`,
+        headers,
+      )) as {
+        object: { sha: string };
+      };
+      if (ref.object.sha !== request.expectedHeadSha) {
+        throw new GitConflictError(
+          request.branch,
+          request.expectedHeadSha,
+          ref.object.sha,
+        );
+      }
+      const head = (await this.get(
+        `git/commits/${request.expectedHeadSha}`,
+        headers,
+      )) as { tree: { sha: string } };
+      baseTreeSha = head.tree.sha;
     }
-    const head = (await this.get(
-      `git/commits/${request.expectedHeadSha}`,
-      headers,
-    )) as { tree: { sha: string } };
 
     const tree: Array<{
       path: string;
@@ -124,7 +141,7 @@ export class GithubAppGitWriter implements GitWriter {
       tree.push({ path, mode: "100644", type: "blob", content });
     }
     const newTree = (await this.post("git/trees", headers, {
-      base_tree: head.tree.sha,
+      base_tree: baseTreeSha,
       tree,
     })) as { sha: string };
     const commit = (await this.post("git/commits", headers, {

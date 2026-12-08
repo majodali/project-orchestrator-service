@@ -12,6 +12,12 @@ import {
  * GitHub App"). No real network access or credentials: `fetchImpl` and
  * the installation-token provider are both injected fakes, per this
  * node's charge ("make it testable without the credential").
+ *
+ * A content fetch (node P2-N289, criterion 4) always asks for the raw
+ * media type and reads the answer's body as the file's own bytes
+ * directly — `rawResponse` below, never `jsonResponse`'s base64
+ * wrapper, which only the ref-resolution endpoints (`commits/{ref}`,
+ * the default-branch read) still answer.
  */
 
 function jsonResponse(body: unknown, ok = true, status = 200): Response {
@@ -20,6 +26,17 @@ function jsonResponse(body: unknown, ok = true, status = 200): Response {
     status,
     json: async () => body,
     text: async () => JSON.stringify(body),
+  } as unknown as Response;
+}
+
+function rawResponse(text: string, ok = true, status = 200): Response {
+  const byteLength = Buffer.byteLength(text, "utf-8");
+  const map = new Map<string, string>([["content-length", String(byteLength)]]);
+  return {
+    ok,
+    status,
+    headers: { get: (name: string) => map.get(name.toLowerCase()) ?? null },
+    text: async () => text,
   } as unknown as Response;
 }
 
@@ -59,12 +76,7 @@ describe("GithubAppRegisterFetcher", () => {
     const fetchImpl = vi
       .fn<typeof fetch>()
       .mockImplementationOnce(async () => jsonResponse({ sha: "deadbeef123" }))
-      .mockImplementationOnce(async () =>
-        jsonResponse({
-          encoding: "base64",
-          content: Buffer.from("- P1-N001 [done] hi").toString("base64"),
-        }),
-      );
+      .mockImplementationOnce(async () => rawResponse("- P1-N001 [done] hi"));
 
     const fetcher = new GithubAppRegisterFetcher(
       "majodali",
@@ -86,10 +98,13 @@ describe("GithubAppRegisterFetcher", () => {
     expect(String(commitsUrl)).toContain(
       "/repos/majodali/project-orchestrator/commits/some-branch",
     );
-    const [contentsUrl] = fetchImpl.mock.calls[1]!;
+    const [contentsUrl, contentsInit] = fetchImpl.mock.calls[1]!;
     expect(String(contentsUrl)).toContain(
       "/repos/majodali/project-orchestrator/contents/docs/plan-register.md?ref=deadbeef123",
     );
+    expect(
+      (contentsInit as { headers: Record<string, string> }).headers.Accept,
+    ).toBe("application/vnd.github.raw+json");
   });
 
   it("resolves the default branch first when no ref is given", async () => {
@@ -99,12 +114,7 @@ describe("GithubAppRegisterFetcher", () => {
         jsonResponse({ default_branch: "main" }),
       )
       .mockImplementationOnce(async () => jsonResponse({ sha: "cafef00d" }))
-      .mockImplementationOnce(async () =>
-        jsonResponse({
-          encoding: "base64",
-          content: Buffer.from("- P1-N001 [done] hi").toString("base64"),
-        }),
-      );
+      .mockImplementationOnce(async () => rawResponse("- P1-N001 [done] hi"));
 
     const fetcher = new GithubAppRegisterFetcher(
       "majodali",
@@ -127,12 +137,7 @@ describe("GithubAppRegisterFetcher", () => {
     const fetchImpl = vi
       .fn<typeof fetch>()
       .mockImplementationOnce(async () => jsonResponse({ sha: "abc" }))
-      .mockImplementationOnce(async () =>
-        jsonResponse({
-          encoding: "base64",
-          content: Buffer.from("x").toString("base64"),
-        }),
-      );
+      .mockImplementationOnce(async () => rawResponse("x"));
 
     const fetcher = new GithubAppRegisterFetcher(
       "majodali",
@@ -185,26 +190,6 @@ describe("GithubAppRegisterFetcher", () => {
       GithubFetchError,
     );
   });
-
-  it("throws GithubFetchError on an unexpected content encoding", async () => {
-    const fetchImpl = vi
-      .fn<typeof fetch>()
-      .mockImplementationOnce(async () => jsonResponse({ sha: "abc" }))
-      .mockImplementationOnce(async () =>
-        jsonResponse({ encoding: "utf-8", content: "not base64" }),
-      );
-
-    const fetcher = new GithubAppRegisterFetcher(
-      "majodali",
-      "project-orchestrator",
-      FAKE_TOKEN,
-      fetchImpl,
-    );
-
-    await expect(fetcher.fetchPlanRegister("main")).rejects.toBeInstanceOf(
-      GithubFetchError,
-    );
-  });
 });
 
 /**
@@ -213,14 +198,19 @@ describe("GithubAppRegisterFetcher", () => {
  * does not count against the installation's limit when the answer is
  * unchanged (criterion 2); and a second read of the same file at the
  * same commit SHA costs no GitHub call at all, since content pinned to
- * a SHA never changes.
+ * a SHA never changes. Node P2-N289 adds a third: `resolveRef` also
+ * carries the resolved commit's own tree SHA, read from this same
+ * answer (criterion 5).
  */
 describe("GithubAppRegisterFetcher's conditional-GET and content caching", () => {
   it("sends no If-None-Match on the first read of a ref, and caches its ETag", async () => {
     const fetchImpl = vi
       .fn<typeof fetch>()
       .mockImplementationOnce(async () =>
-        withEtag({ sha: "a".repeat(40) }, '"etag-1"'),
+        withEtag(
+          { sha: "a".repeat(40), commit: { tree: { sha: "b".repeat(40) } } },
+          '"etag-1"',
+        ),
       );
 
     const fetcher = new GithubAppRegisterFetcher(
@@ -231,6 +221,7 @@ describe("GithubAppRegisterFetcher's conditional-GET and content caching", () =>
     );
     const resolved = await fetcher.resolveRef("main");
     expect(resolved.sha).toBe("a".repeat(40));
+    expect(resolved.treeSha).toBe("b".repeat(40));
     const [, init] = fetchImpl.mock.calls[0]!;
     expect(
       (init as { headers: Record<string, string> }).headers["If-None-Match"],
@@ -241,7 +232,10 @@ describe("GithubAppRegisterFetcher's conditional-GET and content caching", () =>
     const fetchImpl = vi
       .fn<typeof fetch>()
       .mockImplementationOnce(async () =>
-        withEtag({ sha: "a".repeat(40) }, '"etag-1"'),
+        withEtag(
+          { sha: "a".repeat(40), commit: { tree: { sha: "b".repeat(40) } } },
+          '"etag-1"',
+        ),
       )
       .mockImplementationOnce(async () => notModified());
 
@@ -252,7 +246,9 @@ describe("GithubAppRegisterFetcher's conditional-GET and content caching", () =>
       fetchImpl,
     );
     expect((await fetcher.resolveRef("main")).sha).toBe("a".repeat(40));
-    expect((await fetcher.resolveRef("main")).sha).toBe("a".repeat(40));
+    const second = await fetcher.resolveRef("main");
+    expect(second.sha).toBe("a".repeat(40));
+    expect(second.treeSha).toBe("b".repeat(40));
 
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     const [, secondInit] = fetchImpl.mock.calls[1]!;
@@ -267,10 +263,16 @@ describe("GithubAppRegisterFetcher's conditional-GET and content caching", () =>
     const fetchImpl = vi
       .fn<typeof fetch>()
       .mockImplementationOnce(async () =>
-        withEtag({ sha: "a".repeat(40) }, '"etag-1"'),
+        withEtag(
+          { sha: "a".repeat(40), commit: { tree: { sha: "b".repeat(40) } } },
+          '"etag-1"',
+        ),
       )
       .mockImplementationOnce(async () =>
-        withEtag({ sha: "d".repeat(40) }, '"etag-2"'),
+        withEtag(
+          { sha: "d".repeat(40), commit: { tree: { sha: "e".repeat(40) } } },
+          '"etag-2"',
+        ),
       );
 
     const fetcher = new GithubAppRegisterFetcher(
@@ -284,12 +286,9 @@ describe("GithubAppRegisterFetcher's conditional-GET and content caching", () =>
   });
 
   it("reads a file's content at one SHA once, never again at that same SHA", async () => {
-    const fetchImpl = vi.fn<typeof fetch>().mockImplementationOnce(async () =>
-      jsonResponse({
-        encoding: "base64",
-        content: Buffer.from("- P1-N001 [done] hi").toString("base64"),
-      }),
-    );
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockImplementationOnce(async () => rawResponse("- P1-N001 [done] hi"));
 
     const fetcher = new GithubAppRegisterFetcher(
       "majodali",
@@ -309,24 +308,9 @@ describe("GithubAppRegisterFetcher's conditional-GET and content caching", () =>
   it("still reads a different file, or the same file at a different SHA", async () => {
     const fetchImpl = vi
       .fn<typeof fetch>()
-      .mockImplementationOnce(async () =>
-        jsonResponse({
-          encoding: "base64",
-          content: Buffer.from("one").toString("base64"),
-        }),
-      )
-      .mockImplementationOnce(async () =>
-        jsonResponse({
-          encoding: "base64",
-          content: Buffer.from("two").toString("base64"),
-        }),
-      )
-      .mockImplementationOnce(async () =>
-        jsonResponse({
-          encoding: "base64",
-          content: Buffer.from("three").toString("base64"),
-        }),
-      );
+      .mockImplementationOnce(async () => rawResponse("one"))
+      .mockImplementationOnce(async () => rawResponse("two"))
+      .mockImplementationOnce(async () => rawResponse("three"));
 
     const fetcher = new GithubAppRegisterFetcher(
       "majodali",
@@ -340,5 +324,22 @@ describe("GithubAppRegisterFetcher's conditional-GET and content caching", () =>
     expect(await fetcher.readFileAtSha(shaA, "y.md")).toBe("two");
     expect(await fetcher.readFileAtSha(shaB, "x.md")).toBe("three");
     expect(fetchImpl).toHaveBeenCalledTimes(3);
+  });
+
+  it("primes the cache for a SHA this reader never fetched, so a later read of it costs no call (criterion 7)", async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const fetcher = new GithubAppRegisterFetcher(
+      "majodali",
+      "project-orchestrator",
+      FAKE_TOKEN,
+      fetchImpl,
+    );
+    const sha = "c".repeat(40);
+    fetcher.primeContentAtSha(sha, "orchestration/state.json", "{}\n");
+
+    await expect(
+      fetcher.readFileAtSha(sha, "orchestration/state.json"),
+    ).resolves.toBe("{}\n");
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });
