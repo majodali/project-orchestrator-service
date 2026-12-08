@@ -1449,7 +1449,7 @@ describe("GithubAppPullRequests", () => {
 });
 
 describe("what a session is told", () => {
-  it("sends the loop's protocol as the server's instructions, and lists thirty-six tools", async () => {
+  it("sends the loop's protocol as the server's instructions, and lists these tools", async () => {
     const app = appOver(repoWith(plan()));
     const init = await rpc(app, "initialize", {
       protocolVersion: "2025-03-26",
@@ -1468,7 +1468,50 @@ describe("what a session is told", () => {
       expect(SERVER_INSTRUCTIONS).toContain(word);
     }
     const tools = await rpc(app, "tools/list", {});
-    expect((tools.result.tools as unknown[]).length).toBe(36);
+    const toolNames = (tools.result.tools as { name: string }[])
+      .map((tool) => tool.name)
+      .sort();
+    // Each tool here, one per line, so two pull requests that each add a
+    // tool touch different lines and conflict at merge instead of one
+    // silently overwriting the other's count (P2-N280).
+    expect(toolNames).toEqual([
+      "criteria_from_notes",
+      "decision_close",
+      "decision_open",
+      "fence_add",
+      "flow_set",
+      "flows_read",
+      "highlights_set",
+      "improvement_add",
+      "improvement_close",
+      "improvement_group",
+      "line_order_set",
+      "line_set",
+      "measures_read",
+      "merge_rule_check",
+      "node_add",
+      "node_remove",
+      "node_update",
+      "open_decisions",
+      "plan_read",
+      "preview_read",
+      "preview_reserve",
+      "project_reset",
+      "review_confirm_read",
+      "review_due_check",
+      "run_read",
+      "service_identity",
+      "task_check_quiet",
+      "task_close",
+      "task_cost",
+      "task_next",
+      "task_open",
+      "wake_mailbox_probe",
+      "watch_cancel",
+      "watch_check_quiet",
+      "watch_list",
+      "watch_set",
+    ]);
   });
 });
 
