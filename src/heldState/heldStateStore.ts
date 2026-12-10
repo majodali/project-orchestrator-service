@@ -175,6 +175,15 @@ export interface HeldVersionPayloadInput {
    * consumer (src/heldState/mirror.ts) never reads this field — it
    * learns the commit it makes from its own `writer.commitFiles`. */
   sha?: string;
+  /** `WriteEvent.reportFile` (src/model/store.ts), carried through so
+   * a version `takePending` takes still reaches the record with it:
+   * `attemptGitFirst` adds it to its own commit directly, but
+   * `attemptHeldFirst` defers the commit to the mirror consumer
+   * (src/heldState/mirror.ts), which reads this payload back and
+   * needs the file here to commit it the same way (this node,
+   * P2-N195, "3 yes"). Absent on every write with no review-round
+   * file. */
+  reportFile?: { path: string; content: string };
 }
 
 /** `HeldVersionPayloadInput` with no `sha`, for a version `StateStore`
