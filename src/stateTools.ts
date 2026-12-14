@@ -92,10 +92,12 @@ import {
   openTask,
   parseMergeRuleSetting,
   pullRequestsOf,
+  FULL_SHA,
   recordCost,
   removeNode,
   repositoryForStep,
   repositoryOf,
+  roundsToContinue,
   scopeOf,
   setHighlights,
   staleTasks,
@@ -300,9 +302,9 @@ export const SERVER_INSTRUCTIONS = [
   "3. Do the work on a branch and open a pull request. Do not merge it: the service merges it when the result is accepted. Commit to it only while your task is open: the service refuses to merge a pull request that has commits made after its last execute task closed.",
   "4. `task_close` records the result: status, a summary of at most sixty words, the pull request (or the branch, and the service opens one), and questions for the owner as `asks`. A plan or specify step delivers the node's outcome and documents here.",
   "   - `closed`: the step is finished and its criteria are met. Never close `closed` with a criterion unmet.",
-  "   - `needs-judgment`, with `asks`: the work cannot finish until the owner answers. The questions gate the node; once they are answered it offers the same step again, and a new task continues on the same pull request.",
+  "   - `needs-judgment`, with `asks`: the work cannot finish until the owner answers. The questions gate the node; once they are answered the node offers the same step again, and the new task opens a pull request of its own from the head the claim names.",
   "   - `blocked`: something outside the session stops the work, and the node is held for the owner. With `asks`, the questions gate it instead.",
-  "   - A reviewer closes a failed verification as `blocked`, with each unmet criterion in the summary. That is not a stop for the owner: the node offers `execute` again for the rework, the rework's task is told what failed, and its close sends the node back for verification.",
+  "   - A reviewer closes a failed verification as `blocked`, with each unmet criterion in the summary. That is not a stop for the owner: the node offers `execute` again for the rework, the rework's task is told what failed, and its close sends the node back for verification. An `execute` step offered again after a `needs-judgment`, `blocked` or `stale` close takes the same rule: the claim's `rework` answer names the pull request to continue on and the head to branch from, and the service supersedes that pull request at the next close that records one.",
   "5. When the answer carries `stop`, or `task_next` answers nothing, return to the person: the owner answers decisions and lifts holds in the view.",
   "Every write to a node or a decision (`node_update`, `node_add`, `node_remove`, `decision_open`, `decision_close`) names the open task it is part of as `task`, and is refused without one. The only exception is a change the owner dictated to you in this conversation: pass their words as `ownerInstruction`. Being asked to work on a node is not that: claim it.",
   "A node that turns out to be obsolete is removed with `node_remove`, not parked or held; git keeps its history. A hold or a park is for work that will resume.",
@@ -2767,6 +2769,54 @@ export function registerStateTools(
    * claim's envelope budget, since that budget bounds the whole answer
    * less the claimed node's record, not just what this function
    * returns. */
+  /** The `rework` answer for an `execute` step re-offered after a
+   * round that stopped for the owner (P2-N295): `null` when
+   * `roundsToContinue` finds none — a first `execute` step, or every
+   * earlier round already superseded. `checkNode` and `failed` are
+   * `null` here; nothing failed a verification, the owner answered.
+   * The commit to branch from is the round's own recorded `ref` where
+   * it is a full sha, and otherwise that pull request's `headSha`,
+   * read once through the App — never for an entry whose `ref` is
+   * already recorded. A refused read answers `head: null` and adds a
+   * sentence to the note naming that pull request, without failing the
+   * claim. */
+  async function reworkFromStoppedRound(
+    state: State,
+    nodeId: string,
+  ): Promise<Record<string, unknown> | null> {
+    const continuation = roundsToContinue(state, nodeId);
+    if (continuation.length === 0) return null;
+    const pullRequestsAnswer: Array<{ ref: string; head: string | null }> = [];
+    const unreadable: string[] = [];
+    for (const entry of continuation) {
+      if (entry.ref !== null && FULL_SHA.test(entry.ref)) {
+        pullRequestsAnswer.push({ ref: entry.pr, head: entry.ref });
+        continue;
+      }
+      try {
+        const head = (await pullRequests().get(entry.pr)).headSha;
+        pullRequestsAnswer.push({ ref: entry.pr, head });
+      } catch {
+        pullRequestsAnswer.push({ ref: entry.pr, head: null });
+        unreadable.push(entry.pr);
+      }
+    }
+    const unreadableNote = unreadable
+      .map(
+        (ref) =>
+          ` The head of \`${ref}\` was not readable through the App; read it from the pull request yourself before you branch.`,
+      )
+      .join("");
+    return {
+      checkNode: null,
+      failed: null,
+      pullRequests: pullRequestsAnswer,
+      note:
+        "A round on this node stopped for the owner and left a pull request open. For each pull request above, branch from its head onto a branch named for this task, base the default branch, and name that pull request in the new one's description; the service marks the one you branched from superseded and closes it when you close this task. No verification failed: the owner's answer is in the decisions above." +
+        unreadableNote,
+    };
+  }
+
   async function brief(
     state: State,
     node: Node,
@@ -2788,6 +2838,13 @@ export function registerStateTools(
       step === "execute" && node.stage === "verifying"
         ? failedCheckNode(node, childrenOf(state))
         : undefined;
+    // An execute step re-offered after a round that stopped for the
+    // owner (P2-N295) takes the same rework rule, in the same field,
+    // reading no further once a failed verification already claims it.
+    const reworkContinuation =
+      failed === undefined && step === "execute"
+        ? await reworkFromStoppedRound(state, node.id)
+        : null;
     const verification =
       precomputedVerification ??
       (await verificationPullRequests(state, node, includePullRequests));
@@ -2830,7 +2887,7 @@ export function registerStateTools(
             })),
             note: "This is the rework of a failed verification. For each pull request above, branch from its head onto a branch named for this task, base the default branch, and name that pull request and what failed in the new one's description; the service marks the one you branched from superseded and closes it. Then close this task: the check node gets a new round.",
           }
-        : null,
+        : reworkContinuation,
       ancestors: ancestorsOf(node, byId)
         .reverse()
         .map((a) => ({ id: a.id, title: a.title, stage: a.stage })),
@@ -3083,7 +3140,10 @@ export function registerStateTools(
           title: c.node.title,
           step: c.step,
           role: c.role,
-          rework: c.step === "execute" && c.node.stage === "verifying",
+          rework:
+            c.step === "execute" &&
+            (c.node.stage === "verifying" ||
+              roundsToContinue(state, c.node.id).length > 0),
         }));
         return ok({
           ref: read.ref,
