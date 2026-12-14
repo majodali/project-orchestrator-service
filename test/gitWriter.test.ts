@@ -132,3 +132,31 @@ describe("GithubAppGitWriter", () => {
     expect(new GitWriteError("x", 500, "y").status).toBe(500);
   });
 });
+
+/**
+ * A caller that already resolved the ref (node P2-N289, criterion 5,
+ * `ResolvedCommit.treeSha`) skips the two GETs above: three calls, not
+ * five, and a moved branch still surfaces as `GitConflictError`, now
+ * from the ref update's own refusal rather than an upfront GET.
+ */
+describe("GithubAppGitWriter with a tree SHA already in hand", () => {
+  it("makes three calls — a tree, a commit and the ref update", async () => {
+    const { writer, calls } = fakeGithub();
+    const result = await writer.commitFiles({ ...request, treeSha: TREE });
+    expect(result.sha).toBe("d".repeat(40));
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+      "POST git/trees",
+      "POST git/commits",
+      "PATCH git/refs/heads/main",
+    ]);
+    const tree = calls[0]!.body as { base_tree: string };
+    expect(tree.base_tree).toBe(TREE);
+  });
+
+  it("still raises GitConflictError when the branch moved, from the ref update's refusal", async () => {
+    const { writer } = fakeGithub({ refUpdateStatus: 422 });
+    await expect(
+      writer.commitFiles({ ...request, treeSha: TREE }),
+    ).rejects.toBeInstanceOf(GitConflictError);
+  });
+});

@@ -20,7 +20,11 @@ import type { StateStore } from "../model/store.js";
 
 export interface PendingCheckSkip {
   readonly ts: string;
-  readonly check: "fire" | "triager";
+  /** `"backlog-drain"` (node P2-N289, criterion 9): the checks run's
+   * own deferred-checks backlog drain, skipped below
+   * `LOW_ALLOWANCE_SHARE` the same way the fire and triager checks
+   * already are. */
+  readonly check: "fire" | "triager" | "backlog-drain";
   readonly reason: string;
 }
 

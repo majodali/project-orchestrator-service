@@ -14,10 +14,55 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 
+/** The families a GitHub call through `instrumentedFetch`
+ * (`src/planRegister/githubRateLimit.ts`'s `wrapFetchWithRateLimit`) is
+ * sorted into (node P2-N289, criterion 1): "ref" covers resolving a
+ * ref or the default branch to a commit (`commits/{ref}`,
+ * `git/ref/heads/{branch}`, the bare repo read) — never the "commit"
+ * family below, which is only the call that *creates* a new commit
+ * object. */
+export const GITHUB_CALL_FAMILIES = [
+  "ref",
+  "stateRead",
+  "journalRead",
+  "otherRead",
+  "tree",
+  "commit",
+  "refUpdate",
+  "checkRuns",
+  "pullRequest",
+  "other",
+] as const;
+
+export type GithubCallFamily = (typeof GITHUB_CALL_FAMILIES)[number];
+
+export type GithubCallCounts = {
+  [family in GithubCallFamily]: number;
+} & {
+  /** Calls GitHub answered but did not bill against the installation's
+   * hourly allowance — a 304 reusing a conditional-GET's cached ETag
+   * (P2-N179, criterion 2) — counted apart from the family totals
+   * above, which count every call made, billed or not (criterion 1). */
+  notBilled: number;
+};
+
+export function emptyGithubCallCounts(): GithubCallCounts {
+  const counts = { notBilled: 0 } as GithubCallCounts;
+  for (const family of GITHUB_CALL_FAMILIES) counts[family] = 0;
+  return counts;
+}
+
 export interface RequestScope {
   requestId: string | null;
   project: string | null;
   place: string | null;
+  /** Every GitHub call made inside this scope, by family (node
+   * P2-N289, criterion 1): present only on a scope a real
+   * `runWithRequestScope` call built, never on `EMPTY_SCOPE` — so a
+   * call made outside any request scope (the CLI, a test, a warm
+   * container's module init) counts against nothing and throws
+   * nothing (`recordGithubCall` below is a no-op for it). */
+  githubCalls?: GithubCallCounts;
 }
 
 const EMPTY_SCOPE: RequestScope = {
@@ -31,12 +76,18 @@ const storage = new AsyncLocalStorage<RequestScope>();
 /** Runs `fn` with `scope` as the ambient request scope for its whole
  * async extent: every call inside it, however deep, reads this same
  * scope — or a later mutation of it, the object given is shared,
- * never cloned — through `getRequestScope`. */
+ * never cloned — through `getRequestScope`. Always carries its own
+ * fresh `githubCalls` counter (node P2-N289, criterion 1), unless the
+ * caller already gave it one of its own. */
 export function runWithRequestScope<T>(
   scope: RequestScope,
   fn: () => Promise<T>,
 ): Promise<T> {
-  return storage.run(scope, fn);
+  const withCounts: RequestScope = {
+    ...scope,
+    githubCalls: scope.githubCalls ?? emptyGithubCallCounts(),
+  };
+  return storage.run(withCounts, fn);
 }
 
 /** The ambient scope, or all-null fields outside any
@@ -45,4 +96,38 @@ export function runWithRequestScope<T>(
  * already satisfies. */
 export function getRequestScope(): RequestScope {
   return storage.getStore() ?? EMPTY_SCOPE;
+}
+
+/** Counts one GitHub call against the ambient scope's own `family`
+ * total (node P2-N289, criterion 1): a no-op outside any
+ * `runWithRequestScope` (`EMPTY_SCOPE` carries no `githubCalls`), so a
+ * call made there counts against nothing and throws nothing. */
+export function recordGithubCall(
+  family: GithubCallFamily,
+  billed: boolean,
+): void {
+  const counts = getRequestScope().githubCalls;
+  if (!counts) return;
+  counts[family] += 1;
+  if (!billed) counts.notBilled += 1;
+}
+
+/** The ambient scope's own `githubCalls` write-step line (node
+ * P2-N289, criterion 1): one per request, per checks run and per view
+ * request — the caller (`src/httpApp.ts`'s own middleware,
+ * `src/checks/consumer.ts`'s `processChecksBatch`) logs it once, after
+ * every GitHub call that scope's own work was going to make has
+ * already been counted. A no-op outside any `runWithRequestScope`. */
+export function logGithubCalls(): void {
+  const scope = getRequestScope();
+  if (!scope.githubCalls) return;
+  console.log(
+    JSON.stringify({
+      event: "github-calls",
+      requestId: scope.requestId,
+      project: scope.project,
+      place: scope.place,
+      ...scope.githubCalls,
+    }),
+  );
 }

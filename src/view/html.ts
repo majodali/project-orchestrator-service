@@ -45,6 +45,16 @@ export interface PageCommit extends RepoCoordinates {
   /** The bucket, in minutes, the live page posts at — set together
    * with `focusPostPath`. */
   focusBucketMinutes?: number;
+  /** GitHub's hourly allowance as last seen on any call this container
+   * made (node P2-N289, criterion 14): `null` before any call has
+   * answered with the headers, same as `describeLastSeenGithubRateLimit`
+   * itself (src/planRegister/defaultFetcher.ts); absent on a page that
+   * did not ask, same as `checks` above. */
+  githubRateLimit?: {
+    remaining: number;
+    limit: number;
+    resetAt: string;
+  } | null;
 }
 
 /** What the header of an error page knows: the SHA is absent when the
@@ -54,6 +64,14 @@ export interface ErrorPageCommit extends RepoCoordinates {
   resolvedRef: string | undefined;
   sha: string | undefined;
   fetchedAt: string;
+  /** Same as `PageCommit.githubRateLimit` above — most useful here,
+   * since a read refused for the exhausted limit is exactly the error
+   * page that shows it. */
+  githubRateLimit?: {
+    remaining: number;
+    limit: number;
+    resetAt: string;
+  } | null;
 }
 
 export function escapeHtml(value: string): string {
@@ -532,6 +550,14 @@ export function pageHeader(
     focusPostPath === undefined
       ? ""
       : ` data-focus-post="${escapeHtml(focusPostPath)}" data-focus-bucket-minutes="${escapeHtml(String(focusBucketMinutes ?? 15))}"`;
+  const rateLimit =
+    "githubRateLimit" in commit ? commit.githubRateLimit : undefined;
+  const rateLimitLine =
+    rateLimit === undefined
+      ? ""
+      : rateLimit === null
+        ? `<p>GitHub calls left: <span data-github-calls-left="none">not yet read this container</span></p>`
+        : `<p>GitHub calls left: <span data-github-calls-left="${rateLimit.remaining}">${rateLimit.remaining} / ${rateLimit.limit}</span>, resets <time data-github-calls-reset="${escapeHtml(rateLimit.resetAt)}">${escapeHtml(rateLimit.resetAt)}</time></p>`;
   return [
     `<header data-live="${commit.requestedRef === undefined}" data-version-path="${escapeHtml(versionPath(commit))}"${markerAttr}${focusAttr}>`,
     `<p>Repository: <code>${escapeHtml(commit.owner)}/${escapeHtml(commit.repo)}</code></p>`,
@@ -539,6 +565,7 @@ export function pageHeader(
     shaLine,
     checksLine,
     `<p>Fetched: <time data-fetched>${escapeHtml(commit.fetchedAt)}</time></p>`,
+    rateLimitLine,
     `<p><a href="${escapeHtml(reload)}">Reload at the requested ref</a></p>`,
     "</header>",
   ].join("\n");

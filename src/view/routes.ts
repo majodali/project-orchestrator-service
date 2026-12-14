@@ -152,6 +152,7 @@ import { remainingTimeMs } from "../lambdaRemainingTime.js";
 import { GithubAppAuthError } from "../planRegister/githubAppAuth.js";
 import {
   GithubAppNotConfiguredError,
+  describeLastSeenGithubRateLimit,
   getDefaultCommitChecks,
   getDefaultCommitReader,
   getDefaultGitWriter,
@@ -637,6 +638,7 @@ function errorPage(
     resolvedRef: failure?.resolvedRef,
     sha: failure?.sha,
     fetchedAt: now().toISOString(),
+    githubRateLimit: describeLastSeenGithubRateLimit(),
   };
   const tooLarge =
     underlying instanceof FileTooLargeError ? underlying : undefined;
@@ -690,6 +692,7 @@ function pageCommit(
     resolvedRef: page.resolvedRef,
     sha: page.sha,
     fetchedAt: page.fetchedAt,
+    githubRateLimit: describeLastSeenGithubRateLimit(),
   };
 }
 
@@ -2174,6 +2177,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       resolvedRef: result.branch,
       sha: result.sha,
       fetchedAt,
+      githubRateLimit: describeLastSeenGithubRateLimit(),
     };
     const node =
       nodeId === null ? undefined : state.nodes.find((n) => n.id === nodeId);

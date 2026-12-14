@@ -9,6 +9,14 @@ import {
 import { checksDeferredLine } from "../src/model/deferredChecks.js";
 import { journalPathFor, StateStore, STATE_PATH } from "../src/model/store.js";
 import type { PostCommitChecksDeps } from "../src/model/postCommitChecks.js";
+import {
+  githubRateLimitTrackerForTests,
+  resetDefaultRegisterFetcherForTests,
+} from "../src/planRegister/defaultFetcher.js";
+import {
+  peekPendingCheckSkips,
+  resetPendingCheckSkipsForTests,
+} from "../src/fire/checkSkip.js";
 import { node, stateJson } from "./support/states.js";
 import { FakeRepository, NOW } from "./support/view.js";
 
@@ -109,7 +117,28 @@ function deferredLinesOf(repo: FakeRepository): Array<Record<string, unknown>> {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  resetDefaultRegisterFetcherForTests();
+  resetPendingCheckSkipsForTests();
 });
+
+/** A GitHub answer low enough to count as the allowance being low —
+ * `LOW_ALLOWANCE_SHARE` is 0.1, so 5% remaining qualifies — recorded
+ * on the module-level tracker every `isGithubAllowanceLow` call reads
+ * (node P2-N179, criterion 3; this node, P2-N289, criterion 9). */
+function recordLowAllowance(): void {
+  githubRateLimitTrackerForTests().record({
+    ok: true,
+    status: 200,
+    headers: {
+      get: (name: string) =>
+        ({
+          "x-ratelimit-remaining": "50",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-reset": "9999999999",
+        })[name.toLowerCase()] ?? null,
+    },
+  } as unknown as Response);
+}
 
 describe("parseChecksMessage and isChecksMessageBody", () => {
   it("parses a well-formed checks message", () => {
@@ -276,6 +305,199 @@ describe("the fifth receive (criterion 7)", () => {
     logSpy.mockRestore();
 
     expect(result.batchItemFailures).toEqual([]);
+  });
+});
+
+describe("the bounded, batched backlog drain (node P2-N289)", () => {
+  it("batches every resumed entry's line into one commit for the whole run (criterion 6)", async () => {
+    const olderShaA = "c".repeat(40);
+    const olderParentA = "d".repeat(40);
+    const olderShaB = "e".repeat(40);
+    const olderParentB = "f".repeat(40);
+    const deferredA = checksDeferredLine({
+      ts: "2026-12-07T00:00:00Z",
+      sha: olderShaA,
+      parentSha: olderParentA,
+      session: null,
+      checks: ["fire"],
+    });
+    const deferredB = checksDeferredLine({
+      ts: "2026-12-07T00:01:00Z",
+      sha: olderShaB,
+      parentSha: olderParentB,
+      session: null,
+      checks: ["triager"],
+    });
+    const { repo, sha } = repoWith(deferredA + "\n" + deferredB + "\n");
+
+    const commitsBefore = repo.commits.length;
+    const result = await processChecksBatch(
+      [checksRecord({ sha, parentSha: "a".repeat(40) })],
+      {
+        depsFor: depsForOver(repo),
+        now: () => NOW,
+        getRemainingTimeMs: () => Number.POSITIVE_INFINITY,
+        requestId: "req-1",
+      },
+    );
+
+    expect(result.batchItemFailures).toEqual([]);
+    const lines = deferredLinesOf(repo);
+    const resumedLines = lines.filter((l) => l.event === "checks-resumed");
+    expect(resumedLines).toHaveLength(2);
+    // One commit for both resumed lines, not one each.
+    const resumedCommits = repo.commits
+      .slice(commitsBefore)
+      .filter((c) =>
+        [...c.files.values()].some((text) => text.includes("checks-resumed")),
+      );
+    expect(resumedCommits).toHaveLength(1);
+  });
+
+  it("spends at most half its budget on the backlog, leaving the rest pending for the next run (criterion 8)", async () => {
+    const entries = Array.from({ length: 5 }, (_, i) =>
+      checksDeferredLine({
+        ts: `2026-12-07T00:0${i}:00Z`,
+        sha: `c${i}`.padEnd(40, "0"),
+        parentSha: `d${i}`.padEnd(40, "0"),
+        session: null,
+        checks: ["fire"],
+      }),
+    );
+    const { repo, sha } = repoWith(entries.join("\n") + "\n");
+
+    // `checkBudgetMs()` reads a fresh, smaller answer on every call —
+    // standing in for a real Lambda deadline's remaining time falling
+    // as the run actually spends it — so the loop's own "half the
+    // initial budget is gone" check trips after the first entry,
+    // while the commit at the end still clears the margin.
+    let callCount = 0;
+    const getRemainingTimeMs = () => {
+      callCount += 1;
+      return 1_000_000 - (callCount - 1) * 150_000;
+    };
+
+    const result = await processChecksBatch(
+      [checksRecord({ sha, parentSha: "a".repeat(40) })],
+      {
+        depsFor: depsForOver(repo, getRemainingTimeMs),
+        now: () => NOW,
+        getRemainingTimeMs,
+        requestId: "req-1",
+      },
+    );
+
+    // The backlog's own half-budget cap is what this test is about;
+    // whether the message's *own* sha also runs out of the (now very
+    // small) remaining budget and defers — a batch item failure of
+    // its own, nothing to do with the backlog drain — is incidental
+    // to a budget this tight and not asserted either way here.
+    void result;
+    const resumedLines = deferredLinesOf(repo).filter(
+      (l) => l.event === "checks-resumed",
+    );
+    // Some, but not all five, resumed in this one run — the
+    // half-budget cap leaves room for the write's own sha.
+    expect(resumedLines.length).toBeGreaterThan(0);
+    expect(resumedLines.length).toBeLessThan(5);
+  });
+
+  it("skips the backlog drain altogether on the fifth receive, even with entries pending (criterion 8)", async () => {
+    const olderSha = "c".repeat(40);
+    const olderParent = "d".repeat(40);
+    const deferredLine = checksDeferredLine({
+      ts: "2026-12-07T00:00:00Z",
+      sha: olderSha,
+      parentSha: olderParent,
+      session: null,
+      checks: ["fire"],
+    });
+    const { repo, sha } = repoWith(deferredLine + "\n");
+
+    await processChecksBatch(
+      [checksRecord({ sha, parentSha: "a".repeat(40), receiveCount: 5 })],
+      {
+        depsFor: depsForOver(repo),
+        now: () => NOW,
+        getRemainingTimeMs: () => Number.POSITIVE_INFINITY,
+        requestId: "req-1",
+      },
+    );
+
+    const lines = deferredLinesOf(repo);
+    expect(lines.some((l) => l.event === "checks-resumed")).toBe(false);
+  });
+
+  it("skips the backlog drain below LOW_ALLOWANCE_SHARE, journalling the skip (criterion 9)", async () => {
+    recordLowAllowance();
+    const olderSha = "c".repeat(40);
+    const olderParent = "d".repeat(40);
+    const deferredLine = checksDeferredLine({
+      ts: "2026-12-07T00:00:00Z",
+      sha: olderSha,
+      parentSha: olderParent,
+      session: null,
+      checks: ["fire"],
+    });
+    const { repo, sha } = repoWith(deferredLine + "\n");
+
+    await processChecksBatch(
+      [checksRecord({ sha, parentSha: "a".repeat(40) })],
+      {
+        depsFor: depsForOver(repo),
+        now: () => NOW,
+        getRemainingTimeMs: () => Number.POSITIVE_INFINITY,
+        requestId: "req-1",
+      },
+    );
+
+    expect(peekPendingCheckSkips()).toEqual([
+      expect.objectContaining({
+        check: "backlog-drain",
+        reason: "github-rate-limit-low",
+      }),
+    ]);
+    const lines = deferredLinesOf(repo);
+    expect(lines.some((l) => l.event === "checks-resumed")).toBe(false);
+  });
+
+  it("reports a batch item failure, with nothing committed, when the backlog run leaves less than the margin for its own append (criterion 17)", async () => {
+    const olderSha = "c".repeat(40);
+    const olderParent = "d".repeat(40);
+    const deferredLine = checksDeferredLine({
+      ts: "2026-12-07T00:00:00Z",
+      sha: olderSha,
+      parentSha: olderParent,
+      session: null,
+      checks: ["fire"],
+    });
+    const { repo, sha } = repoWith(deferredLine + "\n");
+    // Enough budget to run the one backlog check, but not enough left
+    // over to clear the commit's own margin afterward — each
+    // `checkBudgetMs()` read answers smaller than the last, standing
+    // in for a real deadline's remaining time actually falling as the
+    // run spends it.
+    let callCount = 0;
+    const getRemainingTimeMs = () => {
+      callCount += 1;
+      return 50_000 - (callCount - 1) * 13_000;
+    };
+
+    const result = await processChecksBatch(
+      [checksRecord({ sha, parentSha: "a".repeat(40) })],
+      {
+        depsFor: depsForOver(repo, getRemainingTimeMs),
+        now: () => NOW,
+        getRemainingTimeMs,
+        requestId: "req-1",
+      },
+    );
+
+    expect(result.batchItemFailures).toEqual([{ itemIdentifier: "msg-1" }]);
+    // Nothing committed: `deferredLinesOf` reads only committed
+    // content, never the journal text `repoWith` seeded directly, so
+    // an empty answer here means the resumed line was never appended.
+    expect(deferredLinesOf(repo)).toHaveLength(0);
   });
 });
 

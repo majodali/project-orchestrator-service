@@ -22,13 +22,17 @@ import {
 /**
  * Large files (node P2-N021, task E2; criterion V5 of the
  * specification of P2-N003, child 1). GitHub's contents endpoint
- * returns base64 content for files of 1 MB or less. For a file between
- * 1 and 100 MB it returns `encoding: "none"` and empty content, and
- * only the raw media type returns the bytes; above 100 MB the endpoint
- * is not supported (https://docs.github.com/en/rest/repos/contents,
- * "Get repository content", read 2026-10-30). A fake GitHub serves
- * that behaviour here: the file is read in full, or the page refuses
- * it naming the file and its size. It is never read as empty.
+ * returns the raw media type's answer in one call for a file of any
+ * size up to 100 MB; above that it is not supported
+ * (https://docs.github.com/en/rest/repos/contents, "Get repository
+ * content", read 2026-10-30). Before node P2-N289, the fetcher learned
+ * a file was this large only after a first, default-media-type call
+ * came back empty (`encoding: "none"`), so it always asked for the raw
+ * media type second. P2-N289 (criterion 4) asks for the raw media type
+ * from the start instead, in the one call every size now takes. A fake
+ * GitHub serves that behaviour here: the file is read in full, or the
+ * page refuses it naming the file and its size, from `Content-Length`.
+ * It is never read as empty.
  */
 
 /** A state file above the base64 limit: one task whose notes carry the
@@ -87,13 +91,12 @@ function largeState(): string {
 }
 
 interface FakeGithubOptions {
-  /** The size the object answer reports, if not the file's own. */
+  /** The `Content-Length` the raw answer reports, if not the file's
+   * own byte length. */
   reportedSize?: number;
-  /** Bytes the raw answer drops from the end. */
+  /** Bytes the raw answer drops from the end, while still reporting
+   * the file's own full size in `Content-Length` — a short read. */
   truncateRawBy?: number;
-  /** Serve the large file as base64 with empty content instead of
-   * `encoding: "none"`. */
-  emptyBase64?: boolean;
 }
 
 function fakeGithub(
@@ -115,29 +118,18 @@ function fakeGithub(
       const headers = new Headers(init?.headers);
       const accept = headers.get("Accept") ?? "";
       contentsRequests.push({ path, accept });
+      expect(accept).toBe("application/vnd.github.raw+json");
       expect(url.searchParams.get("ref")).toBe(SHA_A);
       const text = files.get(path);
       if (text === undefined) {
         return Response.json({ message: "Not Found" }, { status: 404 });
       }
       const bytes = Buffer.from(text, "utf-8");
-      if (accept === "application/vnd.github.raw+json") {
-        return new Response(
-          bytes.subarray(0, bytes.length - (options.truncateRawBy ?? 0)),
-        );
-      }
-      if (bytes.length > CONTENTS_BASE64_LIMIT_BYTES) {
-        return Response.json({
-          encoding: options.emptyBase64 ? "base64" : "none",
-          content: "",
-          size: options.reportedSize ?? bytes.length,
-        });
-      }
-      return Response.json({
-        encoding: "base64",
-        content: bytes.toString("base64"),
-        size: bytes.length,
-      });
+      const reportedSize = options.reportedSize ?? bytes.length;
+      return new Response(
+        bytes.subarray(0, bytes.length - (options.truncateRawBy ?? 0)),
+        { headers: { "content-length": String(reportedSize) } },
+      );
     }
     return new Response("unexpected", { status: 500 });
   });
@@ -168,7 +160,7 @@ async function taskPage(reader: GithubAppRegisterFetcher) {
 }
 
 describe("V5 — a file above the contents endpoint's base64 limit", () => {
-  it("is read in full with the raw media type, at the same SHA, and the page shows its last line", async () => {
+  it("is read in full with one raw-media-type call, at the same SHA, and the page shows its last line", async () => {
     const state = largeState();
     expect(Buffer.byteLength(state)).toBeGreaterThan(
       CONTENTS_BASE64_LIMIT_BYTES,
@@ -179,32 +171,19 @@ describe("V5 — a file above the contents endpoint's base64 limit", () => {
     const { res, html } = await taskPage(reader);
     expect(res.status).toBe(200);
     expect(textOf(html)).toContain("the last task of a large state file ✓");
+    // One call per file (node P2-N289, criterion 4), not two: no
+    // default-media-type attempt before the raw one.
     expect(contentsRequests).toEqual([
-      {
-        path: "orchestration/state.json",
-        accept: "application/vnd.github+json",
-      },
       {
         path: "orchestration/state.json",
         accept: "application/vnd.github.raw+json",
       },
       {
         path: "orchestration/orchestrator.json",
-        accept: "application/vnd.github+json",
+        accept: "application/vnd.github.raw+json",
       },
     ]);
     // The reader returns every byte.
-    await expect(
-      reader.readFileAtSha(SHA_A, "orchestration/state.json"),
-    ).resolves.toBe(state);
-  });
-
-  it("is read in full when GitHub answers base64 with empty content, never as empty", async () => {
-    const state = largeState();
-    const { reader } = fakeGithub(
-      new Map([["orchestration/state.json", state]]),
-      { emptyBase64: true },
-    );
     await expect(
       reader.readFileAtSha(SHA_A, "orchestration/state.json"),
     ).resolves.toBe(state);
@@ -230,7 +209,7 @@ describe("V5 — a file above the contents endpoint's base64 limit", () => {
     expect(html).not.toContain("data-field");
   });
 
-  it("is refused, naming the file and its size, above the endpoint's 100 MB limit, without a raw read", async () => {
+  it("is refused, naming the file and its size, above the endpoint's 100 MB limit, before its body is read", async () => {
     const reportedSize = CONTENTS_ENDPOINT_LIMIT_BYTES + 1;
     const { reader, contentsRequests } = fakeGithub(
       new Map([["orchestration/state.json", largeState()]]),
@@ -242,11 +221,18 @@ describe("V5 — a file above the contents endpoint's base64 limit", () => {
       "orchestration/state.json",
     );
     expect(attributeText(html, "data-file-size")).toBe(String(reportedSize));
-    expect(
-      contentsRequests.filter(
-        (r) => r.accept === "application/vnd.github.raw+json",
-      ),
-    ).toEqual([]);
+    // The one call the single-call design must make to learn the size
+    // at all (node P2-N289, criterion 4) — refused from its
+    // `Content-Length` header, before `res.text()` ever reads the
+    // body (`largeState()`'s own few megabytes, never the reported
+    // size): still cheaper than today's old two-call path, which paid
+    // for a whole extra round trip to learn the same thing.
+    expect(contentsRequests).toEqual([
+      {
+        path: "orchestration/state.json",
+        accept: "application/vnd.github.raw+json",
+      },
+    ]);
     await expect(
       reader.readFileAtSha(SHA_A, "orchestration/state.json"),
     ).rejects.toBeInstanceOf(FileTooLargeError);

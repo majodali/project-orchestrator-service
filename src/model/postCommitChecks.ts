@@ -137,9 +137,11 @@ export interface PostCommitChecksDeps {
    * caller's own answer (node P2-N276, criterion §4): the request
    * path passes `CHECK_TIME_MARGIN_MS` (5000, unchanged — it still
    * has a `checks-deferred` line to write on the way out); a checks
-   * run passes `CHECKS_RUN_MARGIN_MS` (2000 — just enough to build
-   * and return the SQS response, since a run writes no journal line
-   * of its own at the end). */
+   * run passes `CHECKS_RUN_MARGIN_MS` (node P2-N289, criterion 17:
+   * raised from 2000 to cover one commit at its measured worst, since
+   * a run *can* still make one of its own at the end now — the
+   * backlog's batched resumed-line commit, or the fifth receive's own
+   * pair). */
   marginMs: number;
 }
 
@@ -151,9 +153,20 @@ export interface PostCommitChecks {
   runFor: (entry: CheckEntry) => Promise<CheckKind[]>;
   /** Resumes whatever an earlier write's checks could not finish, the
    * pending `checks-deferred` backlog, oldest first: today's
-   * `resumeDeferredChecks`. Nothing throws; a failure to even read the
-   * journal is logged and left for the next call to try again. */
-  resumePending: () => Promise<void>;
+   * `resumeDeferredChecks`. Spends at most half this call's own
+   * remaining budget on the backlog, leaving the rest for the write's
+   * own sha (node P2-N289, criterion 8), and skips the drain
+   * altogether below `LOW_ALLOWANCE_SHARE` (criterion 9), journalling
+   * the skip the same way the fire and triager checks already do.
+   * Every resumed entry's line is one commit for the whole call
+   * (criterion 6), budgeted like a check itself (criterion 17):
+   * answers `false`, with nothing committed, when less than the
+   * caller's own margin is left once the backlog is run — the caller
+   * (`src/checks/consumer.ts`) then reports its own batch item
+   * failure rather than risking being killed mid-commit. Nothing
+   * throws; a failure to even read the journal, or to append the
+   * resumed line, is logged and left for the next call to try again. */
+  resumePending: () => Promise<boolean>;
   /** Runs `kinds` for `entry`, in order, with no budget at all and no
    * `checks-deferred` line: `task_next`'s stale close's own direct
    * calls, the one caller that was never bounded by `checkBudget.ts`
@@ -495,7 +508,11 @@ export function createPostCommitChecks(
     return deferredKinds;
   };
 
-  const resumePending = async (): Promise<void> => {
+  const resumePending = async (): Promise<boolean> => {
+    if (isGithubAllowanceLow()) {
+      recordSkippedCheck("backlog-drain", "github-rate-limit-low", now());
+      return true;
+    }
     let journalText: string;
     try {
       const headSha = await store().headSha();
@@ -506,13 +523,35 @@ export function createPostCommitChecks(
         "resume-deferred-checks",
         err,
       );
-      return;
+      return true;
     }
     const { deferred, resumed } = parseChecksLedger(journalText);
-    for (const entry of pendingDeferredChecks(deferred, resumed)) {
+    const pending = pendingDeferredChecks(deferred, resumed);
+    if (pending.length === 0) return true;
+
+    // At most half this call's own remaining budget on the backlog
+    // (node P2-N289, criterion 8): the rest stays for the write's own
+    // sha, which `runFor` still always runs after this. Read from
+    // `checkBudgetMs()` itself, not the wall clock, so this holds
+    // whether `getRemainingTimeMs` reflects a real Lambda deadline or
+    // a test's own fixed or stepped answers.
+    const initialBudget = checkBudgetMs();
+    const backlogFloor = Number.isFinite(initialBudget)
+      ? initialBudget / 2
+      : Number.NEGATIVE_INFINITY;
+
+    const resolvedEntries: Array<{
+      sha: string;
+      parentSha: string;
+      checks: CheckKind[];
+    }> = [];
+    let ranOutOfBudget = false;
+    for (const entry of pending) {
+      if (checkBudgetMs() <= backlogFloor) {
+        break;
+      }
       const getPair = lazyStatePair(store, entry);
       const resolvedNow: CheckKind[] = [];
-      let ranOutOfBudget = false;
       for (const kind of entry.checks) {
         if (await runOrDefer(kind, entry, getPair)) {
           resolvedNow.push(kind);
@@ -522,29 +561,48 @@ export function createPostCommitChecks(
         }
       }
       if (resolvedNow.length > 0) {
-        try {
-          await store().appendJournalLine(
-            `checks resumed: ${resolvedNow.join(", ")}`,
-            () =>
-              checksResumedLine({
-                ts: timestamp(now),
-                sha: entry.sha,
-                parentSha: entry.parentSha,
-                checks: resolvedNow,
-              }),
-          );
-        } catch (err) {
-          await recordServiceError(
-            (message, buildLine) =>
-              store().appendJournalLine(message, buildLine),
-            "checks-resumed-append",
-            err,
-            { sha: entry.sha },
-          );
-        }
+        resolvedEntries.push({
+          sha: entry.sha,
+          parentSha: entry.parentSha,
+          checks: resolvedNow,
+        });
       }
-      if (ranOutOfBudget) return;
+      if (ranOutOfBudget) break;
     }
+
+    if (resolvedEntries.length === 0) return true;
+
+    // Budgeted like a check itself (criterion 17): `checkBudgetMs()`
+    // is already the caller's own remaining time less its margin
+    // (`remainingBudgetMs`), floored at zero, so "less than the
+    // margin left" is exactly `checkBudgetMs() <= 0` — nothing is
+    // committed, the resumed lines stay unrecorded (the next drain's
+    // own `pendingDeferredChecks` still finds their entries pending,
+    // since nothing here marks them resumed), and the caller reports
+    // its own batch item failure instead of risking a kill mid-commit.
+    if (checkBudgetMs() <= 0) return false;
+
+    try {
+      await store().appendJournalLines(
+        `checks resumed: ${resolvedEntries.length} entr${resolvedEntries.length === 1 ? "y" : "ies"}`,
+        () =>
+          resolvedEntries.map((e) =>
+            checksResumedLine({
+              ts: timestamp(now),
+              sha: e.sha,
+              parentSha: e.parentSha,
+              checks: e.checks,
+            }),
+          ),
+      );
+    } catch (err) {
+      await recordServiceError(
+        (message, buildLine) => store().appendJournalLine(message, buildLine),
+        "checks-resumed-append",
+        err,
+      );
+    }
+    return true;
   };
 
   const runNow = async (
