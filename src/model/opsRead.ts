@@ -272,10 +272,29 @@ const ENVELOPE_KEYS = [
   "message",
 ] as const;
 
+/** The Lambda Node.js runtime's own prefix on every `console.log` /
+ * `console.error` line in Text log format — the default, since
+ * `template.yaml` sets no `LoggingConfig`: the ISO timestamp, the
+ * request identifier and the level, each tab-separated, ahead of the
+ * line the code itself wrote (`./writeLog.ts`'s `console.log(JSON.stringify(...))`).
+ * A real CloudWatch read carries it; a platform line (`START`, `END`,
+ * `REPORT`, the runtime's own timeout message, `./platformLog.ts`) is
+ * the runtime's own output, never the console wrapper's, so it never
+ * carries this prefix and this strip never touches it. Stripping
+ * tolerates the prefix's absence, since every existing test builds
+ * `message` as the bare envelope line. */
+const RUNTIME_TEXT_LOG_PREFIX_RE =
+  /^\S+\t\S+\t(?:INFO|WARN|ERROR|DEBUG|TRACE)\t/;
+
+function stripRuntimeTextLogPrefix(message: string): string {
+  const m = RUNTIME_TEXT_LOG_PREFIX_RE.exec(message);
+  return m ? message.slice(m[0].length) : message;
+}
+
 function tryParseEnvelope(message: string): Record<string, unknown> | null {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(message);
+    parsed = JSON.parse(stripRuntimeTextLogPrefix(message));
   } catch {
     return null;
   }

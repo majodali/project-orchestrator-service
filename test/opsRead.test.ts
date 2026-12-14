@@ -195,6 +195,28 @@ describe("shapeLogEvent — the allowlist of shapes and the masking table", () =
     expect(parsed.message).toBe("boom");
   });
 
+  it("recognises the service's own envelope behind the Lambda runtime's text-log prefix (Text log format, the default: timestamp, request id, level, tab-separated, ahead of console.log's own line)", () => {
+    const envelope = JSON.stringify({
+      event: "service-error",
+      requestId: "r-1",
+      project: "majodali/project-orchestrator-service",
+      place: "task_close",
+      step: "commit",
+      ms: 12,
+      class: "Error",
+      message: "boom",
+      secretField: "should never appear",
+    });
+    const line = shapeLogEvent({
+      timestamp: 0,
+      message: `2026-12-14T23:30:00.123Z\t3f4c4e4b-abcd-1234-efab-1234567890ab\tINFO\t${envelope}`,
+    });
+    const parsed = JSON.parse(line.text) as Record<string, unknown>;
+    expect(parsed.secretField).toBeUndefined();
+    expect(parsed.event).toBe("service-error");
+    expect(parsed.message).toBe("boom");
+  });
+
   it("parses a REPORT line to its own fields, masking the log stream's account number", () => {
     const line = shapeLogEvent({
       timestamp: 0,
