@@ -1037,14 +1037,17 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   };
 
   /** The same best-effort reading as `bestEffortMergeRuleSetting`
-   * above, but over settings text a live page's own `liveOrKeptRead`
-   * already read or answered from the kept reading (node P2-N294):
-   * never its own fetch, so a live node page or panel needs no second,
-   * uncached read of `orchestration/orchestrator.json` at the same SHA
-   * on top of the one its own primary read already did. Used only on
-   * the live path (`requestedRef === undefined`); an explicit `ref`
-   * keeps calling the fetch-based function above, unchanged by this
-   * node (criterion 13). */
+   * above, but over settings text `liveOrKeptRead` answered from the
+   * kept reading (node P2-N294): never its own fetch, so a node page
+   * or panel answered from the reading needs no second, uncached read
+   * of `orchestration/orchestrator.json` at the same SHA on top of the
+   * one its own primary read already did. Used only when
+   * `read.fromReading` is true — a live read the reading could not
+   * answer (cold, or at or above the threshold) and an explicit `ref`
+   * both keep calling the fetch-based function above, unchanged by
+   * this node (criteria 5 and 13): `fromReading`, not `requestedRef
+   * === undefined`, is the only correct test — the two agree below
+   * the threshold once warm, but not above it or on a cold read. */
   function mergeRuleSettingFromText(
     text: string | null,
   ): MergeRule | undefined {
@@ -1741,9 +1744,15 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     return versionResponse(c, owner, repo);
   });
 
-  /** One live-or-kept read's own answer: `fromReading` is only for
-   * the age line and the measurement this node records (criteria 4
-   * and 16) — nothing else keys off it. */
+  /** One live-or-kept read's own answer: `fromReading` decides the
+   * age line and the measurement this node records (criteria 4 and
+   * 16), and is also the one correct test for whether a settings-text
+   * reuse is safe (`mergeRuleSettingFromText`,
+   * `taskLivenessSettingsFromText` above) — never `requestedRef ===
+   * undefined` on its own, which is also true above the threshold and
+   * on a cold read, where `liveOrKeptRead` did not answer from the
+   * reading and the fetch-based settings functions must still run
+   * (criterion 5). */
   interface LiveOrKeptRead {
     page: PageFiles;
     /** Only present when `opts.includeChecks`. */
@@ -1866,6 +1875,14 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
          * §5): null at an explicit `ref` (never read for this)  and
          * when the file is absent at this SHA. */
         settingsText: string | null;
+        /** Whether this page's primary read was answered from the
+         * kept reading rather than a live call (node P2-N294,
+         * criterion 5 rework): a caller must key its own reuse of
+         * `settingsText` off this, never off `requestedRef ===
+         * undefined` — a live read that was not answered from the
+         * reading (cold, or at or above the threshold) still owes the
+         * fetch-based settings functions their original call. */
+        fromReading: boolean;
       }
     | { ok: false; response: Response }
   > {
@@ -1918,6 +1935,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         page: read.page,
         commit,
         settingsText: read.settingsText,
+        fromReading: read.fromReading,
       };
     } catch (err) {
       return {
@@ -2127,14 +2145,12 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       id,
     );
     const liveWatches = liveWatchesOf(journalText, id);
-    const setting =
-      requestedRef === undefined
-        ? mergeRuleSettingFromText(read.settingsText)
-        : await bestEffortMergeRuleSetting(owner, repo, read.page.sha);
-    const taskLivenessSettings =
-      requestedRef === undefined
-        ? taskLivenessSettingsFromText(read.settingsText)
-        : await bestEffortTaskLivenessSettings(read.source, read.page.sha);
+    const setting = read.fromReading
+      ? mergeRuleSettingFromText(read.settingsText)
+      : await bestEffortMergeRuleSetting(owner, repo, read.page.sha);
+    const taskLivenessSettings = read.fromReading
+      ? taskLivenessSettingsFromText(read.settingsText)
+      : await bestEffortTaskLivenessSettings(read.source, read.page.sha);
     return htmlResponse(
       c,
       renderNodePage(
@@ -2218,10 +2234,10 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       live,
       page,
     );
-    const setting = live
+    const setting = read.fromReading
       ? mergeRuleSettingFromText(read.settingsText)
       : await bestEffortMergeRuleSetting(owner, repo, page.sha);
-    const taskLivenessSettings = live
+    const taskLivenessSettings = read.fromReading
       ? taskLivenessSettingsFromText(read.settingsText)
       : await bestEffortTaskLivenessSettings(source, page.sha);
     // The journal is read only for "the task that asked" (item 2), the

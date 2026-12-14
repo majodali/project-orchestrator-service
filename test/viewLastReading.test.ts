@@ -125,6 +125,33 @@ describe("above the threshold (criterion 5)", () => {
     expect(repo.readCalls.length).toBeGreaterThan(0);
     expect(html).not.toContain("data-reading-taken-at");
   });
+
+  it("costs the node page the same on a second visit too, unlike below the threshold", async () => {
+    // T1266's review found the regression this test closes: above
+    // the threshold the node page and panel must keep paying for
+    // their own settings read every time, never reusing a prior
+    // page's — only a page actually answered from the kept reading
+    // (below the threshold, once warm) may reuse it.
+    primeAllowance(0.9);
+    const repo = sampleRepo();
+    const app = appOver(repo);
+
+    const first = await get(app, `/view/${OWNER}/${REPO}/node/P1-N003`);
+    expect(first.res.status).toBe(200);
+    expect(first.html).not.toContain("data-reading-taken-at");
+    const callsAfterFirst = repo.resolveCalls.length + repo.readCalls.length;
+    expect(callsAfterFirst).toBeGreaterThan(0);
+
+    const second = await get(app, `/view/${OWNER}/${REPO}/node/P1-N003`);
+    expect(second.res.status).toBe(200);
+    expect(second.html).not.toContain("data-reading-taken-at");
+    const callsAfterSecond = repo.resolveCalls.length + repo.readCalls.length;
+    // Above the threshold the page is never answered from the kept
+    // reading, so the second visit must still cost something of its
+    // own — unlike the zero-cost second request below the threshold
+    // ("below the threshold, no GitHub call at all" above).
+    expect(callsAfterSecond).toBeGreaterThan(callsAfterFirst);
+  });
 });
 
 describe("below the threshold, no GitHub call at all (criteria 2 and 7)", () => {
@@ -291,6 +318,41 @@ describe("a write below the threshold (criteria 10 and 12)", () => {
     });
     expect(res.status).toBe(200);
     expect(repo.readCalls.length).toBeGreaterThan(readCallsBeforeWrite);
+  });
+});
+
+describe("the version poll leaves the kept reading unchanged (criterion 10)", () => {
+  it("does not refresh the kept reading even when main has actually moved", async () => {
+    primeAllowance(0.1);
+    const repo = sampleRepo();
+    const app = appOver(repo);
+
+    await get(app, `/view/${OWNER}/${REPO}`);
+    const callsAfterFirstPage =
+      repo.resolveCalls.length + repo.readCalls.length;
+
+    // main moves to SHA_B behind the poll's back.
+    repo.heads.set("main", SHA_B);
+    repo.setFile(SHA_B, "orchestration/state.json", stateJson(sampleState()));
+
+    const pollRes = await app.request(`/view/${OWNER}/${REPO}/version`, {
+      headers: { Cookie: validCookie() },
+    });
+    expect(pollRes.status).toBe(200);
+    const pollBody = (await pollRes.json()) as { sha: string };
+    expect(pollBody.sha).toBe(SHA_A);
+    expect(repo.resolveCalls.length + repo.readCalls.length).toBe(
+      callsAfterFirstPage,
+    );
+
+    // A page answered from the reading right after the poll is still
+    // SHA_A, with no new call: the poll wrote neither `keptReadings`
+    // nor `versionCache`.
+    const { html } = await get(app, `/view/${OWNER}/${REPO}`);
+    expect(html).toContain(`data-sha>${SHA_A}`);
+    expect(repo.resolveCalls.length + repo.readCalls.length).toBe(
+      callsAfterFirstPage,
+    );
   });
 });
 
