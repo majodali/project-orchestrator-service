@@ -109,6 +109,15 @@ const COVERED_RESOURCE_TYPES: Record<
     production: "ApiGatewayV2AuthoringHasNoResourceLevelPermissions",
     preview: "ApiGatewayCustomDomainsAreNotThePreviewStacks",
   },
+  // node P2-N299 — a standalone AWS::IAM::Policy naming McpFunctionRole
+  // by `Roles:` is written with the same iam:PutRolePolicy /
+  // DeleteRolePolicy / GetRolePolicy calls IamExecutionRoleManagement
+  // already grants for AWS::IAM::Role.Policies on that same role; no
+  // new statement, in either document.
+  "AWS::IAM::Policy": {
+    production: "IamExecutionRoleManagement",
+    preview: "IamExecutionRoleManagement",
+  },
 };
 
 /** Every resource type template.yaml's `Resources:` block declares,

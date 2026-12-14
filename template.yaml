@@ -607,37 +607,6 @@ Resources:
                 - sqs:GetQueueAttributes
                 - sqs:ChangeMessageVisibility
               Resource: !GetAtt HeldStateMirrorQueue.Arn
-            # The errors page's own read of a request killed at its
-            # limit (node P2-N262, the plan's §3; this node, P2-N267):
-            # the function reads its own log group for the platform's
-            # `Status: timeout` / `Task timed out` lines, since a
-            # killed request writes no line of its own
-            # (src/model/killedRequests.ts). `FilterLogEvents` is a
-            # read against `logs:` resource type `log-group`
-            # (IAM's actions table), scoped to this function's own log
-            # group ARN — the auto-created `/aws/lambda/<name>` group,
-            # named from `!Ref McpFunction` (which, for
-            # `AWS::Serverless::Function`, answers the function's name,
-            # not its ARN; `FunctionName:` on the aliases above relies
-            # on the same reading). D656 amends D544's "never holds AWS
-            # power for an operation" to admit exactly this: a named,
-            # read-only, resource-scoped read of the service's own log.
-            # No `ops/iam` document and no boundary change either: this
-            # statement lands in the generated execution role's own
-            # inline policy, which CloudFormation writes with
-            # `iam:PutRolePolicy` on `role/project-orchestrator-service-*`
-            # — already granted to the deploy role by
-            # `IamExecutionRoleManagement`
-            # (docs/deploy-role-permissions.md) — so an ordinary deploy
-            # is all this statement needs. The log group itself stays
-            # undeclared (no `AWS::Logs::LogGroup` here): declaring one
-            # to set a retention period would need a new `logs:`
-            # statement on the deploy role and a boundary change, which
-            # this node's own criterion 4 prices before asking for it.
-            - Sid: ReadFunctionLogs
-              Effect: Allow
-              Action: logs:FilterLogEvents
-              Resource: !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${McpFunction}:*"
             # `service_ops_read`'s `stack` subject (node P2-N262, the
             # plan's §3; this node, P2-N268; specification §10): the
             # one read `D656` admits beyond the log it already reads
@@ -658,20 +627,6 @@ Resources:
                 - cloudformation:DescribeStacks
                 - cloudformation:DescribeStackEvents
               Resource: !Ref AWS::StackId
-            # The same node's read of its own function's configuration
-            # and the version each alias points at — `GetAlias` named
-            # twice, `live` and `preprod`, rather than a wildcard
-            # qualifier, so a third alias added later needs its own
-            # statement rather than being read by accident.
-            - Sid: ReadOwnFunctionAndAliases
-              Effect: Allow
-              Action:
-                - lambda:GetFunctionConfiguration
-                - lambda:GetAlias
-              Resource:
-                - !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${McpFunction}"
-                - !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${McpFunction}:live"
-                - !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${McpFunction}:preprod"
       # No Events: here (node P2-N015) — SAM's `HttpApi` event-source
       # sugar always binds to the function's own unqualified ARN
       # ($LATEST), which is exactly the untested-code-served-on-every-
@@ -682,6 +637,90 @@ Resources:
       # LiveInvokePermission) instead.
       Tags:
         Stage: !Ref Stage
+
+  # The errors page's own read of a request killed at its limit (node
+  # P2-N262, the plan's §3; this node, P2-N267): the function reads
+  # its own log group for the platform's `Status: timeout` / `Task
+  # timed out` lines, since a killed request writes no line of its own
+  # (src/model/killedRequests.ts). `FilterLogEvents` is a read against
+  # `logs:` resource type `log-group` (IAM's actions table), scoped to
+  # this function's own log group ARN — the auto-created
+  # `/aws/lambda/<name>` group, named from `!Ref McpFunction` (which,
+  # for `AWS::Serverless::Function`, answers the function's name, not
+  # its ARN; `FunctionName:` on the aliases above relies on the same
+  # reading). D656 amends D544's "never holds AWS power for an
+  # operation" to admit exactly this: a named, read-only,
+  # resource-scoped read of the service's own log.
+  #
+  # A standalone AWS::IAM::Policy, not a statement under
+  # McpFunction.Properties.Policies, because that list is rendered
+  # onto McpFunctionRole and this statement's Resource names
+  # McpFunction itself: the role would depend on the function that
+  # depends on the role, which CloudFormation refuses as a circular
+  # dependency at the changeset (P2-N299 — two Deploy runs failed this
+  # way on 2026-12-14). Naming the role by `Roles:` here, instead,
+  # makes this policy depend on the role and on the function, and
+  # nothing depend on this policy, so the graph runs one way. The
+  # permission itself is unchanged from P2-N267: same action, same
+  # single resource ARN, same role. No `ops/iam` document and no
+  # boundary change either: CloudFormation still writes this with
+  # `iam:PutRolePolicy` on `role/project-orchestrator-service-*` —
+  # already granted to the deploy role by `IamExecutionRoleManagement`
+  # (docs/deploy-role-permissions.md) — so an ordinary deploy is all
+  # this statement needs. The log group itself stays undeclared (no
+  # `AWS::Logs::LogGroup` here): declaring one to set a retention
+  # period would need a new `logs:` statement on the deploy role and a
+  # boundary change, which P2-N267's own criterion 4 priced before
+  # asking for it.
+  McpFunctionLogReadPolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: ReadFunctionLogs
+      Roles:
+        - !Ref McpFunctionRole
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: ReadFunctionLogs
+            Effect: Allow
+            Action: logs:FilterLogEvents
+            Resource: !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${McpFunction}:*"
+
+  # P2-N268's own read of its function's configuration and the
+  # version each alias points at — `GetAlias` named twice, `live` and
+  # `preprod`, rather than a wildcard qualifier, so a third alias
+  # added later needs its own statement rather than being read by
+  # accident. Also a standalone AWS::IAM::Policy, for the same reason
+  # McpFunctionLogReadPolicy above is one and not a statement under
+  # McpFunction.Properties.Policies: each `Resource` entry here names
+  # `${McpFunction}` by `!Sub`, which is itself the exact shape of
+  # P2-N299's circular dependency — moving McpFunctionLogReadPolicy's
+  # own statement out left this one behind, still naming the function
+  # inside the role's own policy, and the local SAM-transform
+  # dependency check this node's own test runs (criterion 1's "the
+  # statement it moved to") found the cycle unresolved until this
+  # statement moved too. `ReadOwnStackStatus`, the other statement
+  # P2-N268 added, stays under McpFunction.Properties.Policies: its
+  # `Resource` is `!Ref AWS::StackId`, a pseudo parameter, not a
+  # reference to McpFunction, so it does not participate in the cycle.
+  McpFunctionAliasReadPolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: ReadOwnFunctionAndAliases
+      Roles:
+        - !Ref McpFunctionRole
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: ReadOwnFunctionAndAliases
+            Effect: Allow
+            Action:
+              - lambda:GetFunctionConfiguration
+              - lambda:GetAlias
+            Resource:
+              - !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${McpFunction}"
+              - !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${McpFunction}:live"
+              - !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${McpFunction}:preprod"
 
   LiveAlias:
     Type: AWS::Lambda::Alias
