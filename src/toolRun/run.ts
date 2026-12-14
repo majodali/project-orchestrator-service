@@ -29,7 +29,16 @@ import {
 } from "./ledger.js";
 
 export type ToolCheckOutcome =
-  | { readonly kind: "passed"; readonly workflow: string }
+  | {
+      readonly kind: "passed";
+      readonly workflow: string;
+      /** The run's own URL (docs/specs/
+       * p5-n128-test-result-on-a-criterion.md, Three corrections (1)):
+       * filled from the live read or the reused closed journal line,
+       * the same two places `failed`'s own `runUrl` comes from. Null
+       * when neither carries one. */
+      readonly runUrl: string | null;
+    }
   | {
       readonly kind: "failed";
       readonly workflow: string;
@@ -90,7 +99,9 @@ function outcomeFromClose(
   workflow: string,
   close: ToolRunClosedLine,
 ): ToolCheckOutcome {
-  if (close.verdict === "passed") return { kind: "passed", workflow };
+  if (close.verdict === "passed") {
+    return { kind: "passed", workflow, runUrl: close.runUrl ?? null };
+  }
   if (close.verdict === "failed") {
     return {
       kind: "failed",
@@ -189,7 +200,7 @@ export async function ensureToolRun(
     }),
   );
   return read.state === "passed"
-    ? { kind: "passed", workflow: input.workflowFile }
+    ? { kind: "passed", workflow: input.workflowFile, runUrl: read.runUrl }
     : {
         kind: "failed",
         workflow: input.workflowFile,

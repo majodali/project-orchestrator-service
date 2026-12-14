@@ -43,6 +43,10 @@ import type {
   ToolRunReader,
 } from "../../src/planRegister/toolRunClient.js";
 import type {
+  ToolReportArtifact,
+  ToolReportReader,
+} from "../../src/toolRun/report.js";
+import type {
   StoredVersionMarker,
   VersionMarker,
   VersionMarkerData,
@@ -426,7 +430,9 @@ export class FakePreviewDispatch implements PreviewDispatch {
  * an execute close to go through. `failDispatch`/`failRead` make the
  * next call of each throw once, as a real GitHub refusal would.
  */
-export class FakeToolRun implements ToolDispatch, ToolRunReader {
+export class FakeToolRun
+  implements ToolDispatch, ToolRunReader, ToolReportReader
+{
   readonly dispatches: Array<{
     owner: string;
     repo: string;
@@ -446,9 +452,43 @@ export class FakeToolRun implements ToolDispatch, ToolRunReader {
   private refHeadShaValue = "f".repeat(40);
   private dispatchFailure: string | undefined;
   private readFailure: string | undefined;
+  /** Keyed by run id (P5-N128): the artifacts `listArtifacts` answers
+   * for that run, and the zip bytes `downloadArtifactZip` answers for
+   * one of them, by artifact id. Unset answers an empty artifact list
+   * and, for a download, throws (no artifact to download). */
+  readonly artifactsByRun = new Map<number, ToolReportArtifact[]>();
+  readonly zipByArtifact = new Map<number, Uint8Array>();
+  readonly listArtifactCalls: Array<{
+    owner: string;
+    repo: string;
+    runId: number;
+  }> = [];
+  readonly downloadCalls: Array<{
+    owner: string;
+    repo: string;
+    artifactId: number;
+  }> = [];
+  private listArtifactsFailure: string | undefined;
+  private downloadFailure: string | undefined;
 
   setVerdict(workflowFile: string, result: ToolRunReadResult): void {
     this.verdicts.set(workflowFile, result);
+  }
+
+  setArtifacts(runId: number, artifacts: ToolReportArtifact[]): void {
+    this.artifactsByRun.set(runId, artifacts);
+  }
+
+  setArtifactZip(artifactId: number, zip: Uint8Array): void {
+    this.zipByArtifact.set(artifactId, zip);
+  }
+
+  failListArtifacts(reason: string): void {
+    this.listArtifactsFailure = reason;
+  }
+
+  failDownload(reason: string): void {
+    this.downloadFailure = reason;
   }
 
   setRefHeadSha(sha: string): void {
@@ -499,6 +539,38 @@ export class FakeToolRun implements ToolDispatch, ToolRunReader {
         runUrl: `https://github.com/${input.owner}/${input.repo}/actions/runs/1`,
       }
     );
+  }
+
+  async listArtifacts(input: {
+    owner: string;
+    repo: string;
+    runId: number;
+  }): Promise<ToolReportArtifact[]> {
+    this.listArtifactCalls.push(input);
+    if (this.listArtifactsFailure !== undefined) {
+      const reason = this.listArtifactsFailure;
+      this.listArtifactsFailure = undefined;
+      throw new ToolRunError(reason, 500, "fake failure");
+    }
+    return this.artifactsByRun.get(input.runId) ?? [];
+  }
+
+  async downloadArtifactZip(input: {
+    owner: string;
+    repo: string;
+    artifactId: number;
+  }): Promise<Uint8Array> {
+    this.downloadCalls.push(input);
+    if (this.downloadFailure !== undefined) {
+      const reason = this.downloadFailure;
+      this.downloadFailure = undefined;
+      throw new ToolRunError(reason, 500, "fake failure");
+    }
+    const zip = this.zipByArtifact.get(input.artifactId);
+    if (zip === undefined) {
+      throw new ToolRunError("no such artifact", 404, "fake failure");
+    }
+    return zip;
   }
 }
 

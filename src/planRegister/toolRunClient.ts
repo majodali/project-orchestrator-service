@@ -9,6 +9,11 @@
  * dispatch already needs.
  */
 
+import type {
+  ToolReportArtifact,
+  ToolReportReader,
+} from "../toolRun/report.js";
+
 const GITHUB_API_BASE = "https://api.github.com";
 const USER_AGENT = "project-orchestrator-service";
 
@@ -88,7 +93,9 @@ interface WorkflowRun {
   readonly run_number?: number;
 }
 
-export class GithubAppToolRun implements ToolDispatch, ToolRunReader {
+export class GithubAppToolRun
+  implements ToolDispatch, ToolRunReader, ToolReportReader
+{
   private readonly getInstallationToken: () => Promise<string>;
   private readonly fetchImpl: typeof fetch;
 
@@ -207,5 +214,54 @@ export class GithubAppToolRun implements ToolDispatch, ToolRunReader {
       runUrl,
       conclusion: chosen.conclusion ?? "unknown",
     };
+  }
+
+  async listArtifacts(input: {
+    owner: string;
+    repo: string;
+    runId: number;
+  }): Promise<ToolReportArtifact[]> {
+    const res = await this.call(
+      "GET",
+      `/repos/${input.owner}/${input.repo}/actions/runs/${input.runId}/artifacts?per_page=100`,
+    );
+    if (!res.ok) {
+      return this.fail(
+        `could not list run ${input.runId}'s artifacts on ${input.owner}/${input.repo}`,
+        res,
+      );
+    }
+    const body = (await res.json()) as {
+      artifacts: Array<{
+        id: number;
+        name: string;
+        size_in_bytes: number;
+        expired: boolean;
+      }>;
+    };
+    return body.artifacts.map((a) => ({
+      id: a.id,
+      name: a.name,
+      sizeInBytes: a.size_in_bytes,
+      expired: a.expired,
+    }));
+  }
+
+  async downloadArtifactZip(input: {
+    owner: string;
+    repo: string;
+    artifactId: number;
+  }): Promise<Uint8Array> {
+    const res = await this.call(
+      "GET",
+      `/repos/${input.owner}/${input.repo}/actions/artifacts/${input.artifactId}/zip`,
+    );
+    if (!res.ok) {
+      return this.fail(
+        `could not download artifact ${input.artifactId} on ${input.owner}/${input.repo}`,
+        res,
+      );
+    }
+    return new Uint8Array(await res.arrayBuffer());
   }
 }

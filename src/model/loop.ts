@@ -58,6 +58,7 @@ import {
   type Task,
   type TaskStatus,
   type Taken,
+  type TestResultEntry,
   type ToolPoint,
   type ToolRunResult,
   type Tools,
@@ -1349,6 +1350,13 @@ export interface CloseInput {
    * Refused on any step but `verify`, as `findings` and `acceptance`
    * are. */
   toolRuns?: ToolRunResult[];
+  /** A verify close's per-criterion test results (docs/specs/
+   * p5-n128-test-result-on-a-criterion.md, What the close records):
+   * read by the caller through the report-reading module before this
+   * runs (this needs no I/O), and recorded on the task whichever way
+   * a result falls (RU-019, D610) — never refused for it. Refused on
+   * any step but `verify`, as `toolRuns` is. */
+  testResults?: TestResultEntry[];
   /** The review round's full text (P6-N052): required at a verify
    * close's `closed`, `blocked` and `needs-judgment`, refused over
    * `REPORT_MAX_CHARS`. Refused on any step but `verify`. Written, in
@@ -1445,6 +1453,11 @@ export function closeTask(
       `refused: toolRuns is only for a verify close, not ${task.step}. Nothing was committed.`,
     );
   }
+  if (input.testResults !== undefined && task.step !== "verify") {
+    throw new NotFoundError(
+      `refused: testResults is only for a verify close, not ${task.step}. Nothing was committed.`,
+    );
+  }
   if (input.report !== undefined && task.step !== "verify") {
     throw new NotFoundError(
       `refused: report is only for a verify close, not ${task.step}. Nothing was committed.`,
@@ -1493,6 +1506,7 @@ export function closeTask(
   if (input.showcase !== undefined) task.showcase = input.showcase;
   if (input.findings !== undefined) task.findings = input.findings;
   if (input.toolRuns !== undefined) task.toolRuns = input.toolRuns;
+  if (input.testResults !== undefined) task.testResults = input.testResults;
   // Criterion 4 (P5-N111): on every step and every status, before the
   // ask-driven hold below, so a fault is recorded even when the close
   // itself cannot finish the node.

@@ -61,9 +61,12 @@ import {
   findingsSchema,
   verdictsSchema,
   type AcceptanceCheck,
+  type Criterion,
   type Decision,
   type Node,
   type State,
+  type TestResultEntry,
+  type ToolRunReport,
   type ToolRunResult,
 } from "./model/schema.js";
 import {
@@ -156,6 +159,14 @@ import {
   readToolRunStatus,
   type ToolCheckOutcome,
 } from "./toolRun/run.js";
+import { toolRunIdentifier } from "./toolRun/ledger.js";
+import {
+  readToolReport,
+  runIdFromUrl,
+  type ToolReport,
+  type ToolReportReader,
+  type ToolReportResult,
+} from "./toolRun/report.js";
 import { dispatchAfterMergeTools } from "./toolRun/afterMergeDispatch.js";
 import { getDefaultVersionMarker } from "./marker/default.js";
 import { getDefaultHeldStateWriter } from "./heldState/default.js";
@@ -336,7 +347,7 @@ export interface StateToolsOptions {
    * node's custom tool and reads its verdict. Production uses the
    * App, the same `Actions: Read and write` permission the preview
    * dispatcher already needs. */
-  toolRun?: ToolDispatch & ToolRunReader;
+  toolRun?: ToolDispatch & ToolRunReader & ToolReportReader;
   /** Test-only: the preview reading's runtime (P2-N127) — the token
    * read and the clock `preview_read` and a verify claim's own
    * reading use. Production reads the token from Secrets Manager
@@ -988,7 +999,10 @@ export function registerStateTools(
    * token per repository, like `previewDispatch` above, but keyed by
    * the node's own repository rather than the project's — a node's
    * tools dispatch in the repository its work is claimed from. */
-  const toolRun = (owner: string, repo: string): ToolDispatch & ToolRunReader =>
+  const toolRun = (
+    owner: string,
+    repo: string,
+  ): ToolDispatch & ToolRunReader & ToolReportReader =>
     options.toolRun ?? getDefaultToolRun(owner, repo);
 
   /** The merged node's `afterMerge` tools, dispatched beside
@@ -3815,6 +3829,12 @@ export function registerStateTools(
             // whichever way a verdict falls (D610) — never refuses
             // this close, on any status.
             let verifyToolRuns: ToolRunResult[] | undefined;
+            // The per-criterion test results read from those tool
+            // runs' reports (docs/specs/
+            // p5-n128-test-result-on-a-criterion.md, What the close
+            // records): absent when the verified node's criteria name
+            // no test, or no report was read at all.
+            let verifyTestResults: TestResultEntry[] | undefined;
             // The supersession (P2-N255): the earlier task this close's
             // own pull request replaces, its pull request, and what
             // GitHub's comment-and-close call answered, when it ran.
@@ -3972,6 +3992,65 @@ export function registerStateTools(
                     } catch {
                       atVerifyDefaultBranch = undefined;
                     }
+                    // The per-criterion test result (docs/specs/
+                    // p5-n128-test-result-on-a-criterion.md, criteria
+                    // 3 and 7): read only when the verified node names
+                    // at least one `test`; otherwise every entry below
+                    // takes `report: { kind: "none" }` and no artifact
+                    // call is made at all.
+                    const testCriteria = (
+                      verifiedForTools.criteria ?? []
+                    ).filter(
+                      (c): c is Criterion & { test: string } =>
+                        c.test !== undefined,
+                    );
+                    const readReports: Array<{
+                      reportIndex: number;
+                      report: ToolReport;
+                      runUrl: string;
+                    }> = [];
+                    const reportFor = async (
+                      runUrl: string | null,
+                      identifier: string,
+                    ): Promise<{
+                      field: ToolRunReport;
+                      read?: { report: ToolReport; runUrl: string };
+                    }> => {
+                      if (testCriteria.length === 0) {
+                        return { field: { kind: "none" } };
+                      }
+                      const runId = runIdFromUrl(
+                        runUrl,
+                        atVerifyOwner,
+                        atVerifyRepoName,
+                      );
+                      if (runId === null) {
+                        return {
+                          field: {
+                            kind: "unread",
+                            reason: `required a run URL on ${toolRepo}; found ${runUrl ?? "none"}`,
+                          },
+                        };
+                      }
+                      const result = await readToolReport(atVerifyClient, {
+                        owner: atVerifyOwner,
+                        repo: atVerifyRepoName,
+                        runId,
+                        identifier,
+                      });
+                      if (result.kind === "unread") {
+                        return {
+                          field: { kind: "unread", reason: result.reason },
+                        };
+                      }
+                      return {
+                        field: {
+                          kind: "read",
+                          count: result.report.tests.length,
+                        },
+                        read: { report: result.report, runUrl: runUrl! },
+                      };
+                    };
                     const results: ToolRunResult[] = [];
                     for (const ref of atVerifyRefs) {
                       const parsedPr = parsePullRequestRef(ref);
@@ -3985,6 +4064,7 @@ export function registerStateTools(
                             pullRequest: ref,
                             verdict: "unread",
                             error: `could not read ${ref}'s head commit: ${describeError(err)}`,
+                            report: { kind: "none" },
                           });
                         }
                         continue;
@@ -3996,6 +4076,7 @@ export function registerStateTools(
                             pullRequest: ref,
                             verdict: "unread",
                             error: `could not read ${toolRepo}'s default branch`,
+                            report: { kind: "none" },
                           });
                           continue;
                         }
@@ -4039,14 +4120,50 @@ export function registerStateTools(
                               workflow,
                               pullRequest: ref,
                               verdict: "unread",
+                              report: { kind: "none" },
                             });
                           } else if (outcome.kind === "passed") {
+                            const identifier = toolRunIdentifier(
+                              verifiedForTools.id,
+                              "atVerify",
+                              workflow,
+                              subjectCommit,
+                            );
+                            const { field, read } = await reportFor(
+                              outcome.runUrl,
+                              identifier,
+                            );
+                            if (read !== undefined) {
+                              readReports.push({
+                                reportIndex: results.length,
+                                report: read.report,
+                                runUrl: read.runUrl,
+                              });
+                            }
                             results.push({
                               workflow,
                               pullRequest: ref,
                               verdict: "passed",
+                              report: field,
                             });
                           } else {
+                            const identifier = toolRunIdentifier(
+                              verifiedForTools.id,
+                              "atVerify",
+                              workflow,
+                              subjectCommit,
+                            );
+                            const { field, read } = await reportFor(
+                              outcome.runUrl,
+                              identifier,
+                            );
+                            if (read !== undefined) {
+                              readReports.push({
+                                reportIndex: results.length,
+                                report: read.report,
+                                runUrl: read.runUrl,
+                              });
+                            }
                             results.push({
                               workflow,
                               pullRequest: ref,
@@ -4055,6 +4172,7 @@ export function registerStateTools(
                               ...(outcome.runUrl !== null
                                 ? { runUrl: outcome.runUrl }
                                 : {}),
+                              report: field,
                             });
                           }
                         } catch (err) {
@@ -4063,11 +4181,64 @@ export function registerStateTools(
                             pullRequest: ref,
                             verdict: "unread",
                             error: `could not start or read ${verifiedForTools.id}'s verification tool ${workflow}: ${describeError(err)}`,
+                            report: { kind: "none" },
                           });
                         }
                       }
                     }
                     verifyToolRuns = results;
+                    // Criterion 7: where no report was read at all, no
+                    // testResults is recorded — the reason stands on
+                    // toolRuns, per entry, instead.
+                    if (testCriteria.length > 0 && readReports.length > 0) {
+                      verifyTestResults = testCriteria.map((criterion) => {
+                        let best:
+                          | {
+                              result: ToolReportResult;
+                              ranAt: string;
+                              runUrl: string;
+                              reportIndex: number;
+                            }
+                          | undefined;
+                        for (const {
+                          reportIndex,
+                          report,
+                          runUrl,
+                        } of readReports) {
+                          const found = report.tests.find(
+                            (t) => t.name === criterion.test,
+                          );
+                          if (found === undefined) continue;
+                          const ranAt = found.ranAt ?? report.ranAt;
+                          if (
+                            best === undefined ||
+                            ranAt > best.ranAt ||
+                            (ranAt === best.ranAt &&
+                              reportIndex < best.reportIndex)
+                          ) {
+                            best = {
+                              result: found.result,
+                              ranAt,
+                              runUrl,
+                              reportIndex,
+                            };
+                          }
+                        }
+                        return best === undefined
+                          ? {
+                              id: criterion.id,
+                              test: criterion.test,
+                              result: "not-found" as const,
+                            }
+                          : {
+                              id: criterion.id,
+                              test: criterion.test,
+                              result: best.result,
+                              ranAt: best.ranAt,
+                              runUrl: best.runUrl,
+                            };
+                      });
+                    }
                   }
                 }
               }
@@ -4422,6 +4593,9 @@ export function registerStateTools(
                       ...(verifyToolRuns === undefined
                         ? {}
                         : { toolRuns: verifyToolRuns }),
+                      ...(verifyTestResults === undefined
+                        ? {}
+                        : { testResults: verifyTestResults }),
                       status: input.status as CloseInput["status"],
                     },
                     scopeAtBase,
@@ -4512,6 +4686,9 @@ export function registerStateTools(
                 ...(toolRunStatuses !== undefined ? { toolRunStatuses } : {}),
                 ...(done.task.toolRuns !== undefined
                   ? { toolRuns: done.task.toolRuns }
+                  : {}),
+                ...(done.task.testResults !== undefined
+                  ? { testResults: done.task.testResults }
                   : {}),
                 ...(supersedePrRef !== undefined
                   ? { supersededPullRequest: supersedePrRef }

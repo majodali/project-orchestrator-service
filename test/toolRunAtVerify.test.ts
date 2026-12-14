@@ -276,11 +276,21 @@ describe("the verify close (criteria 4 to 6, 8, 9)", () => {
     });
     expect(closed.isError).toBeUndefined();
     expect(closed.structuredContent!.toolRuns).toEqual([
-      { workflow: "verify.yml", pullRequest: PR, verdict: "passed" },
+      {
+        workflow: "verify.yml",
+        pullRequest: PR,
+        verdict: "passed",
+        report: { kind: "none" },
+      },
     ]);
     const closedTask = stateAtHead(repo).tasks.find((t) => t.id === taskId)!;
     expect(closedTask.toolRuns).toEqual([
-      { workflow: "verify.yml", pullRequest: PR, verdict: "passed" },
+      {
+        workflow: "verify.yml",
+        pullRequest: PR,
+        verdict: "passed",
+        report: { kind: "none" },
+      },
     ]);
     expect(closedTask.status).toBe("closed");
   });
@@ -313,6 +323,7 @@ describe("the verify close (criteria 4 to 6, 8, 9)", () => {
         conclusion: "failure",
         runUrl:
           "https://github.com/majodali/project-orchestrator-service/actions/runs/9",
+        report: { kind: "none" },
       },
     ]);
     const closedTask = stateAtHead(repo).tasks.find((t) => t.id === taskId)!;
@@ -335,7 +346,12 @@ describe("the verify close (criteria 4 to 6, 8, 9)", () => {
     });
     expect(closed.isError).toBeUndefined();
     expect(closed.structuredContent!.toolRuns).toEqual([
-      { workflow: "verify.yml", pullRequest: PR, verdict: "unread" },
+      {
+        workflow: "verify.yml",
+        pullRequest: PR,
+        verdict: "unread",
+        report: { kind: "none" },
+      },
     ]);
   });
 
@@ -365,6 +381,7 @@ describe("the verify close (criteria 4 to 6, 8, 9)", () => {
         pullRequest: PR,
         verdict: "failed",
         conclusion: "failure",
+        report: { kind: "none" },
       },
     ]);
   });
@@ -439,7 +456,12 @@ describe("the verify close (criteria 4 to 6, 8, 9)", () => {
     const readTasks = readNode.tasks as Array<Record<string, unknown>>;
     const readTask = readTasks.find((t) => t.id === taskId)!;
     expect(readTask.toolRuns).toEqual([
-      { workflow: "verify.yml", pullRequest: PR, verdict: "passed" },
+      {
+        workflow: "verify.yml",
+        pullRequest: PR,
+        verdict: "passed",
+        report: { kind: "none" },
+      },
     ]);
     // `task_open` and `task_next`'s own claim envelope (P2-N081) is
     // thin by design (`EnvelopeTask`, test/claimEnvelope.test.ts): its

@@ -166,6 +166,9 @@ export const CRITERION_ID_MAX_CHARS = 8;
 export const CRITERION_TEXT_MAX_CHARS = 2000;
 /** A node's `criteria`: at most this many entries. */
 export const CRITERIA_MAX_ENTRIES = 20;
+/** A criterion's `test`: at most this many characters (docs/specs/
+ * p5-n128-test-result-on-a-criterion.md, The field). */
+export const CRITERION_TEST_MAX_CHARS = 200;
 
 /** A node's `questions`: 1 to this many entries, each at most
  * `QUESTION_MAX_CHARS` characters (P6-N009, child A2). */
@@ -174,13 +177,18 @@ export const QUESTIONS_MAX_ENTRIES = 10;
 export const QUESTION_MAX_CHARS = 200;
 
 /** One entry of a node's `criteria` (docs/specs/
- * p5-n092-criterion-status.md, The field): `id`, the number as
- * written, unique within the node (invariant 19); `text`, the
- * criterion. No status lives here: a verdict belongs to a
- * verification and a test result to a run. */
+ * p5-n092-criterion-status.md, The field; docs/specs/
+ * p5-n128-test-result-on-a-criterion.md, The field): `id`, the number
+ * as written, unique within the node (invariant 19); `text`, the
+ * criterion; `test`, optional, the name of the automated test that
+ * implements the criterion, as that test's own framework names it —
+ * absent reads as absent, so no state file is migrated. No status
+ * lives here: a verdict belongs to a verification and a test result
+ * to a run. */
 export const criterionSchema = z.object({
   id: z.string().min(1).max(CRITERION_ID_MAX_CHARS),
   text: z.string().min(1).max(CRITERION_TEXT_MAX_CHARS),
+  test: z.string().min(1).max(CRITERION_TEST_MAX_CHARS).optional(),
 });
 export type Criterion = z.infer<typeof criterionSchema>;
 
@@ -584,6 +592,16 @@ export const taskSchema = z.object({
   toolRuns: z
     .lazy(() => z.array(toolRunResultSchema).max(TOOL_RUN_RESULT_MAX_ENTRIES))
     .optional(),
+  /** A verify close's per-criterion test results (docs/specs/
+   * p5-n128-test-result-on-a-criterion.md, What the close records):
+   * read from the verified node's effective `atVerify` tool runs,
+   * keyed by the test each criterion names. Written only by
+   * `task_close` on a `verify` step; absent on a task with none, or
+   * on any other step — a node whose criteria name no test records
+   * none, nor does a node with no effective `atVerify` tool. Never
+   * refuses the close, whichever way a test's result falls (RU-019,
+   * D610). */
+  testResults: z.lazy(() => testResultsSchema).optional(),
   /** The pull request that replaced this task's own (P2-N255): the
    * `owner/repo#number` of a later execute close's pull request on
    * the same node, in the same repository, once the service has
@@ -759,13 +777,38 @@ export type AcceptanceRecord = z.infer<typeof acceptanceRecordSchema>;
  * for the verified node's pull request. */
 export const TOOL_RUN_RESULT_MAX_ENTRIES = 5;
 
+/** Whether an `atVerify` tool run's per-test report was read, at a
+ * `verify` close (docs/specs/p5-n128-test-result-on-a-criterion.md,
+ * What the close records): `read`, with the count of tests the report
+ * carried; `unread`, with the reason (RU-013); `none`, when no report
+ * was sought — the run had no verdict at this close, or the verified
+ * node's criteria name no test at all, so no artifact call was made. */
+export const TOOL_RUN_REPORT_KINDS = ["read", "unread", "none"] as const;
+export const toolRunReportSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("read"),
+    count: z.number().int().nonnegative(),
+  }),
+  z.object({
+    kind: z.literal("unread"),
+    reason: z.string().min(1),
+  }),
+  z.object({ kind: z.literal("none") }),
+]);
+export type ToolRunReport = z.infer<typeof toolRunReportSchema>;
+
 /** One `atVerify` tool's result, read at a `verify` close (P6-N007,
  * child A3, criteria 4 and 5): `workflow`, the file name; `verdict`,
  * `passed` or `failed` from a completed run, or `unread` when no
  * verdict was found by the close (never `none`, which is A4's own,
  * P6-N059); `runUrl` and `conclusion` on a completed run only; `error`
  * when the tool could not be started or read, naming what was
- * required and what was found (RU-013). */
+ * required and what was found (RU-013). `report` (docs/specs/
+ * p5-n128-test-result-on-a-criterion.md, What the close records):
+ * absent on a task closed before this field existed, present on every
+ * entry a `verify` close builds from here on — the report belongs to
+ * the run, while the per-criterion results (`testResults`) belong to
+ * the criteria. */
 export const toolRunResultSchema = z.object({
   workflow: z.string().min(1),
   pullRequest: z.string().regex(PULL_REQUEST, "owner/repo#number").optional(),
@@ -773,8 +816,76 @@ export const toolRunResultSchema = z.object({
   runUrl: z.string().min(1).optional(),
   conclusion: z.string().min(1).optional(),
   error: z.string().min(1).optional(),
+  report: toolRunReportSchema.optional(),
 });
 export type ToolRunResult = z.infer<typeof toolRunResultSchema>;
+
+/** A criterion's test result (docs/specs/
+ * p5-n128-test-result-on-a-criterion.md, What the close records):
+ * `passed`, `failed` or `skipped` from the report; `not-found` when no
+ * read report carried the named test. */
+export const TEST_RESULTS = [
+  "passed",
+  "failed",
+  "skipped",
+  "not-found",
+] as const;
+export type TestResult = (typeof TEST_RESULTS)[number];
+
+/** One entry of a verify close's `testResults` (docs/specs/
+ * p5-n128-test-result-on-a-criterion.md, What the close records):
+ * `id`, a criterion id of the verified node; `test`, the name that
+ * criterion named at the time, so a later edit of the criteria stays
+ * visible; `result`; `ranAt` and `runUrl`, the answering run's own,
+ * absent only on `not-found`. */
+export const testResultEntrySchema = z
+  .object({
+    id: z.string().min(1).max(CRITERION_ID_MAX_CHARS),
+    test: z.string().min(1).max(CRITERION_TEST_MAX_CHARS),
+    result: z.enum(TEST_RESULTS),
+    ranAt: timestamp.optional(),
+    runUrl: z.string().min(1).optional(),
+  })
+  .superRefine((value, ctx) => {
+    const shouldCarryTime = value.result !== "not-found";
+    if (shouldCarryTime && value.ranAt === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["ranAt"],
+        message: "ranAt is required unless result is not-found",
+      });
+    }
+    if (!shouldCarryTime && value.ranAt !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["ranAt"],
+        message: "ranAt is absent on a not-found result",
+      });
+    }
+    if (shouldCarryTime && value.runUrl === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["runUrl"],
+        message: "runUrl is required unless result is not-found",
+      });
+    }
+    if (!shouldCarryTime && value.runUrl !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["runUrl"],
+        message: "runUrl is absent on a not-found result",
+      });
+    }
+  });
+export type TestResultEntry = z.infer<typeof testResultEntrySchema>;
+
+/** A verify close's `testResults` (docs/specs/
+ * p5-n128-test-result-on-a-criterion.md, What the close records): at
+ * most `CRITERIA_MAX_ENTRIES` entries, one per criterion of the
+ * verified node at most. */
+export const testResultsSchema = z
+  .array(testResultEntrySchema)
+  .max(CRITERIA_MAX_ENTRIES);
 
 export const decisionSchema = z.object({
   id: decisionId,

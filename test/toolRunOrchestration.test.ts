@@ -66,7 +66,12 @@ describe("ensureToolRun", () => {
     const toolRun = new FakeToolRun();
     const journal = { text: "" };
     const outcome = await ensureToolRun(deps(toolRun, journal), baseInput());
-    expect(outcome).toEqual({ kind: "passed", workflow: "ci.yml" });
+    expect(outcome).toEqual({
+      kind: "passed",
+      workflow: "ci.yml",
+      runUrl:
+        "https://github.com/majodali/project-orchestrator-service/actions/runs/1",
+    });
     expect(toolRun.dispatches).toHaveLength(1);
     expect(toolRun.dispatches[0]).toMatchObject({
       owner: "majodali",
@@ -116,7 +121,12 @@ describe("ensureToolRun", () => {
 
     toolRun.verdicts.delete("ci.yml"); // now ready, answers passed
     const outcome = await ensureToolRun(deps(toolRun, journal), baseInput());
-    expect(outcome).toEqual({ kind: "passed", workflow: "ci.yml" });
+    expect(outcome).toEqual({
+      kind: "passed",
+      workflow: "ci.yml",
+      runUrl:
+        "https://github.com/majodali/project-orchestrator-service/actions/runs/1",
+    });
     expect(toolRun.dispatches).toHaveLength(1); // still just the one
     expect(toolRun.reads).toHaveLength(2);
   });

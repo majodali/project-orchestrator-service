@@ -561,6 +561,36 @@ const VERDICT_WORD: Readonly<Record<string, string>> = {
   "not-assessed": "not assessed",
 };
 
+/** One criterion's test result (docs/specs/
+ * p5-n128-test-result-on-a-criterion.md, The column): the last verify
+ * task's recorded result for the test that criterion named at the
+ * time, when it carries one, or undefined — the same guard
+ * `verdictFor` applies, against a row whose id the verified node's
+ * current `criteria` no longer names. */
+function testResultFor(
+  testResults:
+    | readonly {
+        id: string;
+        test: string;
+        result: string;
+        ranAt?: string;
+        runUrl?: string;
+      }[]
+    | undefined,
+  currentIds: ReadonlySet<string>,
+  id: string,
+): { result: string; ranAt?: string; runUrl?: string } | undefined {
+  if (!currentIds.has(id)) return undefined;
+  return testResults?.find((t) => t.id === id);
+}
+
+const TEST_RESULT_WORD: Readonly<Record<string, string>> = {
+  passed: "passed",
+  failed: "failed",
+  skipped: "skipped",
+  "not-found": "not found",
+};
+
 /** One row of the criteria table (node P5-N091, "The table"), from
  * either source the table reads (node P5-N126, child A): the field's
  * own entries, or a note's items mapped to the same `id`/`text`
@@ -573,26 +603,51 @@ const VERDICT_WORD: Readonly<Record<string, string>> = {
 function criterionRow(
   c: { id: string; text: string },
   verdict: { verdict: string; text?: string } | undefined,
+  testResult: { result: string; ranAt?: string; runUrl?: string } | undefined,
   taskLink: string,
 ): string {
   const verdictAttr =
     verdict !== undefined
       ? ` data-criterion-verdict="${escapeHtml(verdict.verdict)}"`
       : "";
-  const statusCell =
+  const testResultAttr =
+    testResult !== undefined
+      ? ` data-criterion-test-result="${escapeHtml(testResult.result)}"`
+      : "";
+  const verdictText =
     verdict === undefined
+      ? ""
+      : `${escapeHtml(VERDICT_WORD[verdict.verdict] ?? verdict.verdict)}${verdict.text ? ` — ${richText(verdict.text)}` : ""}`;
+  const testResultText =
+    testResult === undefined
+      ? ""
+      : `${verdict === undefined ? "" : ", "}test ${escapeHtml(TEST_RESULT_WORD[testResult.result] ?? testResult.result)}${testResult.ranAt ? ` at ${escapeHtml(testResult.ranAt)}` : ""}`;
+  const statusCell =
+    verdict === undefined && testResult === undefined
       ? "<td></td>"
-      : `<td>${escapeHtml(VERDICT_WORD[verdict.verdict] ?? verdict.verdict)}${verdict.text ? ` — ${richText(verdict.text)}` : ""} (${taskLink})</td>`;
-  return `<tr data-criterion="${escapeHtml(c.id)}"${verdictAttr}><td>${escapeHtml(c.id)}</td><td>${richText(c.text)}</td>${statusCell}</tr>`;
+      : `<td>${verdictText}${testResultText} (${taskLink})</td>`;
+  return `<tr data-criterion="${escapeHtml(c.id)}"${verdictAttr}${testResultAttr}><td>${escapeHtml(c.id)}</td><td>${richText(c.text)}</td>${statusCell}</tr>`;
 }
 
 /** The criteria table (node P5-N091, "The table"; node P5-N127, child
- * B): three columns, `#`, `Criterion` and `Status`, the last from the
- * verified node's check child's last verify task. */
+ * B; docs/specs/p5-n128-test-result-on-a-criterion.md, The column):
+ * three columns, `#`, `Criterion` and `Status`, the last from the
+ * verified node's check child's last verify task — its verdict, and,
+ * where the criterion names a test with a recorded result, that
+ * result and the time it ran, beside it. */
 function criteriaTable(
   items: readonly { id: string; text: string }[],
   verdicts:
     readonly { id: string; verdict: string; text?: string }[] | undefined,
+  testResults:
+    | readonly {
+        id: string;
+        test: string;
+        result: string;
+        ranAt?: string;
+        runUrl?: string;
+      }[]
+    | undefined,
   currentIds: ReadonlySet<string>,
   taskLink: string,
 ): string {
@@ -601,7 +656,12 @@ function criteriaTable(
     "<thead><tr><th>#</th><th>Criterion</th><th>Status</th></tr></thead>",
     `<tbody>${items
       .map((c) =>
-        criterionRow(c, verdictFor(verdicts, currentIds, c.id), taskLink),
+        criterionRow(
+          c,
+          verdictFor(verdicts, currentIds, c.id),
+          testResultFor(testResults, currentIds, c.id),
+          taskLink,
+        ),
       )
       .join("")}</tbody>`,
     "</table></div>",
@@ -643,19 +703,37 @@ function criteriaPart(
   commit: PageCommit,
   verdicts:
     readonly { id: string; verdict: string; text?: string }[] | undefined,
+  testResults:
+    | readonly {
+        id: string;
+        test: string;
+        result: string;
+        ranAt?: string;
+        runUrl?: string;
+      }[]
+    | undefined,
   taskLink: string,
 ): string {
   const document = documentLine(node, commit);
   const currentIds = new Set((node.criteria ?? []).map((c) => c.id));
   if (node.criteria !== undefined && node.criteria.length > 0) {
-    const table = criteriaTable(node.criteria, verdicts, currentIds, taskLink);
+    const table = criteriaTable(
+      node.criteria,
+      verdicts,
+      testResults,
+      currentIds,
+      taskLink,
+    );
     return `<div data-criteria-source="field">${table}${document ? document.html : ""}</div>`;
   }
   const result = criteriaOf(node.note);
   if (result.kind === "list") {
+    // A note item has no `test`, so a table read from a note shows no
+    // result (The column); `testResults` is not passed through here.
     const table = criteriaTable(
       result.items.map((i) => ({ id: i.number, text: i.text })),
       verdicts,
+      undefined,
       currentIds,
       taskLink,
     );
@@ -704,6 +782,7 @@ function criteriaSection(
     node,
     commit,
     latestVerify?.verdicts,
+    latestVerify?.testResults,
     latestVerify
       ? judgementTaskLink(latestVerify.id, latestVerify.session)
       : "",
