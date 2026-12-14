@@ -56,6 +56,7 @@ document only states what differs and why.
 - **No reach into the production stack, `stack/project-orchestrator-service/*`, or anything named `project-orchestrator-service-<non-preview>`.** Every scoped statement below carries the `-preview-` or `-preview` resource segment; there is no statement here with the bare `project-orchestrator-service-*` prefix the production policy uses.
 - **A DynamoDB statement, unlike before (node P2-N222).** The production policy's `DynamoDbLeaseTables` statement is a K-011 remnant for the two lease tables `template.yaml` no longer declares, which the preview stack was never created with — that reasoning still holds, and this role grants no action on anything named like those two tables. But `HeldStateTable` (node P2-N190) is not a K-011 remnant: it is created in the preview stack exactly as it is in production, so `HeldStateTableManagement` below is a real, needed grant, not a mistaken copy of the legacy one.
 - **The three preview secrets only**, under the exact names D151's amendment fixed: `project-orchestrator-service-preview/mcp-auth-token`, `project-orchestrator-service-preview/github-app-private-key`, `project-orchestrator-service-preview/view-token`. Never the three production secret names.
+- **No custom domain, ever (node P2-N290).** The preview stack never declares `ServiceCertificate`, `ServiceDomainName`, `ServiceDomainApiMapping`, or `ServiceDomainAliasRecord` (`preview.yml` sets neither `DomainName` nor `HostedZoneId`), and this role could not reach the owner's hosted zone or request a certificate even if a run tried: `AcmIsNotThePreviewStacks`, `Route53IsNotThePreviewStacks`, and `ApiGatewayCustomDomainsAreNotThePreviewStacks` below deny every action the production policy's own four new statements allow. The boundary is attached to both deploy roles, so widening it for production widens this role's ceiling too; these three `Deny` statements close it again.
 
 ## The policy
 
@@ -302,6 +303,32 @@ the filled-in version (S-001).
         "arn:aws:secretsmanager:<REGION>:<ACCOUNT_ID>:secret:project-orchestrator-service-preview/mcp-auth-token-*",
         "arn:aws:secretsmanager:<REGION>:<ACCOUNT_ID>:secret:project-orchestrator-service-preview/github-app-private-key-*",
         "arn:aws:secretsmanager:<REGION>:<ACCOUNT_ID>:secret:project-orchestrator-service-preview/view-token-*"
+      ]
+    },
+    {
+      "Sid": "AcmIsNotThePreviewStacks",
+      "Effect": "Deny",
+      "Action": "acm:*",
+      "Resource": "*"
+    },
+    {
+      "Sid": "Route53IsNotThePreviewStacks",
+      "Effect": "Deny",
+      "Action": "route53:*",
+      "Resource": "*"
+    },
+    {
+      "Sid": "ApiGatewayCustomDomainsAreNotThePreviewStacks",
+      "Effect": "Deny",
+      "Action": [
+        "apigateway:POST",
+        "apigateway:GET",
+        "apigateway:PATCH",
+        "apigateway:DELETE"
+      ],
+      "Resource": [
+        "arn:aws:apigateway:<REGION>::/domainnames",
+        "arn:aws:apigateway:<REGION>::/domainnames/*"
       ]
     }
   ]

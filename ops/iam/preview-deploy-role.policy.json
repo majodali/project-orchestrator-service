@@ -235,6 +235,32 @@
         "arn:aws:secretsmanager:<REGION>:<ACCOUNT_ID>:secret:project-orchestrator-service-preview/github-app-private-key-*",
         "arn:aws:secretsmanager:<REGION>:<ACCOUNT_ID>:secret:project-orchestrator-service-preview/view-token-*"
       ]
+    },
+    {
+      "Sid": "AcmIsNotThePreviewStacks",
+      "Effect": "Deny",
+      "Action": "acm:*",
+      "Resource": "*"
+    },
+    {
+      "Sid": "Route53IsNotThePreviewStacks",
+      "Effect": "Deny",
+      "Action": "route53:*",
+      "Resource": "*"
+    },
+    {
+      "Sid": "ApiGatewayCustomDomainsAreNotThePreviewStacks",
+      "Effect": "Deny",
+      "Action": [
+        "apigateway:POST",
+        "apigateway:GET",
+        "apigateway:PATCH",
+        "apigateway:DELETE"
+      ],
+      "Resource": [
+        "arn:aws:apigateway:<REGION>::/domainnames",
+        "arn:aws:apigateway:<REGION>::/domainnames/*"
+      ]
     }
   ]
 }

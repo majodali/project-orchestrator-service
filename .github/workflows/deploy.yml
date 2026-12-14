@@ -65,6 +65,12 @@ jobs:
       # claim starts a preview run for. Optional: an unset repository
       # variable answers "" here, scripts/deploy.sh's own default.
       PREVIEW_DEPLOYS: ${{ vars.PREVIEW_DEPLOYS }}
+      # node P2-N290 — the owner's custom domain. Optional, the same
+      # pattern as PREVIEW_DEPLOYS above: an unset repository variable
+      # answers "" here, scripts/deploy.sh's own default, so the
+      # HasDomain condition stays false until the owner sets both.
+      DOMAIN_NAME: ${{ vars.SERVICE_DOMAIN_NAME }}
+      HOSTED_ZONE_ID: ${{ vars.SERVICE_HOSTED_ZONE_ID }}
     steps:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
