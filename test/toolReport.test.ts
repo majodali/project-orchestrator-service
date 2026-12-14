@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { ToolRunError } from "../src/planRegister/toolRunClient.js";
 import {
   readToolReport,
   runIdFromUrl,
@@ -28,18 +29,26 @@ const IDENTIFIER = "P1-N002:atVerify:verify.yml@abcdef123456";
 class FakeReader implements ToolReportReader {
   artifacts: ToolReportArtifact[] = [];
   zips = new Map<number, Uint8Array>();
-  listError: string | undefined;
-  downloadError: string | undefined;
+  listError: Error | string | undefined;
+  downloadError: Error | string | undefined;
 
   async listArtifacts(): Promise<ToolReportArtifact[]> {
-    if (this.listError !== undefined) throw new Error(this.listError);
+    if (this.listError !== undefined) {
+      throw this.listError instanceof Error
+        ? this.listError
+        : new Error(this.listError);
+    }
     return this.artifacts;
   }
 
   async downloadArtifactZip(input: {
     artifactId: number;
   }): Promise<Uint8Array> {
-    if (this.downloadError !== undefined) throw new Error(this.downloadError);
+    if (this.downloadError !== undefined) {
+      throw this.downloadError instanceof Error
+        ? this.downloadError
+        : new Error(this.downloadError);
+    }
     const zip = this.zips.get(input.artifactId);
     if (zip === undefined) throw new Error("no such artifact");
     return zip;
@@ -342,6 +351,69 @@ describe("readToolReport: the eight readings", () => {
     expect(result.kind).toBe("unread");
     if (result.kind !== "unread") throw new Error("unreachable");
     expect(result.reason).toContain("403 forbidden");
+  });
+
+  it("8: a ToolRunError's reason names its status, so a 500 and a 403 do not read alike", async () => {
+    const serverErrorReader = new FakeReader();
+    serverErrorReader.listError = new ToolRunError(
+      "could not list run 42's artifacts on majodali/project-orchestrator-service",
+      500,
+      "internal server error",
+    );
+    const serverErrorResult = await readToolReport(serverErrorReader, {
+      owner: OWNER,
+      repo: REPO,
+      runId: RUN_ID,
+      identifier: IDENTIFIER,
+    });
+    expect(serverErrorResult.kind).toBe("unread");
+    if (serverErrorResult.kind !== "unread") throw new Error("unreachable");
+    expect(serverErrorResult.reason).toContain("HTTP 500");
+
+    const forbiddenReader = new FakeReader();
+    forbiddenReader.listError = new ToolRunError(
+      "could not list run 42's artifacts on majodali/project-orchestrator-service; the GitHub App needs `Actions: Read and write`, to be installed on that repository, and the workflow must be on the dispatched ref and declare `workflow_dispatch`",
+      403,
+      "forbidden",
+    );
+    const forbiddenResult = await readToolReport(forbiddenReader, {
+      owner: OWNER,
+      repo: REPO,
+      runId: RUN_ID,
+      identifier: IDENTIFIER,
+    });
+    expect(forbiddenResult.kind).toBe("unread");
+    if (forbiddenResult.kind !== "unread") throw new Error("unreachable");
+    expect(forbiddenResult.reason).toContain("HTTP 403");
+
+    expect(serverErrorResult.reason).not.toBe(forbiddenResult.reason);
+  });
+
+  it("8: a ToolRunError refusing the artifact download names its status", async () => {
+    const reader = new FakeReader();
+    reader.artifacts = [
+      {
+        id: 1,
+        name: TOOL_REPORT_ARTIFACT_NAME,
+        sizeInBytes: 10,
+        expired: false,
+      },
+    ];
+    reader.downloadError = new ToolRunError(
+      "could not download artifact 1 on majodali/project-orchestrator-service",
+      502,
+      "bad gateway",
+    );
+    const result = await readToolReport(reader, {
+      owner: OWNER,
+      repo: REPO,
+      runId: RUN_ID,
+      identifier: IDENTIFIER,
+    });
+    expect(result.kind).toBe("unread");
+    if (result.kind !== "unread") throw new Error("unreachable");
+    expect(result.reason).toContain("HTTP 502");
+    expect(result.reason).toContain("bad gateway");
   });
 });
 

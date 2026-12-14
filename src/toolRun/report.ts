@@ -13,6 +13,7 @@
 
 import { z } from "zod";
 
+import { ToolRunError } from "../planRegister/toolRunClient.js";
 import { inflateZipEntry, readZipEntry } from "./zip.js";
 
 export const TOOL_REPORT_ARTIFACT_NAME = "tool-report";
@@ -87,7 +88,14 @@ export type ToolReportReadResult =
   | { readonly kind: "read"; readonly report: ToolReport }
   | { readonly kind: "unread"; readonly reason: string };
 
+/** A refused call's reason names the status, as every other GitHub
+ * seam's refusal does (`${err.message} (HTTP ${err.status}): ${err.body}`,
+ * src/stateTools.ts and elsewhere): without it, a 500 and a 403 read
+ * alike, since `ToolRunError`'s own message carries no status. */
 function describe(err: unknown): string {
+  if (err instanceof ToolRunError) {
+    return `${err.message} (HTTP ${err.status}): ${err.body}`;
+  }
   return err instanceof Error ? err.message : String(err);
 }
 
