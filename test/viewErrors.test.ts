@@ -3,6 +3,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/httpApp.js";
 import { journalPathFor } from "../src/model/store.js";
 import type { State } from "../src/model/schema.js";
+import type {
+  LogEventsClient,
+  RawLogEvent,
+} from "../src/model/killedRequests.js";
+import type { ViewOptions } from "../src/view/routes.js";
 import { sampleState, stateJson } from "./support/states.js";
 import {
   FakeRepository,
@@ -28,8 +33,18 @@ afterEach(() => {
   process.env = { ...ORIGINAL_ENV };
 });
 
-function appOver(repo: FakeRepository) {
-  return createApp({ view: { reader: repo, now: () => NOW } });
+function appOver(repo: FakeRepository, view: Partial<ViewOptions> = {}) {
+  return createApp({
+    view: { reader: repo, now: () => NOW, ...view },
+  });
+}
+
+function fakeLogEventsClient(events: readonly RawLogEvent[]): LogEventsClient {
+  return {
+    async filterLogEvents() {
+      return events;
+    },
+  };
 }
 
 function repoWith(state: State): FakeRepository {
@@ -199,5 +214,110 @@ describe("the landing page's 24-hour error count (specification §5)", () => {
       `/view/${OWNER}/${REPO}`,
     );
     expect(html).toContain(`data-errors-link>Errors</a>`);
+  });
+});
+
+describe("requests killed at their limit (specification §6, this node P2-N267)", () => {
+  const ORIGINAL_LOG_GROUP = process.env.AWS_LAMBDA_LOG_GROUP_NAME;
+  beforeEach(() => {
+    process.env.AWS_LAMBDA_LOG_GROUP_NAME =
+      "/aws/lambda/project-orchestrator-service";
+  });
+  afterEach(() => {
+    if (ORIGINAL_LOG_GROUP === undefined) {
+      delete process.env.AWS_LAMBDA_LOG_GROUP_NAME;
+    } else {
+      process.env.AWS_LAMBDA_LOG_GROUP_NAME = ORIGINAL_LOG_GROUP;
+    }
+  });
+
+  it("says which of the three when the read cannot be made, and still renders — absent the permission", async () => {
+    const err = new Error("denied");
+    err.name = "AccessDeniedException";
+    const { res, html } = await get(
+      appOver(repoWith(sampleState()), {
+        killedRequestsClient: {
+          async filterLogEvents() {
+            throw err;
+          },
+        },
+      }),
+      `/view/${OWNER}/${REPO}/errors`,
+    );
+    expect(res.status).toBe(200);
+    expect(html).toContain("data-killed-requests-unreadable");
+    expect(html).toContain("does not have permission");
+  });
+
+  it("says which of the three when the read is refused for another reason, and still renders", async () => {
+    const { html } = await get(
+      appOver(repoWith(sampleState()), {
+        killedRequestsClient: {
+          async filterLogEvents() {
+            throw new Error("ResourceNotFoundException");
+          },
+        },
+      }),
+      `/view/${OWNER}/${REPO}/errors`,
+    );
+    expect(html).toContain("data-killed-requests-unreadable");
+    expect(html).toContain("the read was refused");
+  });
+
+  it("says out of budget, and still renders, when there is no time left", async () => {
+    const { html } = await get(
+      appOver(repoWith(sampleState()), {
+        killedRequestsClient: {
+          async filterLogEvents() {
+            throw new Error("should never be called");
+          },
+        },
+        getRemainingTimeMs: () => 0,
+      }),
+      `/view/${OWNER}/${REPO}/errors`,
+    );
+    expect(html).toContain("data-killed-requests-unreadable");
+    expect(html).toContain("ran out of its own time budget");
+  });
+
+  it("lists a killed request naming its identifier, duration, memory used and log stream", async () => {
+    const { html } = await get(
+      appOver(repoWith(sampleState()), {
+        killedRequestsClient: fakeLogEventsClient([
+          {
+            timestamp: Date.parse("2026-10-30T11:55:00Z"),
+            logStreamName: "2026/10/30/[$LATEST]abcdef0123456789",
+            message:
+              "REPORT RequestId: 3f4c4e4b-abcd-1234-efab-1234567890ab\tDuration: 29003.37 ms\tBilled Duration: 29000 ms\tMemory Size: 256 MB\tMax Memory Used: 255 MB\tStatus: timeout",
+          },
+        ]),
+      }),
+      `/view/${OWNER}/${REPO}/errors`,
+    );
+    expect(html).toContain("data-killed-requests");
+    expect(html).toContain("<code>3f4c4e4b-abcd-1234-efab-1234567890ab</code>");
+    expect(html).toContain("29003 ms");
+    expect(html).toContain("255 MB used");
+    expect(html).toContain("2026/10/30/[$LATEST]abcdef0123456789");
+  });
+
+  it("shows no killed requests, and no unreadable note, when none are found", async () => {
+    const { html } = await get(
+      appOver(repoWith(sampleState()), {
+        killedRequestsClient: fakeLogEventsClient([]),
+      }),
+      `/view/${OWNER}/${REPO}/errors`,
+    );
+    expect(html).toContain("0 killed requests.");
+    expect(html).not.toContain("data-killed-requests-unreadable");
+  });
+
+  it("is refused when no client is configured — outside Lambda, the production default", async () => {
+    const { html } = await get(
+      appOver(repoWith(sampleState())),
+      `/view/${OWNER}/${REPO}/errors`,
+    );
+    expect(html).toContain("data-killed-requests-unreadable");
+    expect(html).toContain("the read was refused");
   });
 });

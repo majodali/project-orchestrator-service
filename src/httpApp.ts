@@ -68,6 +68,7 @@ import { getServiceIdentity } from "./serviceInfo.js";
 import type { InvokedQualifierInfo } from "./serviceInfo.js";
 import { describeLastSeenGithubRateLimit } from "./planRegister/defaultFetcher.js";
 import { getDefaultHeldStateWriter } from "./heldState/default.js";
+import { getDefaultLogEventsClient } from "./model/killedRequestsDefault.js";
 import { isViewPath, registerViewRoutes } from "./view/routes.js";
 import type { ViewOptions } from "./view/routes.js";
 import { registerWebhookRoutes } from "./webhook/route.js";
@@ -425,9 +426,16 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   // not (test/viewSource.test.ts, V6/V17). `options.view.held`, when a
   // test already gives one, wins — the same precedence every other
   // `options.view` field takes over its own production default.
+  // The killed-request read's own log client (node P2-N267): built
+  // here, never inside src/view/ itself, because `getDefaultLogEventsClient`
+  // reaches `@aws-sdk/client-cloudwatch-logs`, which the view's own
+  // module graph must not (test/viewSource.test.ts, V6/V17) — the same
+  // reason `held` just above is built here rather than there.
   registerViewRoutes(app, {
     ...options.view,
     held: options.view?.held ?? getDefaultHeldStateWriter(),
+    killedRequestsClient:
+      options.view?.killedRequestsClient ?? getDefaultLogEventsClient(),
   });
   registerWebhookRoutes(app, options.webhook);
 
