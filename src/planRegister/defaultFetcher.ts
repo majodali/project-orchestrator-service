@@ -41,6 +41,7 @@ import { GithubAppRerunFailedRun } from "./rerunFailedRun.js";
 import type { RerunFailedRun } from "./rerunFailedRun.js";
 import { GithubAppToolRun } from "./toolRunClient.js";
 import type { ToolDispatch, ToolRunReader } from "./toolRunClient.js";
+import type { ToolReportReader } from "../toolRun/report.js";
 import { GithubAppRegisterFetcher } from "./registerFetcher.js";
 import type { CommitReader, RegisterFetcher } from "./registerFetcher.js";
 import { GithubAppShowcaseFiles } from "./showcaseFiles.js";
@@ -256,7 +257,7 @@ export function getDefaultToolRun(
   owner: string,
   repo: string,
   env: NodeJS.ProcessEnv = process.env,
-): ToolDispatch & ToolRunReader {
+): ToolDispatch & ToolRunReader & ToolReportReader {
   const key = repoKey(owner, repo);
   const cached = toolRunCache.get(key);
   if (cached) return cached;

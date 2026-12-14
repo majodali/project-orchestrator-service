@@ -23,7 +23,7 @@
 
 import { ANSWER_BUDGETS, answerBytes } from "./answerBudgets.js";
 import { decisionsForTask, standingDecisions } from "./mutations.js";
-import type { State, Task, ToolRunResult } from "./schema.js";
+import type { State, Task, TestResultEntry, ToolRunResult } from "./schema.js";
 import {
   withholdDecisionRecord,
   type DecisionWithholding,
@@ -55,6 +55,11 @@ export interface EnvelopeTask {
    * criterion 9): absent when the task carries none. Present on a
    * `verify` task only. */
   toolRuns?: ToolRunResult[];
+  /** This task's per-criterion test results (docs/specs/
+   * p5-n128-test-result-on-a-criterion.md, What the close records):
+   * absent when the task carries none. Present on a `verify` task
+   * only. */
+  testResults?: TestResultEntry[];
 }
 
 /** The ancestors' decisions, leaned (§2): never the four a standing
@@ -115,6 +120,7 @@ export function allTasks(state: State, nodeId: string): EnvelopeTask[] {
       pr: t.pr,
       summary: t.summary,
       ...(t.toolRuns !== undefined ? { toolRuns: t.toolRuns } : {}),
+      ...(t.testResults !== undefined ? { testResults: t.testResults } : {}),
     }))
     .sort((a, b) => taskNumber(b.id) - taskNumber(a.id));
 }

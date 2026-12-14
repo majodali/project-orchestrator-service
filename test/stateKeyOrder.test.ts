@@ -168,7 +168,10 @@ describe("a cost write drops no field the schema declares", () => {
       acceptanceAbsent: true,
       verdicts: [{ id: "1", verdict: "met" }],
       verdictsAbsent: true,
-      toolRuns: [{ workflow: "verify.yml", verdict: "passed" }],
+      toolRuns: [
+        { workflow: "verify.yml", verdict: "passed", report: { kind: "none" } },
+      ],
+      testResults: [{ id: "1", test: "it works", result: "not-found" }],
       supersededBy: "majodali/project-orchestrator-service#2",
       lastUpdate: {
         at: "2026-12-08T00:00:00Z",
