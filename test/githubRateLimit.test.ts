@@ -318,6 +318,24 @@ describe("wrapFetchWithRateLimit's call counter", () => {
     );
   });
 
+  it("counts a call that throws against its family, and still rethrows", async () => {
+    const tracker = new GithubRateLimitTracker();
+    const err = new Error("network error");
+    const inner = vi.fn<typeof fetch>().mockRejectedValue(err);
+    const wrapped = wrapFetchWithRateLimit(inner, tracker);
+    await runWithRequestScope(
+      { requestId: "r1", project: "a/b", place: "test" },
+      async () => {
+        await expect(
+          wrapped("https://api.github.com/repos/a/b/pulls/5"),
+        ).rejects.toBe(err);
+        const counts = getRequestScope().githubCalls!;
+        expect(counts.pullRequest).toBe(1);
+        expect(counts.notBilled).toBe(0);
+      },
+    );
+  });
+
   it("counts a call made outside any request scope against nothing, and throws nothing", async () => {
     const tracker = new GithubRateLimitTracker();
     const inner = vi

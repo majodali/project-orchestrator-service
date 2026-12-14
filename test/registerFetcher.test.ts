@@ -105,6 +105,11 @@ describe("GithubAppRegisterFetcher", () => {
     expect(
       (contentsInit as { headers: Record<string, string> }).headers.Accept,
     ).toBe("application/vnd.github.raw+json");
+    expect(
+      (contentsInit as { headers: Record<string, string> }).headers[
+        "Accept-Encoding"
+      ],
+    ).toBe("identity");
   });
 
   it("resolves the default branch first when no ref is given", async () => {

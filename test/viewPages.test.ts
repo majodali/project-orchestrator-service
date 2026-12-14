@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../src/httpApp.js";
+import { githubRateLimitTrackerForTests } from "../src/planRegister/defaultFetcher.js";
 import {
   COMMIT_D4CBB7E,
   repositoryd4cbb7e,
@@ -268,6 +269,41 @@ describe("the tree page", () => {
       "orchestration/state.json at aaaaaaa",
     );
     expect(html).toContain('<script src="/view/app.js" defer></script>');
+  });
+
+  it("carries no GitHub-allowance line before any call has answered with the headers (node P2-N289, criterion 14)", async () => {
+    githubRateLimitTrackerForTests().resetForTests();
+    const { html } = await get(appOver(sampleRepo()), `/view/${OWNER}/${REPO}`);
+    expect(html).toContain('data-github-calls-left="none"');
+  });
+
+  it("shows the allowance last seen on any call in the header (node P2-N289, criterion 14)", async () => {
+    const tracker = githubRateLimitTrackerForTests();
+    tracker.record({
+      ok: true,
+      status: 200,
+      headers: {
+        get: (name: string) =>
+          ({
+            "x-ratelimit-remaining": "4321",
+            "x-ratelimit-limit": "5000",
+            "x-ratelimit-reset": "1800000000",
+          })[name.toLowerCase()] ?? null,
+      },
+    } as unknown as Response);
+    try {
+      const { html } = await get(
+        appOver(sampleRepo()),
+        `/view/${OWNER}/${REPO}`,
+      );
+      expect(html).toContain('data-github-calls-left="4321"');
+      expect(html).toContain("4321 / 5000");
+      expect(html).toContain(
+        `data-github-calls-reset="${new Date(1800000000 * 1000).toISOString()}"`,
+      );
+    } finally {
+      tracker.resetForTests();
+    }
   });
 
   it("opens with band 1's status chips and the project decisions, then the tree as the primary view (node P5-N063, C1)", async () => {

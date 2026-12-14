@@ -208,12 +208,20 @@ export function wrapFetchWithRateLimit(
   ): Promise<Response> {
     tracker.refuseIfExhausted(now());
     const [input, init] = args;
-    const res = await fetchImpl(...args);
+    const family = classifyGithubCall(String(input), init?.method ?? "GET");
+    let res: Response;
+    try {
+      res = await fetchImpl(...args);
+    } catch (err) {
+      // A call that never answered — a network error, an abort — is a
+      // call all the same: counted here (billed, for lack of a 304 to
+      // say otherwise), so the family total never misses it (criterion
+      // 1's "every call through instrumentedFetch is counted").
+      recordGithubCall(family, true);
+      throw err;
+    }
     tracker.record(res, now);
-    recordGithubCall(
-      classifyGithubCall(String(input), init?.method ?? "GET"),
-      res.status !== 304,
-    );
+    recordGithubCall(family, res.status !== 304);
     const remaining = parseIntHeader(safeHeader(res, REMAINING_HEADER));
     if (res.status === 403 && remaining === 0) {
       const resetRaw = parseIntHeader(safeHeader(res, RESET_HEADER));

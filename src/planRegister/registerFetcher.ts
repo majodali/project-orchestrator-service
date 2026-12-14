@@ -361,7 +361,20 @@ export class GithubAppRegisterFetcher implements RegisterFetcher, CommitReader {
 
     const res = await this.fetchImpl(
       `${GITHUB_API_BASE}/repos/${this.owner}/${this.repo}/contents/${path}?ref=${encodeURIComponent(sha)}`,
-      { headers: { ...headers, Accept: RAW_MEDIA_TYPE } },
+      {
+        headers: {
+          ...headers,
+          Accept: RAW_MEDIA_TYPE,
+          // Node's fetch asks for a compressed transfer by itself
+          // (`accept-encoding: gzip, deflate`), and a compressed
+          // answer's `content-length` is the wire size, not
+          // `res.text()`'s decompressed one — the two would never
+          // match below. Asking for `identity` keeps the comparison
+          // meaningful for a truncated read instead of failing every
+          // read GitHub happens to compress.
+          "Accept-Encoding": "identity",
+        },
+      },
     );
     if (!res.ok) {
       throw new GithubFetchError(
