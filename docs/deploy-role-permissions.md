@@ -480,7 +480,7 @@ in.
       "Sid": "Route53ChangeRecordsInTheOneHostedZone",
       "Effect": "Allow",
       "Action": "route53:ChangeResourceRecordSets",
-      "Resource": "arn:aws:route53:::hostedzone/REPLACE-WITH-THE-OWNERS-HOSTED-ZONE-ID",
+      "Resource": "arn:aws:route53:::hostedzone/Z04175281CT9DYM7Y5IRL",
       "Condition": {
         "ForAllValues:StringLike": {
           "route53:ChangeResourceRecordSetsNormalizedRecordNames": [
@@ -502,7 +502,7 @@ in.
         "route53:GetChange"
       ],
       "Resource": [
-        "arn:aws:route53:::hostedzone/REPLACE-WITH-THE-OWNERS-HOSTED-ZONE-ID",
+        "arn:aws:route53:::hostedzone/Z04175281CT9DYM7Y5IRL",
         "arn:aws:route53:::change/*"
       ]
     }
@@ -1101,26 +1101,15 @@ Authorization Reference (read 2026-12-08):
   this policy; `apigateway:PUT`, which this production role does not
   hold, is needed for neither.
 
-**What this session could not fill in.** `Route53ChangeRecordsInTheOneHostedZone`'s
-and `Route53ReadsForTheCustomDomain`'s `Resource` ARNs carry the
-literal
-`REPLACE-WITH-THE-OWNERS-HOSTED-ZONE-ID` where the real Route 53
-hosted zone id for `orchestrator.collab-build.net` belongs. The
-owner's note for this node says only that the zone exists in their
-Route 53 and is registered; no plan, specification, or node note this
-session could read ever states the zone's id, and no session
-dispatched to build this holds AWS credentials to look it up (the same
-limit the OIDC trust-policy section below states for the trust
-policy). This is **not** one of `ops-apply.sh`'s `<REGION>` /
-`<ACCOUNT_ID>` placeholders — D714 puts this domain's own literals
-directly in the file, not behind a third `render()` substitution — so
-the placeholder above must be replaced by hand, in this file and in
-`ops/iam/operations-boundary.policy.json`'s matching copy, before
-either is applied. Left unreplaced, the two Route 53 statements grant
-nothing (no hosted zone matches that id), which fails the first domain
-deploy closed rather than silently granting the wrong zone's records —
-but it does mean this node's pull request cannot go further than this
-pending the owner's answer (see this task's `asks`).
+**The hosted zone id.** `Route53ChangeRecordsInTheOneHostedZone`'s and
+`Route53ReadsForTheCustomDomain`'s `Resource` ARNs name
+`Z04175281CT9DYM7Y5IRL`, the real Route 53 hosted zone id for
+`orchestrator.collab-build.net`, given by the owner (D723). This is
+**not** one of `ops-apply.sh`'s `<REGION>` / `<ACCOUNT_ID>`
+placeholders — D714 puts this domain's own literals directly in the
+file, not behind a third `render()` substitution — and it is not a
+secret (D714). The same id is in `ops/iam/operations-boundary.policy.json`'s
+matching copy.
 
 ### `ReadFireTokens` — not a deploy-role statement, and why this document still names it (node P2-N049, design 6)
 

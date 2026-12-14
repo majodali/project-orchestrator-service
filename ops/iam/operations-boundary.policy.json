@@ -206,7 +206,7 @@
       "Sid": "Route53ChangeRecordsInTheOneHostedZone",
       "Effect": "Allow",
       "Action": "route53:ChangeResourceRecordSets",
-      "Resource": "arn:aws:route53:::hostedzone/REPLACE-WITH-THE-OWNERS-HOSTED-ZONE-ID",
+      "Resource": "arn:aws:route53:::hostedzone/Z04175281CT9DYM7Y5IRL",
       "Condition": {
         "ForAllValues:StringLike": {
           "route53:ChangeResourceRecordSetsNormalizedRecordNames": [
@@ -228,7 +228,7 @@
         "route53:GetChange"
       ],
       "Resource": [
-        "arn:aws:route53:::hostedzone/REPLACE-WITH-THE-OWNERS-HOSTED-ZONE-ID",
+        "arn:aws:route53:::hostedzone/Z04175281CT9DYM7Y5IRL",
         "arn:aws:route53:::change/*"
       ]
     }

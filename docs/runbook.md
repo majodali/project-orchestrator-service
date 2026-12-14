@@ -2567,7 +2567,7 @@ that prefix, so the deploy roles' own `iam:` reach never includes them
       "Sid": "Route53ChangeRecordsInTheOneHostedZone",
       "Effect": "Allow",
       "Action": "route53:ChangeResourceRecordSets",
-      "Resource": "arn:aws:route53:::hostedzone/REPLACE-WITH-THE-OWNERS-HOSTED-ZONE-ID",
+      "Resource": "arn:aws:route53:::hostedzone/Z04175281CT9DYM7Y5IRL",
       "Condition": {
         "ForAllValues:StringLike": {
           "route53:ChangeResourceRecordSetsNormalizedRecordNames": [
@@ -2589,7 +2589,7 @@ that prefix, so the deploy roles' own `iam:` reach never includes them
         "route53:GetChange"
       ],
       "Resource": [
-        "arn:aws:route53:::hostedzone/REPLACE-WITH-THE-OWNERS-HOSTED-ZONE-ID",
+        "arn:aws:route53:::hostedzone/Z04175281CT9DYM7Y5IRL",
         "arn:aws:route53:::change/*"
       ]
     }
@@ -2868,15 +2868,11 @@ step the owner does by hand, the same way (a) above was:
 2. **Policy versions** tab → **Create version** → **JSON** tab.
 3. Paste `ops/iam/operations-boundary.policy.json` as it stands on
    `main` after the node's pull request merges, with your account ID
-   substituted for every `<ACCOUNT_ID>` — **and, for this node, the
-   literal `REPLACE-WITH-THE-OWNERS-HOSTED-ZONE-ID` in
-   `Route53ChangeRecordsInTheOneHostedZone`'s and
-   `Route53ReadsForTheCustomDomain`'s `Resource` substituted for the
-   real Route 53 hosted zone id for `orchestrator.collab-build.net`.**
-   No session that worked on this node held AWS credentials to look
-   that id up; `ops/iam/deploy-role.policy.json` carries the same
-   placeholder and needs the same substitution before Ops apply is
-   asked to apply it.
+   substituted for every `<ACCOUNT_ID>`. Its `Route53ChangeRecordsInTheOneHostedZone`
+   and `Route53ReadsForTheCustomDomain` statements already name the
+   real Route 53 hosted zone id for `orchestrator.collab-build.net`,
+   `Z04175281CT9DYM7Y5IRL` (D723); `ops/iam/deploy-role.policy.json`
+   carries the same id.
 4. **Set as default version** → **Create version**.
 5. Delete the previous version once the new one has been confirmed
    working, so the policy does not accumulate versions toward IAM's
