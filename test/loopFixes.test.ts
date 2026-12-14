@@ -1569,6 +1569,7 @@ describe("what a session is told", () => {
       "review_due_check",
       "run_read",
       "service_identity",
+      "service_ops_read",
       "task_check_quiet",
       "task_close",
       "task_cost",

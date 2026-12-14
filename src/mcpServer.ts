@@ -22,6 +22,8 @@ import { registerWatchTools } from "./watch/tools.js";
 import type { WatchToolOptions } from "./watch/tools.js";
 import { registerTriagerTools } from "./triager/tools.js";
 import type { TriagerToolOptions } from "./triager/tools.js";
+import { registerOpsReadTools } from "./opsReadTools.js";
+import type { OpsReadToolOptions } from "./opsReadTools.js";
 
 const identityOutputShape = {
   service: z.string().describe("The service's own name."),
@@ -68,6 +70,12 @@ export interface CreateMcpServerOptions {
   watch?: WatchToolOptions;
   /** Test-only: the triager's own tool's store and runtime (P2-N211). */
   triager?: TriagerToolOptions;
+  /** Test-only: `service_ops_read`'s own log and stack clients (node
+   * P2-N268). Production builds both from the Lambda environment
+   * (src/httpApp.ts); absent outside Lambda, where the tool answers
+   * `refused` rather than reaching for a client that was never
+   * built. */
+  opsRead?: OpsReadToolOptions;
   /** The invoked Lambda qualifier, forwarded into `service_identity`;
    * undefined outside Lambda. */
   lambdaQualifier?: InvokedQualifierInfo;
@@ -104,6 +112,7 @@ export const TOOL_NAMES = [
   "watch_cancel",
   "watch_check_quiet",
   "task_check_quiet",
+  "service_ops_read",
 ] as const;
 
 export function createMcpServer(
@@ -166,6 +175,12 @@ export function createMcpServer(
   registerTriagerTools(server, {
     ...options.triager,
     project: options.triager?.project ?? options.project,
+  });
+
+  registerOpsReadTools(server, {
+    ...options.opsRead,
+    getRemainingTimeMs:
+      options.opsRead?.getRemainingTimeMs ?? options.getRemainingTimeMs,
   });
 
   return server;

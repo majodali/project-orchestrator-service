@@ -497,6 +497,14 @@ Resources:
           # (ops/iam/deploy-role.policy.json), which only this queue's
           # name matches.
           CHECKS_QUEUE_URL: !Ref HeldStateMirrorQueue
+          # `service_ops_read`'s `stack` subject (node P2-N262, the
+          # plan's §3; this node, P2-N268; specification §7, §10): the
+          # service's own stack, named for itself rather than
+          # hard-coded, since the stack name is a deploy-time choice
+          # (`sam deploy --stack-name`, docs/runbook.md), not fixed in
+          # this template. Not secret — a CloudFormation stack name,
+          # never a credential.
+          STACK_NAME: !Ref AWS::StackName
       # The fire check's own Secrets Manager read (P2-N048, design 6;
       # owner action O3, node P2-N049): a fire token cannot follow the
       # three dynamic references above, because regenerating one in
@@ -630,6 +638,40 @@ Resources:
               Effect: Allow
               Action: logs:FilterLogEvents
               Resource: !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${McpFunction}:*"
+            # `service_ops_read`'s `stack` subject (node P2-N262, the
+            # plan's §3; this node, P2-N268; specification §10): the
+            # one read `D656` admits beyond the log it already reads
+            # above — the service's own stack status, its last failed
+            # events, and its own function's configuration and alias
+            # versions. `AWS::StackId` is this stack's own full ARN
+            # (`arn:aws:cloudformation:<region>:<account>:stack/<name>/<id>`),
+            # the pseudo parameter every stack carries for itself, so
+            # no second resource name is configured for it the way
+            # `STACK_NAME` above names the stack to the function at
+            # runtime. Nothing account-wide, no data-plane read, no
+            # write anywhere: the same two actions IAM's actions table
+            # scopes to resource type `stack`, cited in the pull
+            # request that adds this.
+            - Sid: ReadOwnStackStatus
+              Effect: Allow
+              Action:
+                - cloudformation:DescribeStacks
+                - cloudformation:DescribeStackEvents
+              Resource: !Ref AWS::StackId
+            # The same node's read of its own function's configuration
+            # and the version each alias points at — `GetAlias` named
+            # twice, `live` and `preprod`, rather than a wildcard
+            # qualifier, so a third alias added later needs its own
+            # statement rather than being read by accident.
+            - Sid: ReadOwnFunctionAndAliases
+              Effect: Allow
+              Action:
+                - lambda:GetFunctionConfiguration
+                - lambda:GetAlias
+              Resource:
+                - !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${McpFunction}"
+                - !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${McpFunction}:live"
+                - !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${McpFunction}:preprod"
       # No Events: here (node P2-N015) — SAM's `HttpApi` event-source
       # sugar always binds to the function's own unqualified ARN
       # ($LATEST), which is exactly the untested-code-served-on-every-

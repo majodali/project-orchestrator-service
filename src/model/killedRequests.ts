@@ -15,9 +15,13 @@
  * (test/viewSource.test.ts, V6/V17). The one implementation that
  * calls CloudWatch Logs (`./cloudWatchLogEventsClient.ts`) is built
  * only outside `src/view/`, in `src/httpApp.ts`, exactly as
- * `getDefaultHeldStateWriter` is.
+ * `getDefaultHeldStateWriter` is. How an AWS error is classified
+ * (`isAccessDenied`, `isAbort`) now lives in `./awsErrorKind.ts`,
+ * shared with node P2-N268's own read of the stack and function
+ * (`./stackInfo.ts`) rather than repeated there.
  */
 
+import { isAbort, isAccessDenied } from "./awsErrorKind.js";
 import { CHECK_TIME_MARGIN_MS, remainingBudgetMs } from "./checkBudget.js";
 import { maskSecrets, parsePlatformLine } from "./platformLog.js";
 
@@ -82,17 +86,6 @@ export type KilledRequestsResult =
        * read could finish, or even start. */
       readonly reason: "no-permission" | "refused" | "out-of-budget";
     };
-
-function isAccessDenied(err: unknown): boolean {
-  return (
-    err instanceof Error &&
-    (err.name === "AccessDeniedException" || err.name === "AccessDenied")
-  );
-}
-
-function isAbort(err: unknown): boolean {
-  return err instanceof Error && err.name === "AbortError";
-}
 
 /** One entry per request identifier: a `report` line (carrying every
  * field) replaces whatever the runtime's own kill message already put

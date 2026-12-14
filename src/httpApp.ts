@@ -72,7 +72,15 @@ import { getServiceIdentity } from "./serviceInfo.js";
 import type { InvokedQualifierInfo } from "./serviceInfo.js";
 import { describeLastSeenGithubRateLimit } from "./planRegister/defaultFetcher.js";
 import { getDefaultHeldStateWriter } from "./heldState/default.js";
-import { getDefaultLogEventsClient } from "./model/killedRequestsDefault.js";
+import {
+  defaultLogGroupName,
+  getDefaultLogEventsClient,
+} from "./model/killedRequestsDefault.js";
+import {
+  defaultFunctionName,
+  defaultStackName,
+  getDefaultStackInfoClient,
+} from "./model/stackInfoDefault.js";
 import { isViewPath, registerViewRoutes } from "./view/routes.js";
 import type { ViewOptions } from "./view/routes.js";
 import { registerWebhookRoutes } from "./webhook/route.js";
@@ -105,6 +113,9 @@ export interface CreateAppOptions {
   /** Test-only: the triager's own tool's store and runtime
    * (src/triager/tools.ts). */
   triager?: CreateMcpServerOptions["triager"];
+  /** Test-only: `service_ops_read`'s own log and stack clients
+   * (src/opsReadTools.ts, node P2-N268). */
+  opsRead?: CreateMcpServerOptions["opsRead"];
   /** Test-only: the web view's reader and clock (src/view/routes.ts). */
   view?: ViewOptions;
   /** Test-only: the webhook route's project list, marker and secret
@@ -372,6 +383,20 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       wake: options.wake,
       watch: options.watch,
       triager: options.triager,
+      // `service_ops_read`'s own clients (node P2-N268): built here,
+      // never inside src/view/ itself, for the same reason `held` and
+      // `killedRequestsClient` below are — `getDefaultStackInfoClient`
+      // reaches `@aws-sdk/client-cloudformation` and
+      // `@aws-sdk/client-lambda` (test/viewSource.test.ts, V6/V17).
+      opsRead: {
+        logEventsClient:
+          options.opsRead?.logEventsClient ?? getDefaultLogEventsClient(),
+        logGroupName: options.opsRead?.logGroupName ?? defaultLogGroupName(),
+        stackClient:
+          options.opsRead?.stackClient ?? getDefaultStackInfoClient(),
+        stackName: options.opsRead?.stackName ?? defaultStackName(),
+        functionName: options.opsRead?.functionName ?? defaultFunctionName(),
+      },
       lambdaQualifier: invokedQualifier(c),
       getRemainingTimeMs: remainingTimeMs(c),
       project: resolved,
