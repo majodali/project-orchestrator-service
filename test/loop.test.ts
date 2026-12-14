@@ -520,6 +520,9 @@ describe("task_next", () => {
         rework: false,
       },
     ]);
+    // A first execute step, with no earlier execute task recording a
+    // pull request, answers `rework: null` (P2-N295, criterion 4).
+    expect((content.next as { rework: unknown }).rework).toBeNull();
     expect(repo.commits).toHaveLength(0);
 
     const none = await call(app, "task_next", { role: "reviewer" });
@@ -883,8 +886,9 @@ describe("the claim and the close-out", () => {
       report: "The outcome is not met: no tests cover the new code.",
     });
     // The recorded head of the execute task that closed the pull
-    // request — never a fresh GitHub read (the specification, "The
-    // rework answer") — is the fake App's default `headSha`.
+    // request — the failed-verification path never reads GitHub for it
+    // (the specification, "The rework answer") — is the fake App's
+    // default `headSha`.
     const recordedHead = stateAtHead(repo).tasks.find(
       (t) => t.pr === "majodali/project-orchestrator#71",
     )!.ref;

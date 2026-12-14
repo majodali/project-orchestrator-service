@@ -2146,7 +2146,7 @@ export function taskToSupersede(
     (t) =>
       t.node === nodeId &&
       t.id !== excludeTaskId &&
-      t.status === "closed" &&
+      t.status !== "open" &&
       t.step === "execute" &&
       t.pr !== null &&
       t.pr !== pr &&
@@ -2159,7 +2159,49 @@ export function taskToSupersede(
   );
 }
 
-const FULL_SHA = /^[0-9a-f]{40}$/;
+export const FULL_SHA = /^[0-9a-f]{40}$/;
+
+/** A round that stopped for the owner, per repository (P2-N295): the
+ * node's most recent `execute` task in that repository whose status
+ * is `needs-judgment`, `blocked` or `stale` — the three a round that
+ * did not close `closed` can carry — that recorded a pull request and
+ * carries no `supersededBy` yet. An open task is excluded: its pull
+ * request is still being worked. One entry per repository, ordered as
+ * the repositories first appear in `state.tasks`. Reads the state
+ * file only: the commit, where the task recorded none, is read
+ * through the App by the caller, not here. */
+export function roundsToContinue(
+  state: State,
+  nodeId: string,
+): Array<{ task: string; pr: string; ref: string | null }> {
+  const latestByRepo = new Map<string, Task>();
+  const order: string[] = [];
+  for (const t of state.tasks) {
+    if (
+      t.node !== nodeId ||
+      t.step !== "execute" ||
+      t.pr === null ||
+      t.supersededBy !== undefined ||
+      (t.status !== "needs-judgment" &&
+        t.status !== "blocked" &&
+        t.status !== "stale")
+    ) {
+      continue;
+    }
+    const repo = parsePullRequestRef(t.pr);
+    if (!repo) continue;
+    const key = `${repo.owner}/${repo.repo}`;
+    const existing = latestByRepo.get(key);
+    if (!existing) order.push(key);
+    if (!existing || (t.closed ?? "") >= (existing.closed ?? "")) {
+      latestByRepo.set(key, t);
+    }
+  }
+  return order.map((key) => {
+    const t = latestByRepo.get(key)!;
+    return { task: t.id, pr: t.pr!, ref: t.ref };
+  });
+}
 
 /**
  * For each pull request of a node, the head it had when the last

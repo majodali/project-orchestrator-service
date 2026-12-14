@@ -990,6 +990,74 @@ describe("a superseded pull request left out of a node's merge (P2-N146)", () =>
     expect(prs.merges).toEqual([PR_NEW]);
   });
 
+  it("continues a needs-judgment round's own pull request and supersedes it the same way, reading its head through the App (P2-N295)", async () => {
+    const prs = new FakePullRequests();
+    prs.set(PR_OLD, { headSha: "a".repeat(40) });
+    const repo = repoWith(plan());
+    const app = appOver(repo, prs);
+    await call(app, "task_open", { nodeId: "P1-N002", step: "execute" });
+    const stopped = await call(app, "task_close", {
+      taskId: "T001",
+      status: "needs-judgment",
+      summary: "Two designs fit; the owner picks.",
+      pr: PR_OLD,
+      asks: [{ question: "Which design?", options: ["a", "b"], default: "a" }],
+    });
+    expect(stopped.structuredContent!.decisionsOpened).toEqual(["D001"]);
+    // The round that stopped for the owner recorded no head of its own
+    // at this close: only an accepted close computes `ref` (P2-N295).
+    expect(
+      stateAtHead(repo).tasks.find((t) => t.id === "T001")!.ref,
+    ).toBeNull();
+    // Gated by the open decision, not a hold (the same shape a
+    // needs-judgment close with asks takes today).
+    expect(
+      stateAtHead(repo).nodes.find((n) => n.id === "P1-N002")!.hold,
+    ).toBeNull();
+
+    await call(app, "decision_close", {
+      decisionId: "D001",
+      chosen: "a",
+      ownerInstruction: "a",
+    });
+    const next = await call(app, "task_next", { role: "implementer" });
+    expect(next.structuredContent!.next).toMatchObject({
+      node: { id: "P1-N002" },
+      step: "execute",
+      rework: {
+        checkNode: null,
+        failed: null,
+        pullRequests: [{ ref: PR_OLD, head: "a".repeat(40) }],
+      },
+    });
+    expect(
+      (next.structuredContent!.next as { rework: { note: string } }).rework
+        .note,
+    ).toMatch(/stopped for the owner/);
+    expect(
+      (next.structuredContent!.candidates as Array<{ rework: boolean }>)[0]!
+        .rework,
+    ).toBe(true);
+
+    await call(app, "task_open", { nodeId: "P1-N002", step: "execute" });
+    const continued = await call(app, "task_close", {
+      taskId: "T002",
+      status: "closed",
+      summary:
+        "Branched from the stopped round's head; opened a new pull request.",
+      pr: PR_NEW,
+    });
+    expect(continued.isError).toBeUndefined();
+    expect(continued.structuredContent!.supersededPullRequest).toBe(PR_OLD);
+    expect(prs.closed).toEqual([PR_OLD]);
+    expect(prs.comments).toHaveLength(1);
+    expect(prs.comments[0]!.ref).toBe(PR_OLD);
+    expect(prs.comments[0]!.body).toContain(PR_NEW);
+    expect(
+      stateAtHead(repo).tasks.find((t) => t.id === "T001")!.supersededBy,
+    ).toBe(PR_NEW);
+  });
+
   it("merges on the owner's acceptance in the view the same way, leaving the superseded pull request out", async () => {
     const prs = new FakePullRequests();
     const repo = repoWith(plan());
