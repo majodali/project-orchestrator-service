@@ -64,6 +64,17 @@ describe("parseJournal", () => {
     ]);
   });
 
+  it("reads offeredForSeconds on a fired line when present, and accepts one without it (node P2-N293, criterion 8)", () => {
+    const text = [
+      '{"ts":"2026-12-08T22:15:55Z","event":"fired","node":"P2-N289","step":"execute","task":"trig_impl","session":"the heartbeat","offeredForSeconds":17382}',
+      '{"ts":"2026-11-20T10:00:01Z","event":"fired","node":"P1-N002","step":"execute","task":"trig_impl","session":"session_abc"}',
+    ].join("\n");
+    const { fired } = parseJournal(text);
+    expect(fired).toHaveLength(2);
+    expect(fired[0]!.offeredForSeconds).toBe(17382);
+    expect(fired[1]!.offeredForSeconds).toBeUndefined();
+  });
+
   it("never counts a watch-fired line a bare fire attempt (P5-N043, criterion 10)", () => {
     const text = [
       '{"ts":"2026-12-02T00:00:00Z","event":"watch-fired","id":"WA-001","node":"P5-N001","mailbox":"m#1","cause":"x"}',

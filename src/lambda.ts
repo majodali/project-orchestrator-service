@@ -25,6 +25,13 @@
  * those records only, so a checks-only event needs no mirror
  * dependency configured and a mirror-only event needs no checks queue
  * configured either.
+ *
+ * node P2-N293: a `kind: "heartbeat"` record
+ * (`src/fire/heartbeatQueue.ts`'s own send) goes to the heartbeat's
+ * own tick (`src/fire/heartbeatConsumer.ts`), tested *ahead of*
+ * `isChecksMessageBody`: today every non-`checks` record goes to the
+ * mirror, which would report a heartbeat as a mirror failure, so this
+ * is a third branch, not folded into either of the other two.
  */
 
 import { handle } from "hono/aws-lambda";
@@ -42,6 +49,14 @@ import {
   type ChecksBatchResult,
   type ChecksRecord,
 } from "./checks/consumer.js";
+import { getDefaultHeartbeatQueue } from "./fire/heartbeatDefault.js";
+import { getDefaultHeartbeatRecordStore } from "./marker/default.js";
+import {
+  isHeartbeatMessageBody,
+  processHeartbeatBatch,
+  type HeartbeatBatchResult,
+  type HeartbeatRecord,
+} from "./fire/heartbeatConsumer.js";
 
 const httpHandler = handle(createApp());
 
@@ -116,20 +131,69 @@ function handleChecksEvent(
   });
 }
 
+function handleHeartbeatEvent(
+  records: SqsEventRecord[],
+  context?: LambdaContext,
+): Promise<HeartbeatBatchResult> {
+  const heartbeatRecords: HeartbeatRecord[] = records.map((r) => ({
+    messageId: r.messageId,
+    receiptHandle: r.receiptHandle,
+    body: r.body,
+    receiveCount: Number(r.attributes?.ApproximateReceiveCount ?? "1"),
+  }));
+  const now = () => new Date();
+  const queue = getDefaultHeartbeatQueue();
+  if (!queue) {
+    // Should not happen: a heartbeat is only ever sent once
+    // `CHECKS_QUEUE_URL` is configured (`src/fire/heartbeatSeed.ts`'s
+    // own guard) — logged only, the same reading `handleMirrorEvent`
+    // gives an unconfigured deployment.
+    logServiceError(
+      "heartbeat-event",
+      new Error(
+        "heartbeat event received but CHECKS_QUEUE_URL is not configured",
+      ),
+    );
+    return Promise.resolve({
+      batchItemFailures: heartbeatRecords.map((r) => ({
+        itemIdentifier: r.messageId,
+      })),
+    });
+  }
+  return processHeartbeatBatch(heartbeatRecords, {
+    depsFor: (project, getRemainingTimeMs) =>
+      defaultPostCommitChecksDeps(project, now, getRemainingTimeMs),
+    queue,
+    visibility: queue,
+    recordStore: getDefaultHeartbeatRecordStore(),
+    now,
+    getRemainingTimeMs: context
+      ? () => context.getRemainingTimeInMillis()
+      : () => Number.POSITIVE_INFINITY,
+    requestId: context?.awsRequestId,
+  });
+}
+
 async function handleSqsEvent(
   event: SqsEvent,
   context?: LambdaContext,
-): Promise<MirrorBatchResult | ChecksBatchResult> {
+): Promise<MirrorBatchResult | ChecksBatchResult | HeartbeatBatchResult> {
+  const heartbeatRecords: SqsEventRecord[] = [];
   const checksRecords: SqsEventRecord[] = [];
   const mirrorRecords: SqsEventRecord[] = [];
   for (const record of event.Records) {
-    if (isChecksMessageBody(record.body)) {
+    if (isHeartbeatMessageBody(record.body)) {
+      heartbeatRecords.push(record);
+    } else if (isChecksMessageBody(record.body)) {
       checksRecords.push(record);
     } else {
       mirrorRecords.push(record);
     }
   }
-  const [checksResult, mirrorResult] = await Promise.all([
+  const [heartbeatResult, checksResult, mirrorResult] = await Promise.all([
+    heartbeatRecords.length > 0
+      ? handleHeartbeatEvent(heartbeatRecords, context)
+      : Promise.resolve<HeartbeatBatchResult>({ batchItemFailures: [] }),
     checksRecords.length > 0
       ? handleChecksEvent(checksRecords, context)
       : Promise.resolve<ChecksBatchResult>({ batchItemFailures: [] }),
@@ -139,6 +203,7 @@ async function handleSqsEvent(
   ]);
   return {
     batchItemFailures: [
+      ...heartbeatResult.batchItemFailures,
       ...checksResult.batchItemFailures,
       ...mirrorResult.batchItemFailures,
     ],

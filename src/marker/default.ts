@@ -18,12 +18,18 @@
 
 import { S3VersionMarker, s3Origin } from "./s3Marker.js";
 import type { VersionMarker } from "./s3Marker.js";
+import { S3HeartbeatRecordStore } from "./s3Heartbeat.js";
+import type { HeartbeatRecordStore } from "./s3Heartbeat.js";
 
 export { s3Origin } from "./s3Marker.js";
 export type { VersionMarker, VersionMarkerData } from "./s3Marker.js";
+export type { HeartbeatRecordStore } from "./s3Heartbeat.js";
 
 let cached: S3VersionMarker | undefined;
 let cachedBucket: string | undefined;
+
+let cachedHeartbeat: S3HeartbeatRecordStore | undefined;
+let cachedHeartbeatBucket: string | undefined;
 
 /** The region a presigned URL is signed for, and the one
  * `s3Origin` below computes the browser's `connect-src` entry
@@ -70,4 +76,26 @@ export function defaultMarkerOrigin(
 export function resetDefaultVersionMarkerForTests(): void {
   cached = undefined;
   cachedBucket = undefined;
+}
+
+/** The heartbeat's own tick record (node P2-N293, specification §5):
+ * the same bucket as the version marker above, same caching, same
+ * "unconfigured is not an error" reading — `undefined` with
+ * `STATE_BUCKET_NAME` unset, which every test and every local run
+ * leaves unset. */
+export function getDefaultHeartbeatRecordStore(
+  env: NodeJS.ProcessEnv = process.env,
+): HeartbeatRecordStore | undefined {
+  const bucket = env.STATE_BUCKET_NAME;
+  if (!bucket) return undefined;
+  if (cachedHeartbeat && cachedHeartbeatBucket === bucket)
+    return cachedHeartbeat;
+  cachedHeartbeat = new S3HeartbeatRecordStore(bucket, regionFrom(env));
+  cachedHeartbeatBucket = bucket;
+  return cachedHeartbeat;
+}
+
+export function resetDefaultHeartbeatRecordStoreForTests(): void {
+  cachedHeartbeat = undefined;
+  cachedHeartbeatBucket = undefined;
 }
