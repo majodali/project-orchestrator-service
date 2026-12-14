@@ -132,6 +132,10 @@ import {
 } from "./model/workerAccount.js";
 import { closeDecision, updateNode } from "./model/mutations.js";
 import {
+  checkApprovedByClose,
+  parseStandingCloses,
+} from "./model/standingCloses.js";
+import {
   NotFoundError,
   ResetStateInvalidError,
   StateStore,
@@ -490,11 +494,18 @@ interface Authority {
    * given — the tool handler refuses the two together before this is
    * ever set, so `authorize` need not repeat that check. */
   mayCloseVerified?: boolean;
+  /** `decision_close` only (P2-N300, specification criterion 1): the
+   * identifier of a closed, standing, citable decision, already
+   * checked fresh by the tool handler (`checkApprovedByClose`) along
+   * with the one-authority exclusivity `authorize` need not repeat —
+   * so, as with `mayCloseVerified`, this is trusted at face value. */
+  approvedBy?: string | undefined;
 }
 
 /** The task a write is under, the owner's instruction it rests on, or
- * (`decision_close` only) a fresh `triager.mayClose` verification; a
- * write with none of the three is refused. */
+ * (`decision_close` only) a fresh `triager.mayClose` verification or a
+ * cited standing decision (`approvedBy`); a write with none of the
+ * four is refused. */
 function authorize(
   state: State,
   input: Authority,
@@ -518,6 +529,12 @@ function authorize(
     return {
       task: null,
       note: " [no task; the triager's mayClose (D334), verified fresh]",
+    };
+  }
+  if (input.approvedBy !== undefined) {
+    return {
+      task: null,
+      note: ` [no task; approvedBy ${input.approvedBy}]`,
     };
   }
   throw new NotFoundError(
@@ -6242,7 +6259,20 @@ export function registerStateTools(
         "triager may close on its own (`triager.mayClose`, D334) may be " +
         "closed with neither `task` nor `ownerInstruction`, verified fresh " +
         "against the journal each time; an `ownerInstruction` alongside " +
-        "such a close is refused (CLAUDE.md, Delegated tasks).",
+        "such a close is refused (CLAUDE.md, Delegated tasks). A close may " +
+        "instead carry `approvedBy`, the identifier of a closed, standing, " +
+        "unreplaced decision in the citable set, with neither `task` nor " +
+        "`ownerInstruction`: `chosen` must be character-identical to this " +
+        "decision's own `default`, and the close may not itself carry " +
+        "`standing: true`. The service checks only that: it does not read " +
+        "prose to decide whether the cited decision is a new term, a " +
+        "changed test condition, a new dependency, repository, grant, " +
+        "credential or setting, spending, or an action only the owner can " +
+        "take, nor whether a later decision or merge can undo this close — " +
+        "the citing session attests to all of that itself (D423, D704). " +
+        "Refused, naming the reversed decision and its replacement, while " +
+        "the owner has reversed an earlier citing close and not yet " +
+        "resumed it (D750).",
       inputSchema: {
         decisionId: decisionIdField,
         chosen: z.string().min(1),
@@ -6251,6 +6281,13 @@ export function registerStateTools(
           .boolean()
           .optional()
           .describe("True when the answer is a precedent."),
+        approvedBy: decisionIdField
+          .optional()
+          .describe(
+            "A closed, standing, unreplaced decision's identifier, citing " +
+              "it as this close's own authority, beside neither `task` nor " +
+              "`ownerInstruction`.",
+          ),
         ...authorityFields,
         session: sessionField,
         idempotencyKey: idempotencyField,
@@ -6305,13 +6342,50 @@ export function registerStateTools(
               );
             }
 
+            // approvedBy (P2-N300, specification §3): one authority per
+            // close, checked here before anything else since the other
+            // three authorities are each named in the refusal.
+            if (input.approvedBy !== undefined) {
+              const other =
+                input.task !== undefined
+                  ? `task ${input.task} is given`
+                  : input.ownerInstruction?.trim()
+                    ? "ownerInstruction is given"
+                    : mayCloseVerified
+                      ? "this decision is already authorized by triager.mayClose"
+                      : null;
+              if (other !== null) {
+                return toolError(
+                  `refused: approvedBy names ${input.approvedBy} and ${other}; one close carries one authority. Nothing was committed.`,
+                );
+              }
+            }
+
             let node: string | null = null;
             let merged: string[] = [];
             let mergeCommits: Array<{ ref: string; sha: string }> = [];
             let leftOut: Array<{ ref: string; replacedBy: string }> = [];
             let mergedNodeForTools: Node | undefined;
             let mergedStateForTools: State | undefined;
-            const mergeRuleSetting = await readMergeRuleSettingAt(read.sha);
+            // Read once, reused by both parseMergeRuleSetting and (a
+            // citing close alone) parseStandingCloses, so a close
+            // carrying approvedBy makes no GitHub call a close without
+            // one does not already make (specification §2, criterion 18).
+            const settingsText = await store().readSettingsAt(read.sha);
+            const mergeRuleSetting = parseMergeRuleSetting(settingsText);
+            if (input.approvedBy !== undefined) {
+              const standingCloses = parseStandingCloses(settingsText);
+              checkApprovedByClose(
+                read.state,
+                {
+                  decisionId: input.decisionId,
+                  approvedBy: input.approvedBy,
+                  chosen: input.chosen,
+                  standing: input.standing,
+                },
+                standingCloses,
+              );
+            }
             const decisionNode =
               decision?.node !== null && decision?.node !== undefined
                 ? read.state.nodes.find((n) => n.id === decision.node)

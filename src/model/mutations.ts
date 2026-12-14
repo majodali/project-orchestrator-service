@@ -496,6 +496,11 @@ export interface DecisionCloseInput {
   ownerInstruction?: string;
   /** Set by the view's decision route alone (P6-N011, criterion 1). */
   kind?: WriteEventKind;
+  /** The standing decision this close cites in place of `task` or
+   * `ownerInstruction` (`approvedBy`, P2-N300), already checked by the
+   * caller (`src/model/standingCloses.ts`'s `checkApprovedByClose`).
+   * Recorded as `approvedBy`, null otherwise. */
+  approvedBy?: string;
 }
 
 export interface DecisionCloseResult {
@@ -545,6 +550,7 @@ export function closeDecision(
   if (input.standing !== undefined) d.standing = input.standing;
   d.answeredBy = input.answeredBy;
   d.ownerWords = input.ownerInstruction ?? null;
+  d.approvedBy = input.approvedBy ?? null;
   if (old) old.replacedBy = d.id;
   // Closing the last parked decision on a verifying node finishes the
   // deferred close `mergesAtClose`/`closeOut` held open at `verify`
