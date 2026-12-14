@@ -272,10 +272,27 @@ const ENVELOPE_KEYS = [
   "message",
 ] as const;
 
+/** Lambda's own text-format prefix on every line a container's runtime
+ * writes for a plain `console.log`/`console.error` call: `<ISO
+ * timestamp>\t<awsRequestId>\t<level>\t<the actual argument>` — never
+ * present on a platform line (`START`, `END`, `REPORT`, the runtime's
+ * own timeout message), which `./platformLog.ts` already parses
+ * un-prefixed because the platform writes those directly. Found only
+ * once this rework queried the deployed log for real: every live
+ * `write-step` and `service-error` line was withheld as
+ * "unrecognised shape", because `JSON.parse` was given the whole
+ * prefixed line, never the payload after it (criterion 10's gap). */
+const RUNTIME_PREFIX_RE = /^\S+\t[0-9a-f-]+\t\S+\t([\s\S]*)$/;
+
+function stripRuntimePrefix(message: string): string {
+  const m = RUNTIME_PREFIX_RE.exec(message);
+  return m ? m[1]! : message;
+}
+
 function tryParseEnvelope(message: string): Record<string, unknown> | null {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(message);
+    parsed = JSON.parse(stripRuntimePrefix(message));
   } catch {
     return null;
   }

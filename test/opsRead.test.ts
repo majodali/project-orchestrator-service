@@ -212,6 +212,43 @@ describe("shapeLogEvent — the allowlist of shapes and the masking table", () =
     expect(line.text).toBe("withheld (unrecognised shape)");
   });
 
+  it("recognises a service-error line behind the Lambda runtime's own text-log prefix (T1264, criterion 10's gap)", () => {
+    // What a plain `console.log(JSON.stringify(envelope))` call actually
+    // looks like once CloudWatch has it: the runtime prepends its own
+    // timestamp, request id and level, tab-separated, before the
+    // argument. Every real `errors`/`writes` line on the deployed log
+    // carries this prefix; `shapeLogEvent` withheld all of them until
+    // this fix, so no diagnosis from the tool alone was ever possible.
+    const line = shapeLogEvent({
+      timestamp: 0,
+      message:
+        "2026-12-14T22:19:16.669Z\t19f04b51-0a01-4497-b79b-9a113103ae26\tINFO\t" +
+        JSON.stringify({
+          event: "service-error",
+          requestId: "19f04b51-0a01-4497-b79b-9a113103ae26",
+          step: "idempotency-record",
+          ms: 0,
+          class: "Pv",
+          message: "main moved; nothing was committed",
+        }) +
+        "\n",
+    });
+    expect(line.text).not.toBe("withheld (unrecognised shape)");
+    const parsed = JSON.parse(line.text) as Record<string, unknown>;
+    expect(parsed.event).toBe("service-error");
+    expect(parsed.requestId).toBe("19f04b51-0a01-4497-b79b-9a113103ae26");
+    expect(parsed.class).toBe("Pv");
+  });
+
+  it("still withholds a prefixed line whose payload is not the service's own envelope", () => {
+    const line = shapeLogEvent({
+      timestamp: 0,
+      message:
+        "2026-12-14T22:19:16.669Z\t19f04b51-0a01-4497-b79b-9a113103ae26\tINFO\tjust a plain message, not JSON",
+    });
+    expect(line.text).toBe("withheld (unrecognised shape)");
+  });
+
   it("caps one event's own text at 200 characters, with an ellipsis", () => {
     const line = shapeLogEvent({
       timestamp: 0,
