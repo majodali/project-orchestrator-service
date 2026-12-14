@@ -162,7 +162,9 @@ import {
   getDefaultShowcaseFiles,
   getDefaultToolRun,
   isGithubAllowanceLow,
+  VIEW_LOW_ALLOWANCE_SHARE,
 } from "../planRegister/defaultFetcher.js";
+import { markAnsweredFromReading } from "../model/requestScope.js";
 import { resolveFence } from "../model/fences.js";
 import { dispatchAfterMergeTools } from "../toolRun/afterMergeDispatch.js";
 import type { RerunFailedRun } from "../planRegister/rerunFailedRun.js";
@@ -255,7 +257,7 @@ import { buildAllFlowFigures } from "../model/flows.js";
 import { buildProjectMeasuresOverWindows } from "../model/projectMeasures.js";
 import { parseMeasureSettings } from "../measure/settings.js";
 import { parseImproveSettings } from "../improve/settings.js";
-import { readSettingsText } from "../settingsFile.js";
+import { readSettingsText, SETTINGS_PATH } from "../settingsFile.js";
 import {
   DISABLED_TASK_LIVENESS_SETTINGS,
   parseTaskLivenessSettings,
@@ -799,6 +801,98 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   const cache = new ShaPathCache();
   const versionCache = new Map<string, { sha: string; at: number }>();
 
+  // The kept reading (node P2-N294, plan §2, specification §2): the
+  // last reading a live page was answered from, per project — this
+  // router's own closure, beside `cache` and `versionCache` above,
+  // never a module singleton, because `src/lambda.ts` builds the app
+  // once per warm container (`createApp()` at module load) and this
+  // closure's lifetime is already that warm container's; a module
+  // singleton would instead carry one test's own `createApp()`
+  // reading into the next test's, which never happens here since
+  // each test's own call gets a fresh, empty `keptReadings`.
+  interface KeptReading {
+    resolvedRef: string;
+    sha: string;
+    takenAt: string;
+    /** Content by path, at `sha`, holding its own copy rather than a
+     * reference into `cache` (`ShaPathCache`'s 32-entry eviction must
+     * never be able to empty this): `null` names a path confirmed
+     * absent there (a 404), distinct from a path never read. */
+    files: Map<string, string | null>;
+    checks?: { state: string; failing: string[] } | null;
+    /** Whether a checks attempt was ever folded in, regardless of its
+     * own value: `checksOf` itself can legitimately answer `undefined`
+     * (no checks client at all), which `checks !== undefined` alone
+     * cannot tell apart from "never asked for" — this flag is the
+     * real completeness signal `liveOrKeptRead` reads. */
+    checksRead: boolean;
+    pullRequests: Map<string, PullRequestPanelInfo>;
+  }
+  const keptReadings = new Map<string, KeptReading>();
+
+  function keptReadingKey(owner: string, repo: string): string {
+    return `${owner}/${repo}`;
+  }
+
+  function belowViewThreshold(): boolean {
+    return isGithubAllowanceLow(VIEW_LOW_ALLOWANCE_SHARE);
+  }
+
+  /** Folds a live read's own result into the project's kept reading
+   * (criterion 9): a different SHA than the one already held wipes
+   * every field not given here, so the reading never names a SHA
+   * whose content it does not hold; the same SHA merges the new
+   * fields in instead, so the tree page's own read and a node panel's
+   * pull-request read, taken moments apart at one unchanged commit,
+   * build up one complete reading rather than each overwriting the
+   * other's half. Called after every successful live read, whether or
+   * not the allowance is low right now (criterion 9 says "every page
+   * answered from a live read", not only a below-threshold one), so a
+   * reading is already warm by the time the allowance crosses the
+   * threshold. Never called by the version route (criterion 10).  */
+  function mergeKeptReading(
+    owner: string,
+    repo: string,
+    patch: {
+      resolvedRef: string;
+      sha: string;
+      files?: ReadonlyMap<string, string | null>;
+      /** Present (even as `undefined`'s own carrier, `checksRead:
+       * true`) exactly when a checks attempt was made this call. */
+      checks?: { state: string; failing: string[] } | null;
+      checksRead?: boolean;
+      pullRequests?: ReadonlyMap<string, PullRequestPanelInfo>;
+    },
+  ): void {
+    const key = keptReadingKey(owner, repo);
+    const existing = keptReadings.get(key);
+    const base: KeptReading =
+      existing && existing.sha === patch.sha
+        ? existing
+        : {
+            resolvedRef: patch.resolvedRef,
+            sha: patch.sha,
+            takenAt: now().toISOString(),
+            files: new Map(),
+            checksRead: false,
+            pullRequests: new Map(),
+          };
+    if (patch.files) {
+      for (const [path, content] of patch.files) base.files.set(path, content);
+    }
+    if (patch.checksRead) {
+      base.checksRead = true;
+      base.checks = patch.checks;
+    }
+    if (patch.pullRequests) {
+      for (const [ref, info] of patch.pullRequests)
+        base.pullRequests.set(ref, info);
+    }
+    base.resolvedRef = patch.resolvedRef;
+    base.takenAt = now().toISOString();
+    keptReadings.set(key, base);
+  }
+
   function projectList(): ReturnType<typeof loadProjectList> {
     return loadProjectList(process.env);
   }
@@ -942,6 +1036,38 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     }
   };
 
+  /** The same best-effort reading as `bestEffortMergeRuleSetting`
+   * above, but over settings text a live page's own `liveOrKeptRead`
+   * already read or answered from the kept reading (node P2-N294):
+   * never its own fetch, so a live node page or panel needs no second,
+   * uncached read of `orchestration/orchestrator.json` at the same SHA
+   * on top of the one its own primary read already did. Used only on
+   * the live path (`requestedRef === undefined`); an explicit `ref`
+   * keeps calling the fetch-based function above, unchanged by this
+   * node (criterion 13). */
+  function mergeRuleSettingFromText(
+    text: string | null,
+  ): MergeRule | undefined {
+    try {
+      return parseMergeRuleSetting(text);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The live-path counterpart of `bestEffortTaskLivenessSettings`
+   * above, over settings text already in hand — same reasoning as
+   * `mergeRuleSettingFromText`. */
+  function taskLivenessSettingsFromText(
+    text: string | null,
+  ): TaskLivenessSettings {
+    try {
+      return parseTaskLivenessSettings(text);
+    } catch {
+      return DISABLED_TASK_LIVENESS_SETTINGS;
+    }
+  }
+
   /** The marker's presigned URL for a live page (node P2-N025, C3),
    * or `undefined` with nothing read or written: no marker configured
    * for this project, or minting the URL failed — either way the
@@ -1075,6 +1201,48 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         checks: detail.checks,
       };
     });
+  }
+
+  /** The live path's own wrapper over `pullRequestPanelInfo` above
+   * (node P2-N294, criterion 3): used only by the node panel route,
+   * never by the write answer (criterion 12), which always calls
+   * `pullRequestPanelInfo` directly. Below the threshold, answers from
+   * the kept reading when it already holds every one of this node's
+   * refs at `page`'s own SHA, with no GitHub call; otherwise reads
+   * live exactly as `pullRequestPanelInfo` does and folds the result
+   * into the kept reading by ref, so a later page for the same or
+   * another node, at the same unchanged commit, can reuse what this
+   * one just read. */
+  async function pullRequestPanelInfoCached(
+    owner: string,
+    repo: string,
+    state: State,
+    nodeId: string,
+    live: boolean,
+    page: PageFiles,
+  ): Promise<PullRequestPanelInfo[] | undefined> {
+    const refs = pullRequestsOf(state, nodeId);
+    if (refs.length === 0) return undefined;
+    if (live && belowViewThreshold()) {
+      const kept = keptReadings.get(keptReadingKey(owner, repo));
+      if (
+        kept &&
+        kept.sha === page.sha &&
+        refs.every((ref) => kept.pullRequests.has(ref))
+      ) {
+        markAnsweredFromReading();
+        return refs.map((ref) => kept.pullRequests.get(ref)!);
+      }
+    }
+    const answer = await pullRequestPanelInfo(owner, repo, state, nodeId);
+    if (live && answer) {
+      mergeKeptReading(owner, repo, {
+        resolvedRef: page.resolvedRef,
+        sha: page.sha,
+        pullRequests: new Map(answer.map((info) => [info.ref, info])),
+      });
+    }
+    return answer;
   }
 
   // Lazy, like the functions above: building the default runtime
@@ -1222,22 +1390,51 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
    * either cannot be read, so the page still renders without the
    * line, as `checksOf` above does for the header (criterion 5). */
   async function readJournalTextOf(
+    owner: string,
+    repo: string,
     source: CommitReader,
     page: PageFiles,
+    live: boolean,
   ): Promise<string | null> {
+    const prevPath = journalPathFor(previousMonth(now()));
+    const curPath = journalPathFor(now());
+    // Below the threshold, both journal months come from the kept
+    // reading too (criterion 2), not just `ShaPathCache`: a reading
+    // only lacking the current month (the calendar ticked over since
+    // it was taken, at the same SHA) falls through to a live read
+    // below, same as a reading missing anything else asked for.
+    if (live && belowViewThreshold()) {
+      const kept = keptReadings.get(keptReadingKey(owner, repo));
+      if (
+        kept &&
+        kept.sha === page.sha &&
+        kept.files.has(prevPath) &&
+        kept.files.has(curPath)
+      ) {
+        markAnsweredFromReading();
+        return (
+          (kept.files.get(prevPath) ?? "") + (kept.files.get(curPath) ?? "")
+        );
+      }
+    }
     try {
       const previous = await readOptionalAtPageSha(
         source,
         cache,
         page,
-        journalPathFor(previousMonth(now())),
+        prevPath,
       );
-      const current = await readOptionalAtPageSha(
-        source,
-        cache,
-        page,
-        journalPathFor(now()),
-      );
+      const current = await readOptionalAtPageSha(source, cache, page, curPath);
+      if (live) {
+        mergeKeptReading(owner, repo, {
+          resolvedRef: page.resolvedRef,
+          sha: page.sha,
+          files: new Map([
+            [prevPath, previous ?? null],
+            [curPath, current ?? null],
+          ]),
+        });
+      }
       return (previous ?? "") + (current ?? "");
     } catch {
       return null;
@@ -1489,6 +1686,21 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     ) {
       return c.json({ sha: cached.sha, unexpected });
     }
+    // Below the threshold, answer the kept reading's own SHA instead
+    // of resolving the ref again (node P2-N294, criterion 11): a page
+    // answered from the reading then polls the same SHA it was
+    // itself answered with, so `applySha` (./appScript.ts) never
+    // reloads it against a newer live SHA this container has no
+    // allowance left to keep checking for. Never writes `versionCache`
+    // or `keptReadings` here (criterion 10) — only the marker's own
+    // `unexpected` read above, unaffected, still runs.
+    if (belowViewThreshold()) {
+      const kept = keptReadings.get(key);
+      if (kept) {
+        markAnsweredFromReading();
+        return c.json({ sha: kept.sha, unexpected });
+      }
+    }
     let source: CommitReader;
     try {
       source = projectReader(owner, repo);
@@ -1529,6 +1741,111 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     return versionResponse(c, owner, repo);
   });
 
+  /** One live-or-kept read's own answer: `fromReading` is only for
+   * the age line and the measurement this node records (criteria 4
+   * and 16) — nothing else keys off it. */
+  interface LiveOrKeptRead {
+    page: PageFiles;
+    /** Only present when `opts.includeChecks`. */
+    checks?: { state: string; failing: string[] } | null;
+    /** Only read when `opts.includeSettings`; null when the file is
+     * absent at this SHA. */
+    settingsText: string | null;
+    fromReading: boolean;
+    /** The kept reading's own `takenAt`, only when `fromReading` —
+     * `page.fetchedAt` is this request's own serving time, not the
+     * age `pageHeader`'s reading-age line (criterion 4) needs. */
+    takenAt?: string;
+  }
+
+  /**
+   * The one gateway a live page's primary read goes through (node
+   * P2-N294, criteria 2, 3, 7, 8, 9, 13): at an explicit `ref`,
+   * unchanged from before this node — `readPageFiles` (+ `checksOf`,
+   * `readSettingsText` as asked), through `ShaPathCache`, never
+   * touching `keptReadings` at all. Live (`requestedRef === undefined`)
+   * below the threshold with a kept reading that already covers
+   * everything asked for answers from it, with no GitHub call at all,
+   * and marks the request scope (criterion 15); otherwise it reads
+   * live exactly as today and folds the result into the kept reading
+   * for next time.
+   */
+  async function liveOrKeptRead(
+    owner: string,
+    repo: string,
+    source: CommitReader,
+    requestedRef: string | undefined,
+    opts: { includeChecks: boolean; includeSettings: boolean },
+  ): Promise<LiveOrKeptRead> {
+    if (requestedRef !== undefined) {
+      const page = await readPageFiles(
+        source,
+        cache,
+        requestedRef,
+        [STATE_PATH],
+        now,
+      );
+      const checks = opts.includeChecks
+        ? await checksOf(source, page.sha)
+        : undefined;
+      const settingsText = opts.includeSettings
+        ? await readSettingsText(source, page.sha)
+        : null;
+      return { page, checks, settingsText, fromReading: false };
+    }
+    if (belowViewThreshold()) {
+      const kept = keptReadings.get(keptReadingKey(owner, repo));
+      if (
+        kept &&
+        kept.files.has(STATE_PATH) &&
+        (!opts.includeSettings || kept.files.has(SETTINGS_PATH)) &&
+        (!opts.includeChecks || kept.checksRead)
+      ) {
+        markAnsweredFromReading();
+        const page: PageFiles = {
+          resolvedRef: kept.resolvedRef,
+          sha: kept.sha,
+          fetchedAt: now().toISOString(),
+          files: new Map([[STATE_PATH, kept.files.get(STATE_PATH)!]]),
+        };
+        return {
+          page,
+          checks: opts.includeChecks ? kept.checks : undefined,
+          settingsText: opts.includeSettings
+            ? (kept.files.get(SETTINGS_PATH) ?? null)
+            : null,
+          fromReading: true,
+          takenAt: kept.takenAt,
+        };
+      }
+    }
+    const page = await readPageFiles(
+      source,
+      cache,
+      undefined,
+      [STATE_PATH],
+      now,
+    );
+    const checks = opts.includeChecks
+      ? await checksOf(source, page.sha)
+      : undefined;
+    const settingsText = opts.includeSettings
+      ? await readSettingsText(source, page.sha)
+      : null;
+    const files = new Map<string, string | null>([
+      [STATE_PATH, page.files.get(STATE_PATH)!],
+    ]);
+    if (opts.includeSettings) files.set(SETTINGS_PATH, settingsText);
+    mergeKeptReading(owner, repo, {
+      resolvedRef: page.resolvedRef,
+      sha: page.sha,
+      files,
+      checks,
+      checksRead: opts.includeChecks,
+    });
+    return { page, checks, settingsText, fromReading: false };
+  }
+
   /** Reads the state file at the requested ref, or answers the error
    * page. */
   async function statePage(
@@ -1539,7 +1856,17 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     selfPath: string,
     projects: readonly Project[],
   ): Promise<
-    | { ok: true; source: CommitReader; page: PageFiles; commit: PageCommit }
+    | {
+        ok: true;
+        source: CommitReader;
+        page: PageFiles;
+        commit: PageCommit;
+        /** The page's own `orchestration/orchestrator.json` text, for
+         * a caller that would otherwise read it again (node P2-N294,
+         * §5): null at an explicit `ref` (never read for this)  and
+         * when the file is absent at this SHA. */
+        settingsText: string | null;
+      }
     | { ok: false; response: Response }
   > {
     let source: CommitReader;
@@ -1560,16 +1887,12 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       };
     }
     try {
-      const page = await readPageFiles(
-        source,
-        cache,
-        requestedRef,
-        [STATE_PATH],
-        now,
-      );
-      const commit = pageCommit(source, requestedRef, page);
-      const checks = await checksOf(source, page.sha);
-      if (checks !== undefined) commit.checks = checks;
+      const read = await liveOrKeptRead(owner, repo, source, requestedRef, {
+        includeChecks: true,
+        includeSettings: requestedRef === undefined,
+      });
+      const commit = pageCommit(source, requestedRef, read.page);
+      if (read.checks !== undefined) commit.checks = read.checks;
       // The marker URL (node P2-N025, C3) only on a live page: a page
       // pinned to a named ref never polls (data-live="false"), so it
       // needs no URL to poll with.
@@ -1580,15 +1903,22 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         // focus") only on a live page whose project turned the tier
         // on: a page pinned to a named ref posts nothing, and neither
         // does one the owner has not configured.
-        const measureSettings = await parseMeasureSettings(
-          await readSettingsText(source, page.sha),
-        );
+        const measureSettings = await parseMeasureSettings(read.settingsText);
         if (measureSettings.focus.enabled) {
           commit.focusPostPath = focusPostPath(owner, repo);
           commit.focusBucketMinutes = measureSettings.focus.bucketMinutes;
         }
+        // The reading-age line (criteria 4 and 5): only when this
+        // page was actually answered from the kept reading.
+        if (read.fromReading) commit.readingTakenAt = read.takenAt;
       }
-      return { ok: true, source, page, commit };
+      return {
+        ok: true,
+        source,
+        page: read.page,
+        commit,
+        settingsText: read.settingsText,
+      };
     } catch (err) {
       return {
         ok: false,
@@ -1632,15 +1962,15 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     for (const project of list.projects) {
       try {
         const source = projectReader(project.owner, project.repo);
-        const page = await readPageFiles(
+        const read = await liveOrKeptRead(
+          project.owner,
+          project.repo,
           source,
-          cache,
           undefined,
-          [STATE_PATH],
-          now,
+          { includeChecks: false, includeSettings: false },
         );
-        const { state } = stateAtPage(page.files.get(STATE_PATH)!);
-        rows.push({ project, state, sha: page.sha, error: null });
+        const { state } = stateAtPage(read.page.files.get(STATE_PATH)!);
+        rows.push({ project, state, sha: read.page.sha, error: null });
       } catch (err) {
         if (err instanceof GithubAppNotConfiguredError) {
           return errorPage(c, err, undefined, project, now, "/view");
@@ -1714,7 +2044,13 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     // §5) and the open deployment waits: `null` when the journal
     // could not be read, so the error count shows nothing rather than
     // a wrong zero.
-    const journalText = await readJournalTextOf(read.source, read.page);
+    const journalText = await readJournalTextOf(
+      owner,
+      repo,
+      read.source,
+      read.page,
+      requestedRef === undefined,
+    );
     const failedWatches = failedWatchesFrom(journalText, state.state);
     const errorCount24h =
       journalText === null
@@ -1779,21 +2115,26 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         resolved.projects,
       );
     }
-    const journalText = await readJournalTextOf(read.source, read.page);
+    const journalText = await readJournalTextOf(
+      owner,
+      repo,
+      read.source,
+      read.page,
+      requestedRef === undefined,
+    );
     const failedWatches = failedWatchesForNode(
       failedWatchesFrom(journalText, state),
       id,
     );
     const liveWatches = liveWatchesOf(journalText, id);
-    const setting = await bestEffortMergeRuleSetting(
-      owner,
-      repo,
-      read.page.sha,
-    );
-    const taskLivenessSettings = await bestEffortTaskLivenessSettings(
-      read.source,
-      read.page.sha,
-    );
+    const setting =
+      requestedRef === undefined
+        ? mergeRuleSettingFromText(read.settingsText)
+        : await bestEffortMergeRuleSetting(owner, repo, read.page.sha);
+    const taskLivenessSettings =
+      requestedRef === undefined
+        ? taskLivenessSettingsFromText(read.settingsText)
+        : await bestEffortTaskLivenessSettings(read.source, read.page.sha);
     return htmlResponse(
       c,
       renderNodePage(
@@ -1840,15 +2181,13 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       );
     }
     const requestedRef = c.req.query("ref") || undefined;
-    let page: PageFiles;
+    const live = requestedRef === undefined;
+    let read: LiveOrKeptRead;
     try {
-      page = await readPageFiles(
-        source,
-        cache,
-        requestedRef,
-        [STATE_PATH],
-        now,
-      );
+      read = await liveOrKeptRead(owner, repo, source, requestedRef, {
+        includeChecks: false,
+        includeSettings: true,
+      });
     } catch (err) {
       return htmlResponse(
         c,
@@ -1856,6 +2195,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         502,
       );
     }
+    const page = read.page;
     const commit = pageCommit(source, requestedRef, page);
     const { state } = stateAtPage(page.files.get(STATE_PATH)!);
     const node = state?.nodes.find((n) => n.id === id);
@@ -1870,17 +2210,20 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         404,
       );
     }
-    const pullRequests = await pullRequestPanelInfo(
+    const pullRequests = await pullRequestPanelInfoCached(
       owner,
       repo,
       state,
       node.id,
+      live,
+      page,
     );
-    const setting = await bestEffortMergeRuleSetting(owner, repo, page.sha);
-    const taskLivenessSettings = await bestEffortTaskLivenessSettings(
-      source,
-      page.sha,
-    );
+    const setting = live
+      ? mergeRuleSettingFromText(read.settingsText)
+      : await bestEffortMergeRuleSetting(owner, repo, page.sha);
+    const taskLivenessSettings = live
+      ? taskLivenessSettingsFromText(read.settingsText)
+      : await bestEffortTaskLivenessSettings(source, page.sha);
     // The journal is read only for "the task that asked" (item 2), the
     // attention form's gate on a `run-started` line (P6-N011, criterion
     // 4), an open task's quiet badge (P2-N211, criterion 3), or a
@@ -1914,7 +2257,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       hasOpenTask ||
       ownOffer ||
       checkOffer
-        ? await readJournalTextOf(source, page)
+        ? await readJournalTextOf(owner, repo, source, page, live)
         : null;
     return htmlResponse(
       c,
@@ -1972,15 +2315,19 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
           404,
         );
       }
-      let page: PageFiles;
+      let read: LiveOrKeptRead;
       try {
-        page = await readPageFiles(source, cache, undefined, [STATE_PATH], now);
+        read = await liveOrKeptRead(owner, repo, source, undefined, {
+          includeChecks: false,
+          includeSettings: false,
+        });
       } catch (err) {
         return c.json(
           { error: err instanceof Error ? err.message : String(err) },
           502,
         );
       }
+      const page = read.page;
       const { state: oldState } = stateAtPage(oldText);
       const { state: newState } = stateAtPage(page.files.get(STATE_PATH)!);
       if (oldState === null || newState === null) {
@@ -2014,30 +2361,35 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       );
     }
     const requestedRef = c.req.query("ref") || undefined;
-    let page: PageFiles;
+    let read: LiveOrKeptRead;
     try {
-      page = await readPageFiles(
-        source,
-        cache,
-        requestedRef,
-        [STATE_PATH],
-        now,
-      );
+      read = await liveOrKeptRead(owner, repo, source, requestedRef, {
+        includeChecks: false,
+        includeSettings: false,
+      });
     } catch (err) {
       return c.json(
         { error: err instanceof Error ? err.message : String(err) },
         502,
       );
     }
+    const page = read.page;
     const { state } = stateAtPage(page.files.get(STATE_PATH)!);
     if (state === null) {
       return c.json({ sha: page.sha, fetchedAt: page.fetchedAt, nodes: [] });
     }
-    // Read through the same SHA-keyed cache the page load already
-    // filled at this commit (P5-N096 child B): a background poll at an
+    // Read through the same cache the page load already filled at
+    // this commit (P5-N096 child B), and, below the threshold, the
+    // same kept reading (node P2-N294): a background poll at an
     // unchanged SHA costs no new read, so the live patch (node P5-N037)
     // keeps the needs-you mark and count in step with a standing wait.
-    const journalText = await readJournalTextOf(source, page);
+    const journalText = await readJournalTextOf(
+      owner,
+      repo,
+      source,
+      page,
+      requestedRef === undefined,
+    );
     const waitingNodeIds = waitingNodeIdsFrom(journalText);
     return c.json(
       buildSkeleton(
@@ -3389,7 +3741,13 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     );
     if (!read.ok) return read.response;
     const { state } = stateAtPage(read.page.files.get(STATE_PATH)!);
-    const journalText = await readJournalTextOf(read.source, read.page);
+    const journalText = await readJournalTextOf(
+      owner,
+      repo,
+      read.source,
+      read.page,
+      requestedRef === undefined,
+    );
     const entries =
       journalText === null ? [] : parseServiceErrorLines(journalText);
     const killedRequestsClient = options.killedRequestsClient;

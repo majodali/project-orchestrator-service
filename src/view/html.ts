@@ -55,6 +55,12 @@ export interface PageCommit extends RepoCoordinates {
     limit: number;
     resetAt: string;
   } | null;
+  /** Set only when this page was answered from the kept reading
+   * rather than a live GitHub call (node P2-N294, criteria 4 and 5):
+   * the ISO-8601 time that reading was taken. Absent on a live read
+   * and on a page at an explicit `ref`, which `pageHeader` below
+   * reads as "show no reading-age line". */
+  readingTakenAt?: string;
 }
 
 /** What the header of an error page knows: the SHA is absent when the
@@ -72,6 +78,26 @@ export interface ErrorPageCommit extends RepoCoordinates {
     limit: number;
     resetAt: string;
   } | null;
+}
+
+const MINUTE_MS = 60_000;
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
+
+/** How long ago `sinceIso` was, as of `nowIso`, in the coarsest unit
+ * that reads as at least one: minutes under an hour, hours under a
+ * day, days otherwise (nodePanel.ts's own criterion 3, shared with
+ * nodePage.ts's deadline row, P2-N272, and `pageHeader`'s own
+ * reading-age line, P2-N294). */
+export function elapsedSince(sinceIso: string, nowIso: string): string {
+  const ms = Math.max(0, Date.parse(nowIso) - Date.parse(sinceIso));
+  const [n, unit] =
+    ms < HOUR_MS
+      ? [Math.max(1, Math.round(ms / MINUTE_MS)), "minute"]
+      : ms < DAY_MS
+        ? [Math.max(1, Math.round(ms / HOUR_MS)), "hour"]
+        : [Math.max(1, Math.round(ms / DAY_MS)), "day"];
+  return `${n} ${unit}${n === 1 ? "" : "s"}`;
 }
 
 export function escapeHtml(value: string): string {
@@ -558,6 +584,16 @@ export function pageHeader(
       : rateLimit === null
         ? `<p>GitHub calls left: <span data-github-calls-left="none">not yet read this container</span></p>`
         : `<p>GitHub calls left: <span data-github-calls-left="${rateLimit.remaining}">${rateLimit.remaining} / ${rateLimit.limit}</span>, resets <time data-github-calls-reset="${escapeHtml(rateLimit.resetAt)}">${escapeHtml(rateLimit.resetAt)}</time></p>`;
+  // The reading-age line (node P2-N294, criteria 4 and 5): shown only
+  // on a page answered from the kept reading, beside the allowance
+  // line above, naming when it was taken and its age against this
+  // page's own `fetchedAt` (its serving time).
+  const readingTakenAt =
+    "readingTakenAt" in commit ? commit.readingTakenAt : undefined;
+  const readingLine =
+    readingTakenAt === undefined
+      ? ""
+      : `<p>Answered from a reading taken <time data-reading-taken-at="${escapeHtml(readingTakenAt)}">${escapeHtml(readingTakenAt)}</time>, ${escapeHtml(elapsedSince(readingTakenAt, commit.fetchedAt))} old.</p>`;
   return [
     `<header data-live="${commit.requestedRef === undefined}" data-version-path="${escapeHtml(versionPath(commit))}"${markerAttr}${focusAttr}>`,
     `<p>Repository: <code>${escapeHtml(commit.owner)}/${escapeHtml(commit.repo)}</code></p>`,
@@ -566,6 +602,7 @@ export function pageHeader(
     checksLine,
     `<p>Fetched: <time data-fetched>${escapeHtml(commit.fetchedAt)}</time></p>`,
     rateLimitLine,
+    readingLine,
     `<p><a href="${escapeHtml(reload)}">Reload at the requested ref</a></p>`,
     "</header>",
   ].join("\n");
