@@ -1071,6 +1071,78 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     }
   }
 
+  /** Whether the node panel's merge-rule and task-liveness settings
+   * can be answered from the kept reading, with no GitHub call (node
+   * P2-N294, rework T1273): unlike the node page and the tree page,
+   * the panel's own primary read (`liveOrKeptRead` below) never asks
+   * for settings — folding a live settings fetch into it just to warm
+   * the reading cost the panel an `orchestrator.json` read above the
+   * threshold it never made before this node (T1269's finding:
+   * criterion 5, four reads before this node, five at that round's
+   * head). Below the threshold, once some read — another route's or
+   * `panelSettingsLive` below, warming on the panel's own behalf — has
+   * already put this SHA's settings text in the reading, the panel
+   * reuses it here with no fetch of its own; otherwise `undefined`
+   * tells the caller to read exactly as it did before this node. */
+  function panelSettingsFromReading(
+    owner: string,
+    repo: string,
+    live: boolean,
+    sha: string,
+  ): string | null | undefined {
+    if (!live || !belowViewThreshold()) return undefined;
+    const kept = keptReadings.get(keptReadingKey(owner, repo));
+    if (!kept || kept.sha !== sha || !kept.files.has(SETTINGS_PATH)) {
+      return undefined;
+    }
+    markAnsweredFromReading();
+    return kept.files.get(SETTINGS_PATH) ?? null;
+  }
+
+  /** The panel's own fallback when `panelSettingsFromReading` above
+   * answers `undefined` (cold, above the threshold, or an explicit
+   * `ref`): the same two reads the panel always made before node
+   * P2-N294 — `bestEffortMergeRuleSetting` (`projectStoreFn`) for the
+   * merge rule, then a direct `readSettingsText` for task liveness,
+   * in that order — never a third, so criterion 5 holds exactly. A
+   * live read's raw text (already paid for by the task-liveness read)
+   * also warms the kept reading's `SETTINGS_PATH` at no call of its
+   * own: the one place settings ever enter the reading on the panel's
+   * own behalf, so a panel visited on its own (never a tree or node
+   * page) still warms itself, and a later visit below the threshold
+   * answers from `panelSettingsFromReading` with no fetch at all. */
+  async function panelSettingsLive(
+    owner: string,
+    repo: string,
+    source: CommitReader,
+    sha: string,
+    resolvedRef: string,
+    live: boolean,
+  ): Promise<{
+    setting: MergeRule | undefined;
+    taskLivenessSettings: TaskLivenessSettings;
+  }> {
+    const setting = await bestEffortMergeRuleSetting(owner, repo, sha);
+    let text: string | null | undefined;
+    try {
+      text = await readSettingsText(source, sha);
+    } catch {
+      text = undefined;
+    }
+    const taskLivenessSettings =
+      text === undefined
+        ? DISABLED_TASK_LIVENESS_SETTINGS
+        : taskLivenessSettingsFromText(text);
+    if (live && text !== undefined) {
+      mergeKeptReading(owner, repo, {
+        resolvedRef,
+        sha,
+        files: new Map([[SETTINGS_PATH, text]]),
+      });
+    }
+    return { setting, taskLivenessSettings };
+  }
+
   /** The marker's presigned URL for a live page (node P2-N025, C3),
    * or `undefined` with nothing read or written: no marker configured
    * for this project, or minting the URL failed — either way the
@@ -2202,7 +2274,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     try {
       read = await liveOrKeptRead(owner, repo, source, requestedRef, {
         includeChecks: false,
-        includeSettings: true,
+        includeSettings: false,
       });
     } catch (err) {
       return htmlResponse(
@@ -2234,12 +2306,27 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
       live,
       page,
     );
-    const setting = read.fromReading
-      ? mergeRuleSettingFromText(read.settingsText)
-      : await bestEffortMergeRuleSetting(owner, repo, page.sha);
-    const taskLivenessSettings = read.fromReading
-      ? taskLivenessSettingsFromText(read.settingsText)
-      : await bestEffortTaskLivenessSettings(source, page.sha);
+    const keptSettingsText = panelSettingsFromReading(
+      owner,
+      repo,
+      live,
+      page.sha,
+    );
+    const { setting, taskLivenessSettings } =
+      keptSettingsText !== undefined
+        ? {
+            setting: mergeRuleSettingFromText(keptSettingsText),
+            taskLivenessSettings:
+              taskLivenessSettingsFromText(keptSettingsText),
+          }
+        : await panelSettingsLive(
+            owner,
+            repo,
+            source,
+            page.sha,
+            page.resolvedRef,
+            live,
+          );
     // The journal is read only for "the task that asked" (item 2), the
     // attention form's gate on a `run-started` line (P6-N011, criterion
     // 4), an open task's quiet badge (P2-N211, criterion 3), or a

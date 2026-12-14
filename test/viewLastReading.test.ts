@@ -8,6 +8,7 @@ import {
   isGithubAllowanceLow,
 } from "../src/planRegister/defaultFetcher.js";
 import { StateStore } from "../src/model/store.js";
+import { SETTINGS_PATH } from "../src/settingsFile.js";
 import { sampleState, stateJson, task } from "./support/states.js";
 import {
   FakeCommitChecks,
@@ -71,11 +72,13 @@ function appOver(
     checks?: FakeCommitChecks;
     pullRequestDetails?: FakePullRequestDetails;
     now?: () => Date;
+    writer?: FakeRepository;
   } = {},
 ) {
   return createApp({
     view: {
       reader: repo,
+      writer: extra.writer,
       now: extra.now ?? (() => NOW),
       checks: extra.checks,
       pullRequestDetails: extra.pullRequestDetails,
@@ -151,6 +154,83 @@ describe("above the threshold (criterion 5)", () => {
     // own — unlike the zero-cost second request below the threshold
     // ("below the threshold, no GitHub call at all" above).
     expect(callsAfterSecond).toBeGreaterThan(callsAfterFirst);
+  });
+});
+
+describe("the node panel's own settings reads (criterion 5 rework, T1273)", () => {
+  // T1269's verification found that the previous rework (T1268) gave
+  // the node panel's own primary read `includeSettings: true`, so it
+  // fetched `orchestration/orchestrator.json` once on every live
+  // request just to populate `read.settingsText` — a fetch the panel
+  // then never used, since above the threshold `read.fromReading` is
+  // false and the panel falls back to `bestEffortMergeRuleSetting`
+  // and `bestEffortTaskLivenessSettings`, each making its own,
+  // separate fetch of the same file. That is one orchestrator.json
+  // read more than the panel ever made before node P2-N294 (two,
+  // never three) on every single visit, above the threshold or cold.
+  it("above the threshold, makes the same two settings reads per visit as before this node, never three", async () => {
+    primeAllowance(0.9);
+    const repo = sampleRepo();
+    const app = appOver(repo, { writer: repo });
+
+    await get(app, `/view/${OWNER}/${REPO}/api/node/P1-N003`);
+    const settingsReadsAfterFirst = repo.readCalls.filter(
+      (c) => c.path === SETTINGS_PATH,
+    ).length;
+    expect(settingsReadsAfterFirst).toBe(2);
+
+    await get(app, `/view/${OWNER}/${REPO}/api/node/P1-N003`);
+    const settingsReadsAfterSecond = repo.readCalls.filter(
+      (c) => c.path === SETTINGS_PATH,
+    ).length;
+    // Above the threshold the panel never reuses a reading, so the
+    // second visit costs its own two reads again, same as the first
+    // — never a third for either visit.
+    expect(settingsReadsAfterSecond).toBe(2 * settingsReadsAfterFirst);
+  });
+
+  it("below the threshold, once a reading is warm, costs no settings read of its own", async () => {
+    primeAllowance(0.1);
+    const repo = sampleRepo();
+    const app = appOver(repo, { writer: repo });
+
+    // Warm the kept reading first, as the tree page would on an open
+    // tab: its own primary read includes settings, so this is the
+    // reading's only orchestrator.json read.
+    await get(app, `/view/${OWNER}/${REPO}`);
+    const settingsReadsAfterWarm = repo.readCalls.filter(
+      (c) => c.path === SETTINGS_PATH,
+    ).length;
+    expect(settingsReadsAfterWarm).toBe(1);
+
+    const { res } = await get(app, `/view/${OWNER}/${REPO}/api/node/P1-N003`);
+    expect(res.status).toBe(200);
+    expect(repo.readCalls.filter((c) => c.path === SETTINGS_PATH).length).toBe(
+      settingsReadsAfterWarm,
+    );
+  });
+
+  it("below the threshold, the panel warms its own reading too, with no tree or node page visited first", async () => {
+    primeAllowance(0.1);
+    const repo = sampleRepo();
+    const app = appOver(repo, { writer: repo });
+
+    // A cold container's first panel visit still costs its own two
+    // settings reads (criterion 7), same as above the threshold, but
+    // the task-liveness read's raw text now warms the kept reading on
+    // the panel's own behalf (T1273): nothing else need ever have
+    // read `orchestration/orchestrator.json` at this SHA first.
+    await get(app, `/view/${OWNER}/${REPO}/api/node/P1-N003`);
+    const settingsReadsAfterFirst = repo.readCalls.filter(
+      (c) => c.path === SETTINGS_PATH,
+    ).length;
+    expect(settingsReadsAfterFirst).toBe(2);
+
+    const { res } = await get(app, `/view/${OWNER}/${REPO}/api/node/P1-N003`);
+    expect(res.status).toBe(200);
+    expect(repo.readCalls.filter((c) => c.path === SETTINGS_PATH).length).toBe(
+      settingsReadsAfterFirst,
+    );
   });
 });
 
