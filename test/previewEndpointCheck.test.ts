@@ -62,9 +62,30 @@ for arg in "$@"; do
 done
 if [ "$is_post" = "true" ]; then
   echo "\${FAKE_IDENTITY_RESPONSE:-}"
-else
-  echo -n "\${FAKE_HEALTH_STATUS:-200}"
+  exit 0
 fi
+url="\${@: -1}"
+case "$url" in
+  */health)
+    echo -n "\${FAKE_HEALTH_STATUS:-200}"
+    ;;
+  *)
+    header_file=""
+    for ((i = 1; i <= $#; i++)); do
+      arg="\${!i}"
+      if [ "$arg" = "-D" ]; then
+        j=$((i + 1))
+        header_file="\${!j}"
+      fi
+    done
+    if [ -n "$header_file" ]; then
+      printf 'HTTP/1.1 %s Found\\r\\nLocation: %s\\r\\n\\r\\n' \\
+        "\${FAKE_ROOT_STATUS:-302}" "\${FAKE_ROOT_LOCATION:-/view}" \\
+        > "$header_file"
+    fi
+    echo -n "\${FAKE_ROOT_STATUS:-302}"
+    ;;
+esac
 `;
 
 function runCheck(env: Record<string, string>) {
@@ -152,5 +173,54 @@ describe("scripts/preview-endpoint-check.sh (node P2-N073)", () => {
     });
     expect(status).not.toBe(0);
     expect(stderr).toContain("answered commit 0000000000000000");
+  });
+
+  it("passes the root check when / answers 302 with Location: /view (node P2-N309)", () => {
+    const { status, stdout } = runCheck({
+      FAKE_IDENTITY_RESPONSE: JSON.stringify({
+        result: {
+          structuredContent: {
+            commit: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+          },
+        },
+      }),
+    });
+    expect(status).toBe(0);
+    expect(stdout).toContain(
+      "/ returned 302 with Location: /view through the API Gateway endpoint",
+    );
+  });
+
+  it("fails when / does not return 302 (node P2-N309)", () => {
+    const { status, stderr } = runCheck({
+      FAKE_IDENTITY_RESPONSE: JSON.stringify({
+        result: {
+          structuredContent: {
+            commit: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+          },
+        },
+      }),
+      FAKE_ROOT_STATUS: "200",
+    });
+    expect(status).not.toBe(0);
+    expect(stderr).toContain("GET");
+    expect(stderr).toContain("returned 200, expected 302");
+  });
+
+  it("fails when / returns 302 but Location is not /view (node P2-N309)", () => {
+    const { status, stderr } = runCheck({
+      FAKE_IDENTITY_RESPONSE: JSON.stringify({
+        result: {
+          structuredContent: {
+            commit: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+          },
+        },
+      }),
+      FAKE_ROOT_LOCATION: "https://orchestrator.collab-build.net/view",
+    });
+    expect(status).not.toBe(0);
+    expect(stderr).toContain(
+      "Location: https://orchestrator.collab-build.net/view, expected /view",
+    );
   });
 });
