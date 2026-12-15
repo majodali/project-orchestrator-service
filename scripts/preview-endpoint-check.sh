@@ -62,16 +62,16 @@ if [ -n "${GITHUB_ACTIONS:-}" ]; then
 fi
 
 echo
-echo "== Check 1/2: GET ${BASE_URL}/health returns 200 =="
+echo "== Check 1/3: GET ${BASE_URL}/health returns 200 =="
 HEALTH_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "${BASE_URL}/health")"
 if [ "$HEALTH_STATUS" != "200" ]; then
-  echo "FAILURE (check 1/2, /health): GET ${BASE_URL}/health returned ${HEALTH_STATUS}, expected 200." >&2
+  echo "FAILURE (check 1/3, /health): GET ${BASE_URL}/health returned ${HEALTH_STATUS}, expected 200." >&2
   exit 1
 fi
 echo "OK — /health returned 200 through the API Gateway endpoint."
 
 echo
-echo "== Check 2/2: /mcp/${MCP_PROJECT} answers service_identity at ${EXPECTED_COMMIT} =="
+echo "== Check 2/3: /mcp/${MCP_PROJECT} answers service_identity at ${EXPECTED_COMMIT} =="
 IDENTITY_RESPONSE="$(curl -sS -X POST "${BASE_URL}/mcp/${MCP_PROJECT}" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
@@ -89,15 +89,32 @@ ACTUAL_COMMIT="$(IDENTITY_JSON="$IDENTITY_RESPONSE" EXPECTED="$EXPECTED_COMMIT" 
   if (typeof content.commit === "string") process.stdout.write(content.commit);
 ')"
 if [ -z "$ACTUAL_COMMIT" ]; then
-  echo "FAILURE (check 2/2, service_identity): no commit in the response." >&2
+  echo "FAILURE (check 2/3, service_identity): no commit in the response." >&2
   echo "Full response: ${IDENTITY_RESPONSE}" >&2
   exit 1
 fi
 if [ "$ACTUAL_COMMIT" != "$EXPECTED_COMMIT" ]; then
-  echo "FAILURE (check 2/2, service_identity): answered commit ${ACTUAL_COMMIT}, expected ${EXPECTED_COMMIT}." >&2
+  echo "FAILURE (check 2/3, service_identity): answered commit ${ACTUAL_COMMIT}, expected ${EXPECTED_COMMIT}." >&2
   exit 1
 fi
 echo "OK — /mcp/${MCP_PROJECT} answered service_identity at commit ${ACTUAL_COMMIT}."
 
 echo
-echo "== Preview endpoint check passed: both checks OK against ${BASE_URL} =="
+echo "== Check 3/3: GET ${BASE_URL}/ returns 302 with Location: /view =="
+ROOT_HEADERS="$(mktemp)"
+ROOT_STATUS="$(curl -sS -o /dev/null -D "$ROOT_HEADERS" -w '%{http_code}' "${BASE_URL}/")"
+if [ "$ROOT_STATUS" != "302" ]; then
+  echo "FAILURE (check 3/3, /): GET ${BASE_URL}/ returned ${ROOT_STATUS}, expected 302." >&2
+  rm -f "$ROOT_HEADERS"
+  exit 1
+fi
+ROOT_LOCATION="$(grep -i '^location:' "$ROOT_HEADERS" | tail -n1 | sed -E 's/^[Ll]ocation:[[:space:]]*//' | tr -d '\r\n')"
+rm -f "$ROOT_HEADERS"
+if [ "$ROOT_LOCATION" != "/view" ]; then
+  echo "FAILURE (check 3/3, /): GET ${BASE_URL}/ answered Location: ${ROOT_LOCATION}, expected /view." >&2
+  exit 1
+fi
+echo "OK — / returned 302 with Location: /view through the API Gateway endpoint."
+
+echo
+echo "== Preview endpoint check passed: all three checks OK against ${BASE_URL} =="
