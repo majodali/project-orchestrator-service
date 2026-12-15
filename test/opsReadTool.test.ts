@@ -22,7 +22,7 @@ const ORIGINAL_ENV = { ...process.env };
 function fakeLogClient(events: readonly RawLogEvent[]): LogEventsClient {
   return {
     async filterLogEvents() {
-      return events;
+      return { events };
     },
   };
 }
