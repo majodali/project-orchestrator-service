@@ -268,7 +268,11 @@ describe("the round trips the owner's click causes, by part", () => {
     // time, for an open task's deadline row, P2-N272); this test gives
     // no `checks` client, so the page's own extra read of the
     // commit's check status (one more real call in production,
-    // src/view/routes.ts's `checksOf`) does not run here.
+    // src/view/routes.ts's `checksOf`) does not run here. Node
+    // P2-N294 reuses this page's own settings read only when the page
+    // is answered from the kept reading below the threshold
+    // (`read.fromReading`); this request primes no allowance, so it
+    // is not, and the page costs what it always did.
     expect({
       resolve: after.resolve - before.resolve,
       read: after.read - before.read,
