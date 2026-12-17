@@ -42,7 +42,7 @@ function appOver(repo: FakeRepository, view: Partial<ViewOptions> = {}) {
 function fakeLogEventsClient(events: readonly RawLogEvent[]): LogEventsClient {
   return {
     async filterLogEvents() {
-      return events;
+      return { events };
     },
   };
 }

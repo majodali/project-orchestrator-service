@@ -490,24 +490,12 @@ export function liveWatchesSection(watches: readonly LiveWatch[]): string {
   ].join("\n");
 }
 
-const MINUTE_MS = 60_000;
-const HOUR_MS = 3_600_000;
-const DAY_MS = 86_400_000;
-
-/** How long ago `sinceIso` was, as of `nowIso`, in the coarsest unit
- * that reads as at least one: minutes under an hour, hours under a
- * day, days otherwise (nodePanel.ts's own criterion 3, now shared
- * with nodePage.ts's deadline row, P2-N272). */
-export function elapsedSince(sinceIso: string, nowIso: string): string {
-  const ms = Math.max(0, Date.parse(nowIso) - Date.parse(sinceIso));
-  const [n, unit] =
-    ms < HOUR_MS
-      ? [Math.max(1, Math.round(ms / MINUTE_MS)), "minute"]
-      : ms < DAY_MS
-        ? [Math.max(1, Math.round(ms / HOUR_MS)), "hour"]
-        : [Math.max(1, Math.round(ms / DAY_MS)), "day"];
-  return `${n} ${unit}${n === 1 ? "" : "s"}`;
-}
+// `elapsedSince` moved to ./html.ts (node P2-N294): `pageHeader`'s own
+// reading-age line needs it too, and html.ts is the module this one
+// already imports from, so the function lives where both can reach it
+// with no new circular import. Re-exported here unchanged so neither
+// caller below has to change its own import path.
+export { elapsedSince } from "./html.js";
 
 /** One of a node's pull requests, as the panel shows it and the
  * `accept-review` action warns from it (P5-N036): built in

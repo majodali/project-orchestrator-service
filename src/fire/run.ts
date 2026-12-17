@@ -37,6 +37,7 @@ import type { Decision, State, Step } from "../model/schema.js";
 import type { StateStore } from "../model/store.js";
 import type { RunEndedLine, RunStartedLine } from "../model/runLedger.js";
 import { recordServiceError } from "../model/writeLog.js";
+import { parseStepOfferedLines } from "../model/measuresLedger.js";
 import type { CheckRunsReader } from "../planRegister/commitChecks.js";
 import {
   getDefaultCommitChecks,
@@ -430,6 +431,7 @@ export async function runFireCheck(
       now,
       runStarted,
       runEnded,
+      journalText,
     );
   }
   return { sha: read.sha, state, journalText };
@@ -442,6 +444,26 @@ export async function runFireCheck(
 export type FireAttemptOutcome =
   "fired-session" | "fire-429" | "fired-no-session";
 
+/** How long `nodeId`/`step` had stood offered, whole seconds, to
+ * `now` (node P2-N293, criterion 8): the last matching `step-offered`
+ * line in `journalText`, or `undefined` when there is none (`null`
+ * `journalText`, or no matching line — an earlier month's own line,
+ * say). */
+function offeredForSecondsAt(
+  journalText: string | null,
+  nodeId: string,
+  step: Step,
+  now: Date,
+): number | undefined {
+  if (journalText === null) return undefined;
+  const offered = parseStepOfferedLines(journalText).filter(
+    (line) => line.node === nodeId && line.step === step,
+  );
+  if (offered.length === 0) return undefined;
+  const last = offered[offered.length - 1]!;
+  return Math.round((now.getTime() - Date.parse(last.ts)) / 1000);
+}
+
 /**
  * Runs one fire attempt start to finish: the `fired` line, the
  * endpoint call, and whichever of `fired-session`, `fire-429` or
@@ -451,6 +473,14 @@ export type FireAttemptOutcome =
  * the same sequence for one attempt the owner chose by hand, bypassing
  * `decideFires`' bare-attempt policy entirely (the owner's retry is
  * never a bare attempt to count).
+ *
+ * `journalText` is what `runFireCheck` already read for its own
+ * decision (node P2-N293, criterion 8, specification §6): costs no
+ * extra call there, so `offeredForSeconds` is written for every fire
+ * that loop makes, a tick's own included. `runFireAgain`'s own direct
+ * call passes none — the owner's manual retry reads no journal of its
+ * own — so its `fired` line simply omits the field, which
+ * `parseJournal` already accepts.
  */
 export async function executeFireAttempt(
   store: StateStore,
@@ -461,6 +491,7 @@ export async function executeFireAttempt(
   now: Date,
   runStarted: RunStartedLine[],
   runEnded: readonly RunEndedLine[],
+  journalText: string | null = null,
 ): Promise<FireAttemptOutcome> {
   // The run starts lazily, at the first fire under its budgeted
   // node (P6-N010, criterion 8): a no-op under no budget, or once
@@ -477,6 +508,12 @@ export async function executeFireAttempt(
   // two loses a fire rather than risking a second one for the same
   // attempt.
   const firedTs = isoNoMillis(now);
+  const offeredForSeconds = offeredForSecondsAt(
+    journalText,
+    attempt.node.id,
+    attempt.step,
+    now,
+  );
   await store.appendJournalLine(`fire ${attempt.node.id} ${attempt.step}`, () =>
     JSON.stringify({
       ts: firedTs,
@@ -485,6 +522,7 @@ export async function executeFireAttempt(
       step: attempt.step,
       task: attempt.ref.trig,
       session: trigger.session,
+      offeredForSeconds,
     }),
   );
   let response: Awaited<ReturnType<typeof runtime.fire>> | undefined;

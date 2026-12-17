@@ -33,6 +33,10 @@ import type {
   PullRequestDetailsAnswer,
   UnreadablePullRequest,
 } from "../../src/planRegister/pullRequestDetails.js";
+import type {
+  CheckSummary,
+  CommitChecks,
+} from "../../src/planRegister/commitChecks.js";
 import { PreviewDispatchError } from "../../src/planRegister/previewDispatch.js";
 import type { PreviewDispatch } from "../../src/planRegister/previewDispatch.js";
 import { ToolRunError } from "../../src/planRegister/toolRunClient.js";
@@ -355,6 +359,10 @@ export class FakePullRequests implements PullRequests {
 export class FakePullRequestDetails implements PullRequestDetails {
   readonly details = new Map<string, Partial<PullRequestDetail>>();
   readonly failures = new Map<string, string>();
+  /** Every `describe` call's own `refs`, oldest first (node P2-N294):
+   * a test asserts this stays empty to show a reading answered a
+   * node panel with no GitHub call of its own. */
+  readonly describeCalls: (readonly string[])[] = [];
 
   set(ref: string, detail: Partial<PullRequestDetail>): void {
     this.details.set(ref, detail);
@@ -365,6 +373,7 @@ export class FakePullRequestDetails implements PullRequestDetails {
   }
 
   async describe(refs: readonly string[]): Promise<PullRequestDetailsAnswer> {
+    this.describeCalls.push(refs);
     const readable: PullRequestDetail[] = [];
     const unreadable: UnreadablePullRequest[] = [];
     for (const ref of refs) {
@@ -398,6 +407,30 @@ export class FakePullRequestDetails implements PullRequestDetails {
  * A fake preview dispatcher (P2-N074): records every call; `failNext`
  * makes the next one throw, as a real dispatch failure would.
  */
+/**
+ * A fake commit-check reader (node P2-N294): `set` names what one SHA
+ * answers; a SHA named by neither reads as "none ran". Records every
+ * call's own SHA, oldest first, so a test can assert the kept reading
+ * answered a page with no new call.
+ */
+export class FakeCommitChecks implements CommitChecks {
+  readonly summaries = new Map<string, CheckSummary>();
+  readonly calls: string[] = [];
+
+  set(sha: string, summary: CheckSummary): void {
+    this.summaries.set(sha, summary);
+  }
+
+  async summary(
+    _owner: string,
+    _repo: string,
+    sha: string,
+  ): Promise<CheckSummary> {
+    this.calls.push(sha);
+    return this.summaries.get(sha) ?? { state: "none", failing: [] };
+  }
+}
+
 export class FakePreviewDispatch implements PreviewDispatch {
   readonly calls: Array<{
     owner: string;

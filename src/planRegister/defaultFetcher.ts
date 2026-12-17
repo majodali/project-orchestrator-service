@@ -61,6 +61,15 @@ export { GithubAppInstallationNotFoundError };
  * themselves rather than the checks that follow them. */
 export const LOW_ALLOWANCE_SHARE = 0.1;
 
+/** The share of the allowance below which the web view answers a live
+ * page's plan and pull-request check state from its last reading
+ * instead of a fresh GitHub call (node P2-N294): a quarter, above
+ * `LOW_ALLOWANCE_SHARE`'s tenth, so the view steps back before the
+ * after-commit checks do (node P2-N179, criterion 3 — the view's
+ * background reads go first). Read the same way, through
+ * `isGithubAllowanceLow(VIEW_LOW_ALLOWANCE_SHARE)`. */
+export const VIEW_LOW_ALLOWANCE_SHARE = 0.25;
+
 /** One tracker for every call the clients below make (never the App-JWT
  * token-minting call of githubAppAuth.ts, a different bucket): a
  * module singleton, the same lifetime as the token and client caches

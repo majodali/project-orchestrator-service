@@ -12,7 +12,7 @@ import {
   FilterLogEventsCommand,
 } from "@aws-sdk/client-cloudwatch-logs";
 
-import type { LogEventsClient, RawLogEvent } from "./killedRequests.js";
+import type { LogEventsClient, LogEventsPage } from "./killedRequests.js";
 
 export class CloudWatchLogEventsClient implements LogEventsClient {
   private readonly client: CloudWatchLogsClient;
@@ -28,7 +28,8 @@ export class CloudWatchLogEventsClient implements LogEventsClient {
     endTime: number;
     limit: number;
     abortSignal: AbortSignal;
-  }): Promise<readonly RawLogEvent[]> {
+    nextToken?: string;
+  }): Promise<LogEventsPage> {
     const res = await this.client.send(
       new FilterLogEventsCommand({
         logGroupName: args.logGroupName,
@@ -36,9 +37,10 @@ export class CloudWatchLogEventsClient implements LogEventsClient {
         startTime: args.startTime,
         endTime: args.endTime,
         limit: args.limit,
+        nextToken: args.nextToken,
       }),
       { abortSignal: args.abortSignal },
     );
-    return res.events ?? [];
+    return { events: res.events ?? [], nextToken: res.nextToken };
   }
 }

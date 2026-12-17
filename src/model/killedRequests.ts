@@ -33,6 +33,14 @@ export interface RawLogEvent {
   readonly logStreamName?: string;
 }
 
+/** One page of `FilterLogEvents`: its events, and the token to pass
+ * back for the next page — absent once the call's own window has no
+ * more to answer (node P2-N308, specification §3, "the seam"). */
+export interface LogEventsPage {
+  readonly events: readonly RawLogEvent[];
+  readonly nextToken?: string;
+}
+
 export interface LogEventsClient {
   filterLogEvents(args: {
     logGroupName: string;
@@ -41,7 +49,10 @@ export interface LogEventsClient {
     endTime: number;
     limit: number;
     abortSignal: AbortSignal;
-  }): Promise<readonly RawLogEvent[]>;
+    /** The previous call's own `nextToken`, to page within the same
+     * call's window; absent on a call's first page. */
+    nextToken?: string;
+  }): Promise<LogEventsPage>;
 }
 
 /** The `timeouts` pattern (specification §7's table): matches either
@@ -137,7 +148,10 @@ export async function readKilledRequests(
   const timer = setTimeout(() => controller.abort(), budgetMs);
   try {
     const endTime = now();
-    const events = await client.filterLogEvents({
+    // One call, its `nextToken` ignored (node P2-N308, specification
+    // §3's "the seam": this read's own single-call shape is
+    // unchanged, D767's default).
+    const page = await client.filterLogEvents({
       logGroupName,
       filterPattern: TIMEOUTS_FILTER_PATTERN,
       startTime: endTime - WINDOW_MS,
@@ -145,7 +159,7 @@ export async function readKilledRequests(
       limit: EVENTS_CAP,
       abortSignal: controller.signal,
     });
-    return { ok: true, entries: buildEntries(events) };
+    return { ok: true, entries: buildEntries(page.events) };
   } catch (err) {
     if (isAbort(err)) return { ok: false, reason: "out-of-budget" };
     if (isAccessDenied(err)) return { ok: false, reason: "no-permission" };
