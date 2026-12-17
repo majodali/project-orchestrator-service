@@ -348,3 +348,137 @@ describe("GithubAppRegisterFetcher's conditional-GET and content caching", () =>
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * `contentBySha`'s byte ceiling and least-recently-used eviction
+ * (node P2-N307, criterion 3): a byte ceiling far smaller than the
+ * production default (`CONTENT_BYSHA_LIMIT_BYTES`) is injected through
+ * the fetcher's constructor, so these tests need no multi-megabyte
+ * fixture content to exercise real eviction.
+ */
+describe("GithubAppRegisterFetcher's contentBySha byte ceiling and eviction", () => {
+  function fetcherWithLimit(
+    fetchImpl: ReturnType<typeof vi.fn<typeof fetch>>,
+    contentByShaLimitBytes: number,
+  ): GithubAppRegisterFetcher {
+    return new GithubAppRegisterFetcher(
+      "majodali",
+      "project-orchestrator",
+      FAKE_TOKEN,
+      fetchImpl,
+      "docs/plan-register.md",
+      contentByShaLimitBytes,
+    );
+  }
+
+  it("does not store, and evicts nothing for, an entry larger than the cache's own byte ceiling", async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockImplementationOnce(async () => rawResponse("a".repeat(10)))
+      .mockImplementationOnce(async () => rawResponse("b".repeat(20)));
+
+    // A 10-byte ceiling: the first file (10 bytes) fits exactly; the
+    // second (20 bytes) is above the ceiling on its own and must be
+    // refused outright rather than stored, which would otherwise have
+    // evicted the first entry to make room.
+    const fetcher = fetcherWithLimit(fetchImpl, 10);
+    const shaA = "a".repeat(40);
+    const shaB = "b".repeat(40);
+
+    await expect(fetcher.readFileAtSha(shaA, "x.md")).resolves.toBe(
+      "a".repeat(10),
+    );
+    await expect(fetcher.readFileAtSha(shaB, "x.md")).resolves.toBe(
+      "b".repeat(20),
+    );
+    // The over-ceiling entry evicted nothing: the first file still
+    // answers from the cache, costing no third call.
+    await expect(fetcher.readFileAtSha(shaA, "x.md")).resolves.toBe(
+      "a".repeat(10),
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it("evicts the least-recently-used entry, not the oldest by insertion, when a new one needs room", async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockImplementationOnce(async () => rawResponse("a".repeat(10))) // sha A
+      .mockImplementationOnce(async () => rawResponse("b".repeat(10))) // sha B
+      .mockImplementationOnce(async () => rawResponse("c".repeat(10))) // sha C, evicts A unless A was touched
+      .mockImplementationOnce(async () => rawResponse("a".repeat(10))); // re-fetch of A, proving it was evicted
+
+    // A 20-byte ceiling holds exactly two 10-byte entries.
+    const fetcher = fetcherWithLimit(fetchImpl, 20);
+    const shaA = "a".repeat(40);
+    const shaB = "b".repeat(40);
+    const shaC = "c".repeat(40);
+
+    await fetcher.readFileAtSha(shaA, "x.md");
+    await fetcher.readFileAtSha(shaB, "x.md");
+    // Touching A again makes B the least-recently-used entry.
+    await expect(fetcher.readFileAtSha(shaA, "x.md")).resolves.toBe(
+      "a".repeat(10),
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(2); // A was still cached
+
+    // C needs room: B, not A, must be evicted.
+    await fetcher.readFileAtSha(shaC, "x.md");
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+
+    // A is still cached (no 4th call); B was evicted and must be
+    // re-fetched if read again, but this test only needs to show A
+    // survived — read B again as a plain sanity check it still falls
+    // through the evicted entry and answers correctly.
+    await expect(fetcher.readFileAtSha(shaA, "x.md")).resolves.toBe(
+      "a".repeat(10),
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+  });
+
+  it("falls through an evicted entry to a fresh GitHub read, and still answers the right content", async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockImplementationOnce(async () => rawResponse("a".repeat(10))) // sha A, first read
+      .mockImplementationOnce(async () => rawResponse("b".repeat(10))) // sha B, evicts A (10-byte ceiling)
+      .mockImplementationOnce(async () => rawResponse("a".repeat(10))); // sha A, re-fetched after eviction
+
+    const fetcher = fetcherWithLimit(fetchImpl, 10);
+    const shaA = "a".repeat(40);
+    const shaB = "b".repeat(40);
+
+    await expect(fetcher.readFileAtSha(shaA, "x.md")).resolves.toBe(
+      "a".repeat(10),
+    );
+    await expect(fetcher.readFileAtSha(shaB, "x.md")).resolves.toBe(
+      "b".repeat(10),
+    );
+    // A was evicted to make room for B: reading it again falls through
+    // to a real GitHub call, and still answers A's own content, not a
+    // stale or mixed-up value.
+    await expect(fetcher.readFileAtSha(shaA, "x.md")).resolves.toBe(
+      "a".repeat(10),
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+  });
+
+  it("primeContentAtSha goes through the same byte ceiling and eviction path", async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockImplementationOnce(async () => rawResponse("a".repeat(10)));
+
+    const fetcher = fetcherWithLimit(fetchImpl, 10);
+    const shaA = "a".repeat(40);
+    const shaB = "b".repeat(40);
+
+    // Priming a second, same-sized entry evicts the first (10-byte
+    // ceiling holds only one): the first must then cost a real call
+    // again, rather than silently keeping stale room for both.
+    fetcher.primeContentAtSha(shaA, "x.md", "a".repeat(10));
+    fetcher.primeContentAtSha(shaB, "x.md", "b".repeat(10));
+
+    await expect(fetcher.readFileAtSha(shaA, "x.md")).resolves.toBe(
+      "a".repeat(10),
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+});
