@@ -930,6 +930,12 @@ export const decisionSchema = z.object({
    * `replaces` closes (P2-N129): it no longer governs, and this names
    * the one that does. Null, or absent before this field existed. */
   replacedBy: decisionId.nullable().optional(),
+  /** The standing decision this close rested on, cited in place of a
+   * task or `ownerInstruction` (`approvedBy`, P2-N300): null, or
+   * absent on a decision closed before this field existed. Written
+   * only by `decision_close`, and never after — a closed decision is
+   * never edited. */
+  approvedBy: decisionId.nullable().optional(),
   /** A parked decision (docs/process/runs.md) is kept in the plan but
    * stops no step (P6-N010, F1): absent or false means gating, the
    * ordinary kind. Written only when true, by `decision_open` or an

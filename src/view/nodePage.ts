@@ -157,7 +157,10 @@ function decisionRow(
   const replaces = d.replaces
     ? `<br><span class="note" data-replaces>replaces <a href="#${escapeHtml(d.replaces)}">${escapeHtml(d.replaces)}</a></span>`
     : "";
-  return `<li id="${escapeHtml(d.id)}" data-decision="${escapeHtml(d.id)}"><span class="id">${escapeHtml(d.id)}</span> ${richSpan(d.question)}<br>${status}${d.rationale ? `<br>${richSpan(d.rationale, "note")}` : ""}${answeredBy}${ownerWords}${replaces}${replacedBy}${source}${decisionRerunForms(d, failedWatches, owner, repo)}${decisionForm(d, owner, repo)}${decisionNoticeForm(d, owner, repo)}</li>`;
+  const approvedBy = d.approvedBy
+    ? `<br><span class="note" data-approved-by>closed under <a href="#${escapeHtml(d.approvedBy)}">${escapeHtml(d.approvedBy)}</a></span>`
+    : "";
+  return `<li id="${escapeHtml(d.id)}" data-decision="${escapeHtml(d.id)}"><span class="id">${escapeHtml(d.id)}</span> ${richSpan(d.question)}<br>${status}${d.rationale ? `<br>${richSpan(d.rationale, "note")}` : ""}${answeredBy}${ownerWords}${approvedBy}${replaces}${replacedBy}${source}${decisionRerunForms(d, failedWatches, owner, repo)}${decisionForm(d, owner, repo)}${decisionNoticeForm(d, owner, repo)}</li>`;
 }
 
 function decisionsSection(
