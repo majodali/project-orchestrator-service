@@ -65,11 +65,15 @@ const DEFAULT_LOG_LIMIT = 50;
 const EVENT_CHAR_CAP = 200;
 /** §8's "characters in the answer" cap. */
 const ANSWER_CHAR_CAP = 40_000;
-/** §8's "milliseconds on AWS calls" cap, the same one
- * `./killedRequests.ts` and `./stackInfo.ts` apply to their own
- * calls — now spent by one answer's calls together (node P2-N308,
- * specification §3, "The budget"), D766's default. */
-const AWS_CALL_CAP_MS = 3000;
+/** §8's "milliseconds on AWS calls" cap, raised for `service_ops_read`
+ * alone: the window walk (node P2-N308, specification §3, "The
+ * budget") spends it by one answer's calls together, so §8's original
+ * 3,000 ms — kept unchanged by `./killedRequests.ts` and
+ * `./stackInfo.ts` for their own single calls — leaves little room
+ * for a multi-slice walk to cover a `24h` window. D766 (2026-12-17)
+ * raises this one to 10,000 ms, the errors page's render left at
+ * 3,000 ms. */
+const AWS_CALL_CAP_MS = 10_000;
 /** The window slice a `log` or `request` read walks newest first
  * (node P2-N308, specification §3). A `1h` window is exactly one
  * slice, so today's single-call bounds still hold for it. */
