@@ -51,7 +51,15 @@ import { createPostCommitChecks } from "../model/postCommitChecks.js";
  * ms worst case, rounded up, plus 1,000 ms): this run's own batching
  * and call cuts should lower that worst case well below it, but no
  * post-cut measurement exists yet to tighten the figure against (this
- * node's own asks at close). */
+ * node's own asks at close).
+ *
+ * Still kept at 13,000 ms by P2-N307 (criterion c7), for the same
+ * reason: that node's criterion c6, the measured hour under load that
+ * would give this figure's own commit durations to re-derive from,
+ * reads against a deployment carrying P2-N307's own change, which
+ * exists only once that node's pull request merges; no such window
+ * exists yet at this close either. Left for whichever later
+ * measurement first has one. */
 export const CHECKS_RUN_MARGIN_MS = 13000;
 
 /** The queue's own redrive policy (template.yaml): the fifth receive

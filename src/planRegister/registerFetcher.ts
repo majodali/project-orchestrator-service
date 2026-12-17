@@ -156,10 +156,79 @@ interface ConditionalResult {
 }
 
 /** At most this many entries of each bounded, per-instance cache below
- * before the oldest are dropped — the same bound `commitChecks.ts`'s
- * `finished` cache uses, so neither grows without limit across a warm
- * container's life. */
+ * before the least-recently-used are evicted — the same bound
+ * `commitChecks.ts`'s `finished` cache uses, so neither grows without
+ * limit across a warm container's life. Entry count alone does not
+ * bound `contentBySha`'s memory (node P2-N307, criterion 3): see
+ * `CONTENT_BYSHA_LIMIT_BYTES` below. */
 const CACHE_LIMIT = 200;
+
+/** `contentBySha`'s own byte ceiling (node P2-N307, criterion 3):
+ * about eleven commits' working set at today's file sizes — one
+ * `orchestration/state.json` (4 MB) plus one journal month (7 MB) —
+ * inside the function's 1,024 MB `MemorySize` with room left for the
+ * parsed state and its renderings. No other basis is named; a
+ * different figure would need one stated here. */
+export const CONTENT_BYSHA_LIMIT_BYTES = 128 * 1024 * 1024;
+
+/** `conditional`'s own byte ceiling (node P2-N307, criterion 3): its
+ * two URLs (the default-branch read and `commits/{ref}`) each answer
+ * a few KB, so 200 entries sits on the order of one megabyte — this
+ * cache is bounded by bytes for the same discipline `contentBySha`
+ * gets, not because it is itself a cause of the ceiling being
+ * reached. */
+export const CONDITIONAL_LIMIT_BYTES = 8 * 1024 * 1024;
+
+/**
+ * A cache bounded by entry count and by total bytes, whichever binds
+ * first, evicting least-recently-used entries until a new one fits
+ * rather than clearing itself whole (node P2-N307, criterion 3): a
+ * `get` that hits refreshes that entry's recency. An entry larger
+ * than the cache's own byte ceiling is refused outright and evicts
+ * nothing — one oversized file must never be able to empty the cache
+ * on its way in.
+ */
+class BoundedCache<V> {
+  private readonly entries = new Map<string, V>();
+  private totalBytes = 0;
+
+  constructor(
+    private readonly maxEntries: number,
+    private readonly maxBytes: number,
+    private readonly sizeOf: (value: V) => number,
+  ) {}
+
+  get(key: string): V | undefined {
+    const value = this.entries.get(key);
+    if (value === undefined) return undefined;
+    // Delete-then-reinsert moves this key to the Map's end, which the
+    // eviction loop below reads as "most recently used".
+    this.entries.delete(key);
+    this.entries.set(key, value);
+    return value;
+  }
+
+  set(key: string, value: V): void {
+    const size = this.sizeOf(value);
+    if (size > this.maxBytes) return;
+    const existing = this.entries.get(key);
+    if (existing !== undefined) {
+      this.totalBytes -= this.sizeOf(existing);
+      this.entries.delete(key);
+    }
+    while (
+      this.entries.size > 0 &&
+      (this.totalBytes + size > this.maxBytes ||
+        this.entries.size >= this.maxEntries)
+    ) {
+      const oldestKey = this.entries.keys().next().value as string;
+      this.totalBytes -= this.sizeOf(this.entries.get(oldestKey)!);
+      this.entries.delete(oldestKey);
+    }
+    this.entries.set(key, value);
+    this.totalBytes += size;
+  }
+}
 
 export class GithubAppRegisterFetcher implements RegisterFetcher, CommitReader {
   readonly owner: string;
@@ -171,7 +240,7 @@ export class GithubAppRegisterFetcher implements RegisterFetcher, CommitReader {
   /** The default-branch and ref-to-commit answers' ETags (node
    * P2-N179, criterion 2, "conditional requests with ETags"): each
    * read's URL is already unique per ref, so one map covers both. */
-  private readonly conditional = new Map<string, ConditionalEntry>();
+  private readonly conditional: BoundedCache<ConditionalEntry>;
 
   /** A file's content at one commit, by `owner/repo/sha/path`: never
    * invalidated, because content pinned to a commit SHA never changes
@@ -179,7 +248,7 @@ export class GithubAppRegisterFetcher implements RegisterFetcher, CommitReader {
    * invocation" — the fire, merge-watch and triager checks that run
    * after a write otherwise each re-read the same state file and
    * settings file at the same just-written commit). */
-  private readonly contentBySha = new Map<string, string>();
+  private readonly contentBySha: BoundedCache<string>;
 
   constructor(
     owner: string,
@@ -187,12 +256,24 @@ export class GithubAppRegisterFetcher implements RegisterFetcher, CommitReader {
     getInstallationToken: () => Promise<string>,
     fetchImpl: typeof fetch = fetch,
     path: string = DEFAULT_PATH,
+    contentByShaLimitBytes: number = CONTENT_BYSHA_LIMIT_BYTES,
+    conditionalLimitBytes: number = CONDITIONAL_LIMIT_BYTES,
   ) {
     this.owner = owner;
     this.repo = repo;
     this.getInstallationToken = getInstallationToken;
     this.fetchImpl = fetchImpl;
     this.path = path;
+    this.contentBySha = new BoundedCache<string>(
+      CACHE_LIMIT,
+      contentByShaLimitBytes,
+      (text) => Buffer.byteLength(text, "utf8"),
+    );
+    this.conditional = new BoundedCache<ConditionalEntry>(
+      CACHE_LIMIT,
+      conditionalLimitBytes,
+      (entry) => Buffer.byteLength(entry.bodyText, "utf8"),
+    );
   }
 
   /** `GET url` with headers, conditional on a prior answer's ETag when
@@ -215,7 +296,6 @@ export class GithubAppRegisterFetcher implements RegisterFetcher, CommitReader {
     const etag = safeHeader(res, "etag");
     const bodyText = await fullText(res);
     if (res.ok && etag !== null) {
-      if (this.conditional.size >= CACHE_LIMIT) this.conditional.clear();
       this.conditional.set(url, { etag, bodyText });
     }
     return { ok: res.ok, status: res.status, bodyText };
@@ -422,7 +502,6 @@ export class GithubAppRegisterFetcher implements RegisterFetcher, CommitReader {
    * first. */
   primeContentAtSha(sha: string, path: string, content: string): void {
     const contentKey = `${this.owner}/${this.repo}/${sha}/${path}`;
-    if (this.contentBySha.size >= CACHE_LIMIT) this.contentBySha.clear();
     this.contentBySha.set(contentKey, content);
   }
 }
