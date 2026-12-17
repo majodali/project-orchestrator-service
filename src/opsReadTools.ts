@@ -46,12 +46,15 @@ const inputSchema = z
       .optional()
       .describe(
         'Required for subject "log": one of "timeouts", "errors", "writes", ' +
-          '"slow-writes", "reports" — a named filter, never free text.',
+          '"slow-writes", "reports", "github-calls" — a named filter, never ' +
+          "free text.",
       ),
     window: z
       .unknown()
       .optional()
-      .describe('Subject "log" only: "1h", "6h" or "24h"; default "24h".'),
+      .describe(
+        'Subjects "log" and "request" only: "1h", "6h" or "24h"; default "24h".',
+      ),
     limit: z
       .unknown()
       .optional()
