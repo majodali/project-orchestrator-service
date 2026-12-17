@@ -91,7 +91,7 @@ export function registerOpsReadTools(
         "Writes nothing, and no session holds an AWS credential — the " +
         "function's own execution role makes the call. Bounded by fixed " +
         "caps (200 events, 200 characters an event, 40,000 in an answer, " +
-        "3,000 ms or the request's own remaining budget, 24 hours back) " +
+        "10,000 ms or the request's own remaining budget, 24 hours back) " +
         "and an allowlist of shapes with a masking table, so nothing it " +
         "answers ever carries a secret value, a token, file content or " +
         "the account number.",
