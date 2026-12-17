@@ -161,6 +161,56 @@ describe("runFireCheck", () => {
     });
   });
 
+  it("writes offeredForSeconds from the journal's own step-offered line, and omits it when there is none (node P2-N293, criterion 8)", async () => {
+    const repo = repoWith(baseState(), ENABLED_SETTINGS);
+    repo.setFile(
+      SHA_A,
+      journalPathFor(NOW),
+      JSON.stringify({
+        ts: new Date(NOW.getTime() - 600_000).toISOString(),
+        event: "step-offered",
+        node: "P2-N001",
+        step: "execute",
+      }),
+    );
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+    });
+    await runFireCheck(
+      store,
+      fakeRuntime(repo, async () => OK_RESPONSE),
+      { session: "session_x" },
+    );
+    const { fired } = parseJournal(journalAt(repo));
+    expect(fired).toHaveLength(1);
+    expect(fired[0]?.offeredForSeconds).toBe(600);
+  });
+
+  it("omits offeredForSeconds when the journal at head carries no matching step-offered line", async () => {
+    const repo = repoWith(baseState(), ENABLED_SETTINGS);
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+    });
+    await runFireCheck(
+      store,
+      fakeRuntime(repo, async () => OK_RESPONSE),
+      { session: "session_x" },
+    );
+    const { fired } = parseJournal(journalAt(repo));
+    expect(fired).toHaveLength(1);
+    expect(fired[0]?.offeredForSeconds).toBeUndefined();
+    const firedLine = journalAt(repo)
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .find((line) => line.event === "fired");
+    expect(firedLine).not.toHaveProperty("offeredForSeconds");
+  });
+
   it("fires with text naming the node, the step and the step's repository, and no commit (P2-N145)", async () => {
     const repo = repoWith(baseState(), ENABLED_SETTINGS);
     const store = new StateStore({

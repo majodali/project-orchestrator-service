@@ -17,6 +17,15 @@ export interface FiredLine {
    * was given. Never the session the fire goes on to create: this
    * line is written before that session exists (criterion 2). */
   readonly session: string | null;
+  /** How long the node and step had stood offered, whole seconds,
+   * from the last matching `step-offered` line in the journal at head
+   * to this fire (node P2-N293, criterion 8) — a tick's own fire
+   * above all, so this class of standstill is countable afterwards.
+   * Absent on a fire the journal at head carries no matching
+   * `step-offered` line for (an earlier month's own line, say), and
+   * on every `fired` line written before this node: `parseJournal`
+   * below still accepts one without it. */
+  readonly offeredForSeconds?: number;
 }
 
 export interface Fire429Line {
@@ -405,6 +414,10 @@ export function parseJournal(text: string): ParsedJournal {
         step: obj.step,
         task: obj.task,
         session: isString(obj.session) ? obj.session : null,
+        offeredForSeconds:
+          typeof obj.offeredForSeconds === "number"
+            ? obj.offeredForSeconds
+            : undefined,
       });
     } else if (
       obj.event === "fire-429" &&

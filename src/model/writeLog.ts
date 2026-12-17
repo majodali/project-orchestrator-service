@@ -29,6 +29,10 @@ export interface WriteStepFields {
    * time budget (`checkBudget.ts`) rather than finishing, whichever
    * way it finished. */
   deferred?: boolean;
+  /** Set only by the `heartbeat-seed` step (node P2-N293,
+   * specification §5): whether the write's own seed found the
+   * heartbeat stale and sent one. */
+  sent?: boolean;
 }
 
 /** The §2 envelope's keys that are never spread from a caller-given
@@ -52,6 +56,7 @@ export function logWriteStep(
       node: fields.node,
       task: fields.task,
       deferred: fields.deferred,
+      sent: fields.sent,
     }),
   );
 }
