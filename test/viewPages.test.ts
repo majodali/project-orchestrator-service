@@ -1627,6 +1627,54 @@ describe("the node page", () => {
     expect(legacyRow).not.toContain("the owner:");
   });
 
+  it("shows who answered and the decision closed under approvedBy, with no owner's words (P2-N300, criterion 13)", async () => {
+    const state = sampleState();
+    state.decisions.push(
+      decision({
+        id: "D423",
+        node: null,
+        question: "May the attached assistant close low-risk decisions?",
+        chosen: "yes, with the stated exclusions",
+        decided: "2026-12-03",
+        standing: true,
+        answeredBy: "view",
+      }),
+      decision({
+        id: "D910",
+        node: "P1-N002",
+        question: "A repeat question the owner already answered?",
+        default: "acknowledge",
+        chosen: "acknowledge",
+        decided: "2026-12-14",
+        answeredBy: "session_attached",
+        approvedBy: "D423",
+      }),
+    );
+    const repo = new FakeRepository();
+    repo.heads.set("main", SHA_A);
+    repo.setFile(SHA_A, "orchestration/state.json", stateJson(state));
+    const { res, html } = await get(
+      appOver(repo),
+      `/view/${OWNER}/${REPO}/node/P1-N002`,
+    );
+    expect(res.status).toBe(200);
+
+    const row = all(html, "data-decision").find((t) =>
+      t.includes("A repeat question the owner already answered?"),
+    )!;
+    expect(row).toContain("answered by session_attached");
+    expect(row).toContain("closed under");
+    expect(row).toContain("D423");
+    expect(row).not.toContain("the owner:");
+
+    const rawRow = html.slice(
+      html.indexOf('data-decision="D910"'),
+      html.indexOf("</li>", html.indexOf('data-decision="D910"')),
+    );
+    expect(rawRow).toContain("data-approved-by");
+    expect(rawRow).toContain('href="#D423"');
+  });
+
   it("marks a replaced decision and the one that replaces it, each linking to the other (P2-N129)", async () => {
     const state = sampleState();
     state.decisions.push(

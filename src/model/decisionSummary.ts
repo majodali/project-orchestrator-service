@@ -16,8 +16,11 @@ function firstSentence(question: string): string {
 }
 
 /** Cuts `text` to `DECISION_SUMMARY_MAX_CHARS`, with an ellipsis when
- * it was longer. */
-function cut(text: string): string {
+ * it was longer. Exported for `src/model/standingCloses.ts`'s
+ * `approvedBy` refusals (P2-N300, specification §3), which quote a
+ * decision's `chosen` and `default` at the same bound this module
+ * already cuts a summary at. */
+export function cut(text: string): string {
   if (text.length <= DECISION_SUMMARY_MAX_CHARS) return text;
   return `${text.slice(0, DECISION_SUMMARY_MAX_CHARS - 1).trimEnd()}…`;
 }
