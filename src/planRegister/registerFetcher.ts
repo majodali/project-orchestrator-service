@@ -250,6 +250,19 @@ export class GithubAppRegisterFetcher implements RegisterFetcher, CommitReader {
    * settings file at the same just-written commit). */
   private readonly contentBySha: BoundedCache<string>;
 
+  /** Keys of `owner/repo/sha/path` GitHub has already answered 404 for
+   * (node P2-N307, criterion 5, cut candidate 1): a 404 at one commit
+   * never changes either, the same reasoning `contentBySha` rests on,
+   * but `readJournalMonths` (`src/model/store.ts`) reads calendar
+   * months that often do not exist yet, each through `readOptional`,
+   * which turns the 404 into `""` for every caller — so a repeat read
+   * of the same known-missing sha/path costs no second GitHub call.
+   * The throw itself is still made every time, from this remembered
+   * key alone, so a caller distinguishing "missing" from "empty"
+   * (`readOptional`'s own `instanceof GithubFetchError && status ===
+   * 404` check) sees the same shape of error a fresh 404 would give. */
+  private readonly notFoundAtSha: BoundedCache<true>;
+
   constructor(
     owner: string,
     repo: string,
@@ -268,6 +281,14 @@ export class GithubAppRegisterFetcher implements RegisterFetcher, CommitReader {
       CACHE_LIMIT,
       contentByShaLimitBytes,
       (text) => Buffer.byteLength(text, "utf8"),
+    );
+    // Trivial-sized entries (a boolean per key): bounded by count alone,
+    // the same CACHE_LIMIT every other cache here uses, with a byte
+    // ceiling far above anything this many short keys could reach.
+    this.notFoundAtSha = new BoundedCache<true>(
+      CACHE_LIMIT,
+      CONDITIONAL_LIMIT_BYTES,
+      () => 1,
     );
     this.conditional = new BoundedCache<ConditionalEntry>(
       CACHE_LIMIT,
@@ -438,6 +459,13 @@ export class GithubAppRegisterFetcher implements RegisterFetcher, CommitReader {
     const contentKey = `${this.owner}/${this.repo}/${sha}/${path}`;
     const cachedContent = this.contentBySha.get(contentKey);
     if (cachedContent !== undefined) return cachedContent;
+    if (this.notFoundAtSha.get(contentKey) !== undefined) {
+      throw new GithubFetchError(
+        `could not fetch ${path} at ${sha} from ${this.owner}/${this.repo}`,
+        404,
+        "",
+      );
+    }
 
     const res = await this.fetchImpl(
       `${GITHUB_API_BASE}/repos/${this.owner}/${this.repo}/contents/${path}?ref=${encodeURIComponent(sha)}`,
@@ -457,6 +485,7 @@ export class GithubAppRegisterFetcher implements RegisterFetcher, CommitReader {
       },
     );
     if (!res.ok) {
+      if (res.status === 404) this.notFoundAtSha.set(contentKey, true);
       throw new GithubFetchError(
         `could not fetch ${path} at ${sha} from ${this.owner}/${this.repo}`,
         res.status,

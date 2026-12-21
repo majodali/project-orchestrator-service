@@ -310,6 +310,31 @@ describe("GithubAppRegisterFetcher's conditional-GET and content caching", () =>
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
+  it("throws on a 404 at one SHA/path once, then throws again with no second GitHub call (P2-N307 c5, cut candidate 1)", async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockImplementationOnce(async () => errorResponse(404, "not found"));
+
+    const fetcher = new GithubAppRegisterFetcher(
+      "majodali",
+      "project-orchestrator",
+      FAKE_TOKEN,
+      fetchImpl,
+    );
+    const sha = "a".repeat(40);
+    const path = "orchestration/journal/2026-07.jsonl";
+    await expect(fetcher.readFileAtSha(sha, path)).rejects.toMatchObject({
+      status: 404,
+    });
+    await expect(fetcher.readFileAtSha(sha, path)).rejects.toBeInstanceOf(
+      GithubFetchError,
+    );
+    await expect(fetcher.readFileAtSha(sha, path)).rejects.toMatchObject({
+      status: 404,
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
   it("still reads a different file, or the same file at a different SHA", async () => {
     const fetchImpl = vi
       .fn<typeof fetch>()
