@@ -11,6 +11,7 @@ import type {
   LogEventsClient,
   RawLogEvent,
 } from "../src/model/killedRequests.js";
+import { WITHHELD_UNRECOGNISED_SHAPE } from "../src/model/platformLog.js";
 
 /**
  * `service_ops_read` (specification of P2-N262 §7 to §9; this node,
@@ -729,6 +730,54 @@ describe("serviceOpsRead", () => {
       },
     );
     expect(answer).toMatchObject({ ok: false, reason: "no-permission" });
+  });
+
+  it("the errors read shows the service's own error line and withholds an unrecognised one beside it (node P2-N308, criterion 7)", async () => {
+    // fakeClient answers ascending, oldest first, the way FilterLogEvents
+    // does — walkWindow reverses it to newest first, so the service-error
+    // line (ts 2) is listed second here to come back first.
+    const events: RawLogEvent[] = [
+      {
+        timestamp: 1,
+        message: "INIT_START Runtime Version: nodejs:22.v41",
+      },
+      {
+        // Kept under the 200-character event cap (specification §8) so
+        // the shaped line round-trips through JSON.parse below.
+        timestamp: 2,
+        message: JSON.stringify({
+          event: "service-error",
+          requestId: "3f4c4e4b-abcd-1234-efab-1234567890ab",
+          place: "task_close",
+          step: "journal-append",
+          class: "Error",
+          message: "ENOTFOUND",
+          ms: 12,
+        }),
+      },
+    ];
+    const answer = await serviceOpsRead(
+      { subject: "log", pattern: "errors", window: "1h", limit: 50 },
+      {
+        logEventsClient: fakeClient(events),
+        logGroupName: LOG_GROUP,
+        now: () => 2,
+        getRemainingTimeMs: UNBOUNDED,
+      },
+    );
+    if (!answer.ok) throw new Error("expected ok");
+    expect(answer.events).toHaveLength(2);
+    const [serviceError, initStart] = answer.events;
+    expect(JSON.parse(serviceError!.text)).toEqual({
+      event: "service-error",
+      requestId: "3f4c4e4b-abcd-1234-efab-1234567890ab",
+      place: "task_close",
+      step: "journal-append",
+      class: "Error",
+      message: "ENOTFOUND",
+      ms: 12,
+    });
+    expect(initStart!.text).toBe(WITHHELD_UNRECOGNISED_SHAPE);
   });
 
   it("dispatches a stack subject to readStackInfo, answering refused with no client configured", async () => {
