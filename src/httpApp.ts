@@ -303,6 +303,16 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     });
   });
 
+  // node P2-N309 — the bare address: outside /view, so no view guard
+  // runs and no cookie is read or set, the same reasoning /health
+  // above takes. The redirect is host-relative, so it names neither
+  // the owner's domain nor the execute-api address — whichever the
+  // reader arrived at keeps answering (the root ApiMapping carries no
+  // path key, so one route key serves both).
+  app.get("/", (c) => {
+    return c.redirect("/view" + new URL(c.req.url).search, 302);
+  });
+
   /** Resolves the project a `/mcp/:owner/:repo` call is for. Returns
    * the response to send instead when the deployment's project list
    * is misconfigured (RU-013) or the named path is outside it;

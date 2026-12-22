@@ -23,8 +23,12 @@ export interface PendingCheckSkip {
   /** `"backlog-drain"` (node P2-N289, criterion 9): the checks run's
    * own deferred-checks backlog drain, skipped below
    * `LOW_ALLOWANCE_SHARE` the same way the fire and triager checks
-   * already are. */
-  readonly check: "fire" | "triager" | "backlog-drain";
+   * already are. `"heartbeat"` (node P2-N293, criterion 6): a tick's
+   * own fire check, skipped the same way. Nothing in this repository
+   * or majodali/project-orchestrator reads a `check-skipped` line's
+   * `check` field back out of the journal (grep of `check-skipped`
+   * over both trees, 2026-12-14) — only this type names the kinds. */
+  readonly check: "fire" | "triager" | "backlog-drain" | "heartbeat";
   readonly reason: string;
 }
 

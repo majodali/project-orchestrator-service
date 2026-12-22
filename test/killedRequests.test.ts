@@ -26,7 +26,7 @@ function fakeClient(
   return {
     async filterLogEvents(args) {
       onCall?.(args);
-      return events;
+      return { events };
     },
   };
 }

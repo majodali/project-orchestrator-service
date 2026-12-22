@@ -174,7 +174,10 @@ import {
   type ToolReportResult,
 } from "./toolRun/report.js";
 import { dispatchAfterMergeTools } from "./toolRun/afterMergeDispatch.js";
-import { getDefaultVersionMarker } from "./marker/default.js";
+import {
+  getDefaultHeartbeatRecordStore,
+  getDefaultVersionMarker,
+} from "./marker/default.js";
 import { getDefaultHeldStateWriter } from "./heldState/default.js";
 import { readHeldStateMode } from "./heldState/settings.js";
 import { GithubRateLimitExceededError } from "./planRegister/githubRateLimit.js";
@@ -298,6 +301,10 @@ import {
 } from "./model/postCommitChecks.js";
 import { getDefaultChecksQueue } from "./checks/default.js";
 import type { ChecksQueueSender } from "./checks/queue.js";
+import { getDefaultHeartbeatQueue } from "./fire/heartbeatDefault.js";
+import type { HeartbeatQueueSender } from "./fire/heartbeatQueue.js";
+import type { HeartbeatRecordStore } from "./marker/s3Heartbeat.js";
+import { maybeSeedHeartbeat } from "./fire/heartbeatSeed.js";
 import {
   hashArgs,
   idempotentResultLine,
@@ -394,6 +401,16 @@ export interface StateToolsOptions {
    * in-request fallback (criterion 8), exactly as every check ran
    * before this node. */
   checksQueue?: ChecksQueueSender;
+  /** Test-only: the heartbeat's queue send side (node P2-N293).
+   * Production reads `CHECKS_QUEUE_URL`, the same queue `checksQueue`
+   * reads. Absent — every test that gives neither this nor that
+   * variable — a write seeds no heartbeat, the same "unconfigured is
+   * not an error" reading `checksQueue` gives the checks queue. */
+  heartbeatQueue?: HeartbeatQueueSender;
+  /** Test-only: the heartbeat's own tick record (node P2-N293).
+   * Production reads `STATE_BUCKET_NAME`. Absent, a write seeds no
+   * heartbeat either, the same reading `heartbeatQueue` gives. */
+  heartbeatStore?: HeartbeatRecordStore;
 }
 
 type ToolResult = {
@@ -1232,6 +1249,28 @@ export function registerStateTools(
   const checksQueue = (): ChecksQueueSender | undefined =>
     options.checksQueue ?? getDefaultChecksQueue();
 
+  /** The heartbeat's own queue and tick record (node P2-N293,
+   * specification §5): both must be configured for a write to seed
+   * anything — with no queue, there is nothing to send on; with no
+   * record store, a tick could not record its own time anyway, so
+   * every write would seed a duplicate forever. */
+  const heartbeatQueue = (): HeartbeatQueueSender | undefined =>
+    options.heartbeatQueue ?? getDefaultHeartbeatQueue();
+  const heartbeatRecordStore = (): HeartbeatRecordStore | undefined =>
+    options.heartbeatStore ?? getDefaultHeartbeatRecordStore();
+
+  /** Seeds the heartbeat for the write's own project when it has gone
+   * stale (`src/fire/heartbeatSeed.ts`): never thrown — a heartbeat
+   * failure must never turn a committed write into a tool error, the
+   * same rule `sendChecksMessage` keeps. */
+  const seedHeartbeat = async (): Promise<boolean> => {
+    const queue = heartbeatQueue();
+    const recordStore = heartbeatRecordStore();
+    if (!queue || !recordStore) return false;
+    const { owner, repo } = requireProject();
+    return maybeSeedHeartbeat(owner, repo, { queue, recordStore }, now);
+  };
+
   /** Sends one checks message for `entry`, answering whether it
    * reached the queue: `false` with no queue configured at all, or
    * after the send's own retries are spent (`src/checks/queue.ts`).
@@ -1326,6 +1365,15 @@ export function registerStateTools(
     if (!queued) {
       await runChecksInRequest(entry);
     }
+    // The heartbeat's own re-seed (node P2-N293, specification §5):
+    // after the checks message, never before it, and never thrown —
+    // a heartbeat failure must not affect a write that already
+    // committed. `task_cost` does not come through `afterWrite` and
+    // so does not seed; it moves no stage and offers no step, so it
+    // has nothing to seed for.
+    const heartbeatStartedAt = Date.now();
+    const sent = await seedHeartbeat();
+    logWriteStep("heartbeat-seed", Date.now() - heartbeatStartedAt, { sent });
     return final;
   };
 

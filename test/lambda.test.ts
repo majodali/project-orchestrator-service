@@ -7,6 +7,8 @@ import type {
 } from "hono/aws-lambda";
 
 import { handler } from "../src/lambda.js";
+import { resetDefaultHeartbeatQueueForTests } from "../src/fire/heartbeatDefault.js";
+import { resetDefaultHeartbeatRecordStoreForTests } from "../src/marker/default.js";
 
 /**
  * Regression test for the P2-N008 rework: the first deployment
@@ -254,6 +256,111 @@ describe("Lambda handler against an SQS event (routing checks vs mirror, node P2
     // of record, concatenated into one result.
     expect(result).toEqual({
       batchItemFailures: [{ itemIdentifier: "mirror-1" }],
+    });
+  });
+});
+
+/**
+ * node P2-N293, criterion 2: a `kind: "heartbeat"` record goes to the
+ * heartbeat's own tick, tested ahead of both the checks and mirror
+ * routing, so it is never mistaken for either.
+ */
+describe("Lambda handler against an SQS event (routing the heartbeat, node P2-N293)", () => {
+  const ORIGINAL_ENV = { ...process.env };
+  afterEach(() => {
+    process.env = { ...ORIGINAL_ENV };
+    resetDefaultHeartbeatQueueForTests();
+    resetDefaultHeartbeatRecordStoreForTests();
+  });
+
+  it("routes a heartbeat-only event to the heartbeat consumer, not the mirror, logging and reporting a batch item failure when CHECKS_QUEUE_URL is not configured", async () => {
+    delete process.env.CHECKS_QUEUE_URL;
+    delete process.env.HELD_STATE_TABLE_NAME;
+    delete process.env.STATE_BUCKET_NAME;
+    delete process.env.HELD_STATE_QUEUE_URL;
+    const logged: unknown[][] = [];
+    const logSpy = vi.spyOn(console, "log").mockImplementation((...args) => {
+      logged.push(args);
+    });
+    const result = await handler({
+      Records: [
+        {
+          messageId: "heartbeat-1",
+          receiptHandle: "receipt-1",
+          body: JSON.stringify({
+            kind: "heartbeat",
+            owner: "majodali",
+            repo: "project-orchestrator",
+          }),
+          eventSource: "aws:sqs",
+        },
+      ],
+    });
+    logSpy.mockRestore();
+    expect(result).toEqual({
+      batchItemFailures: [{ itemIdentifier: "heartbeat-1" }],
+    });
+    expect(
+      logged.some((args) =>
+        String(args[0]).includes("heartbeat event received"),
+      ),
+    ).toBe(true);
+    // Never the mirror's own "resources are not configured" line: the
+    // mirror path is never reached at all for a heartbeat-only event.
+    expect(
+      logged.some((args) => String(args[0]).includes("mirror event received")),
+    ).toBe(false);
+  });
+
+  it("routes a mixed event's records independently, concatenating all three paths' batch item failures", async () => {
+    delete process.env.CHECKS_QUEUE_URL;
+    delete process.env.HELD_STATE_TABLE_NAME;
+    delete process.env.STATE_BUCKET_NAME;
+    delete process.env.HELD_STATE_QUEUE_URL;
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const result = await handler({
+      Records: [
+        {
+          messageId: "heartbeat-1",
+          receiptHandle: "receipt-1",
+          body: JSON.stringify({
+            kind: "heartbeat",
+            owner: "majodali",
+            repo: "project-orchestrator",
+          }),
+          eventSource: "aws:sqs",
+        },
+        {
+          messageId: "checks-1",
+          receiptHandle: "receipt-2",
+          body: JSON.stringify({
+            kind: "checks",
+            owner: "majodali",
+            repo: "project-orchestrator",
+            sha: "b".repeat(40),
+            parentSha: "a".repeat(40),
+            session: null,
+          }),
+          eventSource: "aws:sqs",
+        },
+        {
+          messageId: "mirror-1",
+          receiptHandle: "receipt-3",
+          body: JSON.stringify({
+            owner: "majodali",
+            repo: "project-orchestrator",
+            version: 1,
+          }),
+          eventSource: "aws:sqs",
+        },
+      ],
+    });
+    logSpy.mockRestore();
+    expect(result).toEqual({
+      batchItemFailures: [
+        { itemIdentifier: "heartbeat-1" },
+        { itemIdentifier: "mirror-1" },
+      ],
     });
   });
 });

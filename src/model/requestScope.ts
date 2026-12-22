@@ -63,6 +63,12 @@ export interface RequestScope {
    * container's module init) counts against nothing and throws
    * nothing (`recordGithubCall` below is a no-op for it). */
   githubCalls?: GithubCallCounts;
+  /** Whether this request's own view page was answered from the kept
+   * reading rather than a live GitHub call (node P2-N294, criterion
+   * 15): set only by `markAnsweredFromReading` below, so the two
+   * kinds of request can be told apart on the `github-calls` line
+   * alone, without reading the page. */
+  answeredFromReading?: boolean;
 }
 
 const EMPTY_SCOPE: RequestScope = {
@@ -112,6 +118,16 @@ export function recordGithubCall(
   if (!billed) counts.notBilled += 1;
 }
 
+/** Marks the ambient scope's own request as answered from the kept
+ * reading (node P2-N294, criterion 15): a no-op outside any
+ * `runWithRequestScope`, the same guard `recordGithubCall` above
+ * uses, so this never mutates the shared `EMPTY_SCOPE`. */
+export function markAnsweredFromReading(): void {
+  const scope = getRequestScope();
+  if (!scope.githubCalls) return;
+  scope.answeredFromReading = true;
+}
+
 /** The ambient scope's own `githubCalls` write-step line (node
  * P2-N289, criterion 1): one per request, per checks run and per view
  * request — the caller (`src/httpApp.ts`'s own middleware,
@@ -127,6 +143,7 @@ export function logGithubCalls(): void {
       requestId: scope.requestId,
       project: scope.project,
       place: scope.place,
+      answeredFromReading: scope.answeredFromReading === true,
       ...scope.githubCalls,
     }),
   );
