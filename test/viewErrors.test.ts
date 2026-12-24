@@ -345,6 +345,39 @@ describe("requests killed at their limit (specification §6, this node P2-N267)"
     expect(html).not.toContain("0 killed requests.");
   });
 
+  it("renders a killed request found only after its slice's own nextToken is followed — the defect itself (node P2-N315, criterion 2)", async () => {
+    const requestId = "3f4c4e4b-abcd-1234-efab-1234567890ab";
+    const reportEvent: RawLogEvent = {
+      timestamp: Date.parse("2026-10-30T11:55:00Z"),
+      logStreamName: "stream-1",
+      message:
+        `REPORT RequestId: ${requestId}\tDuration: 29003.37 ms\tBilled Duration: 29000 ms\t` +
+        `Memory Size: 1024 MB\tMax Memory Used: 255 MB\tStatus: timeout`,
+    };
+    let firstPageAnswered = false;
+    const { html } = await get(
+      appOver(repoWith(sampleState()), {
+        killedRequestsClient: {
+          async filterLogEvents(args) {
+            if (!firstPageAnswered && args.nextToken === undefined) {
+              firstPageAnswered = true;
+              return { events: [], nextToken: "page-2" };
+            }
+            if (args.nextToken === "page-2") {
+              return { events: [reportEvent] };
+            }
+            return { events: [] };
+          },
+        },
+      }),
+      `/view/${OWNER}/${REPO}/errors`,
+    );
+    expect(html).not.toContain("data-killed-requests-unreadable");
+    expect(html).not.toContain("data-killed-requests-incomplete");
+    expect(html).toContain("data-killed-requests");
+    expect(html).toContain(`<code>${requestId}</code>`);
+  });
+
   it("lists a killed request naming its identifier, duration, memory used and log stream", async () => {
     const { html } = await get(
       appOver(repoWith(sampleState()), {
