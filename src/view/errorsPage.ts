@@ -68,16 +68,33 @@ function entryLine(
   ].join("");
 }
 
-/** The reason the read could not be made (criterion 2), named in the
- * same words the three outcomes carry. */
-const KILLED_REQUESTS_REASON_TEXT: Record<
-  "no-permission" | "refused" | "out-of-budget",
-  string
-> = {
-  "no-permission": "the execution role does not have permission to read it",
-  refused: "the read was refused",
-  "out-of-budget": "the request ran out of its own time budget first",
-};
+/** The reason the read could not be made, named in the same words the
+ * two outcomes carry. A spent budget is no longer one of them (node
+ * P2-N315): it renders as an incomplete list instead. */
+const KILLED_REQUESTS_REASON_TEXT: Record<"no-permission" | "refused", string> =
+  {
+    "no-permission": "the execution role does not have permission to read it",
+    refused: "the read was refused",
+  };
+
+/** The incomplete note's words (node P2-N315, specification §5), from
+ * `searched` and `stoppedBecause`. */
+function incompleteNote(
+  searched: { readonly from: string; readonly to: string },
+  stoppedBecause: "out-of-budget" | "limit-reached",
+): string {
+  if (searched.from === searched.to) {
+    return "This list is incomplete: the page had no time left to read any of the last 24 hours.";
+  }
+  const why =
+    stoppedBecause === "out-of-budget"
+      ? "the page ran out of its own time budget"
+      : "the read reached its cap of 200 events";
+  return (
+    `This list is incomplete: the last 24 hours were read back to ` +
+    `${escapeHtml(searched.from)} only, because ${why}. There may be more before that time.`
+  );
+}
 
 function killedRequestLine(entry: {
   readonly ts: string;
@@ -107,10 +124,12 @@ function killedRequestLine(entry: {
   ].join("");
 }
 
-/** The errors page's second section (specification §6): the function's
- * own log group, filtered for a request killed at its limit, since
- * such a request writes no line of its own. */
+/** The errors page's second section (specification §6; node P2-N315's
+ * three states, specification §5): the function's own log group,
+ * filtered for a request killed at its limit, since such a request
+ * writes no line of its own. */
 function killedRequestsSection(killed: KilledRequestsResult): string {
+  const heading = "<h2>Requests killed at their limit (last 24 hours)</h2>";
   if (!killed.ok) {
     return [
       "<h2>Requests killed at their limit</h2>",
@@ -119,16 +138,35 @@ function killedRequestsSection(killed: KilledRequestsResult): string {
       )}.</p>`,
     ].join("\n");
   }
-  return [
-    "<h2>Requests killed at their limit (last 24 hours)</h2>",
-    `<p class="note">${killed.entries.length} killed request${
-      killed.entries.length === 1 ? "" : "s"
-    }.</p>`,
+  const list =
     killed.entries.length === 0
       ? ""
       : `<ul class="plain" data-killed-requests>${killed.entries
           .map(killedRequestLine)
-          .join("")}</ul>`,
+          .join("")}</ul>`;
+  if (!killed.complete) {
+    // KilledRequestsResult's own contract: searched and stoppedBecause
+    // are always set together when complete is false (readKilledRequests).
+    return [
+      heading,
+      `<p class="note" data-killed-requests-incomplete>${incompleteNote(
+        killed.searched!,
+        killed.stoppedBecause!,
+      )}</p>`,
+      killed.entries.length === 0
+        ? ""
+        : `<p class="note">${killed.entries.length} killed request${
+            killed.entries.length === 1 ? "" : "s"
+          } in the part read.</p>`,
+      list,
+    ].join("\n");
+  }
+  return [
+    heading,
+    `<p class="note">${killed.entries.length} killed request${
+      killed.entries.length === 1 ? "" : "s"
+    }.</p>`,
+    list,
   ].join("\n");
 }
 
