@@ -264,7 +264,7 @@ describe("requests killed at their limit (specification §6, this node P2-N267)"
     expect(html).toContain("the read was refused");
   });
 
-  it("says out of budget, and still renders, when there is no time left", async () => {
+  it("says the list is incomplete, and still renders, when there is no time left (node P2-N315)", async () => {
     const { html } = await get(
       appOver(repoWith(sampleState()), {
         killedRequestsClient: {
@@ -276,8 +276,73 @@ describe("requests killed at their limit (specification §6, this node P2-N267)"
       }),
       `/view/${OWNER}/${REPO}/errors`,
     );
-    expect(html).toContain("data-killed-requests-unreadable");
-    expect(html).toContain("ran out of its own time budget");
+    expect(html).not.toContain("data-killed-requests-unreadable");
+    expect(html).toContain("data-killed-requests-incomplete");
+    expect(html).toContain(
+      "the page had no time left to read any of the last 24 hours",
+    );
+  });
+
+  it("shows an incomplete list, naming the part read, when the budget cuts the read short (node P2-N315, criterion 3)", async () => {
+    const requestId = "3f4c4e4b-abcd-1234-efab-1234567890ab";
+    const reportEvent: RawLogEvent = {
+      timestamp: Date.parse("2026-10-30T11:55:00Z"),
+      logStreamName: "stream-1",
+      message:
+        `REPORT RequestId: ${requestId}\tDuration: 1 ms\tBilled Duration: 1 ms\t` +
+        `Memory Size: 128 MB\tMax Memory Used: 64 MB\tStatus: timeout`,
+    };
+    let callIndex = 0;
+    const { html } = await get(
+      appOver(repoWith(sampleState()), {
+        killedRequestsClient: {
+          async filterLogEvents() {
+            callIndex += 1;
+            if (callIndex === 1) return { events: [reportEvent] };
+            const err = new Error("aborted");
+            err.name = "AbortError";
+            throw err;
+          },
+        },
+      }),
+      `/view/${OWNER}/${REPO}/errors`,
+    );
+    expect(html).not.toContain("data-killed-requests-unreadable");
+    expect(html).toContain("data-killed-requests-incomplete");
+    expect(html).toContain("the page ran out of its own time budget");
+    expect(html).toContain("data-killed-requests");
+    expect(html).toContain(`<code>${requestId}</code>`);
+    expect(html).not.toContain("0 killed requests.");
+  });
+
+  it("shows an incomplete list, naming the cap, when a slice holds more than the events cap (node P2-N315, criterion 3)", async () => {
+    const events: RawLogEvent[] = Array.from({ length: 201 }, (_, i) => ({
+      timestamp: i,
+      logStreamName: "stream-1",
+      message:
+        `REPORT RequestId: 00000000-0000-0000-0000-${String(i).padStart(12, "0")}\t` +
+        `Duration: 1 ms\tBilled Duration: 1 ms\tMemory Size: 128 MB\tMax Memory Used: 64 MB\tStatus: timeout`,
+    }));
+    // The cap lands on the second slice, not the first, so the walk has
+    // already covered one full slice when it stops: `searched.from`
+    // differs from `searched.to`, and the note names the cap rather than
+    // "no time left" (that wording is for when nothing was read at all).
+    let callIndex = 0;
+    const { html } = await get(
+      appOver(repoWith(sampleState()), {
+        killedRequestsClient: {
+          async filterLogEvents() {
+            callIndex += 1;
+            return { events: callIndex === 1 ? [] : events };
+          },
+        },
+      }),
+      `/view/${OWNER}/${REPO}/errors`,
+    );
+    expect(html).not.toContain("data-killed-requests-unreadable");
+    expect(html).toContain("data-killed-requests-incomplete");
+    expect(html).toContain("the read reached its cap of 200 events");
+    expect(html).not.toContain("0 killed requests.");
   });
 
   it("lists a killed request naming its identifier, duration, memory used and log stream", async () => {
@@ -301,7 +366,7 @@ describe("requests killed at their limit (specification §6, this node P2-N267)"
     expect(html).toContain("2026/10/30/[$LATEST]abcdef0123456789");
   });
 
-  it("shows no killed requests, and no unreadable note, when none are found", async () => {
+  it("shows no killed requests, and no unreadable or incomplete note, when none are found", async () => {
     const { html } = await get(
       appOver(repoWith(sampleState()), {
         killedRequestsClient: fakeLogEventsClient([]),
@@ -310,6 +375,7 @@ describe("requests killed at their limit (specification §6, this node P2-N267)"
     );
     expect(html).toContain("0 killed requests.");
     expect(html).not.toContain("data-killed-requests-unreadable");
+    expect(html).not.toContain("data-killed-requests-incomplete");
   });
 
   it("is refused when no client is configured — outside Lambda, the production default", async () => {

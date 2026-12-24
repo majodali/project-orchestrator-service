@@ -12,13 +12,14 @@
  * `src/view/` the way `./killedRequests.ts` does (test/viewSource.test.ts,
  * V6/V17), though nothing there calls it today. `./opsReadTools.ts`
  * registers the MCP tool over this module; the AWS reads it drives
- * are `LogEventsClient` (`./killedRequests.ts`, already built for
- * node P2-N267) and `StackInfoClient` (`./stackInfo.ts`).
+ * are `LogEventsClient` (`./logWindowWalk.ts`, the walk both this
+ * module and `./killedRequests.ts` share, node P2-N315) and
+ * `StackInfoClient` (`./stackInfo.ts`).
  */
 
-import { isAbort, isAccessDenied } from "./awsErrorKind.js";
-import { CHECK_TIME_MARGIN_MS, remainingBudgetMs } from "./checkBudget.js";
-import type { LogEventsClient, RawLogEvent } from "./killedRequests.js";
+import { isAccessDenied } from "./awsErrorKind.js";
+import { EVENTS_CAP, walkWindow } from "./logWindowWalk.js";
+import type { LogEventsClient, RawLogEvent } from "./logWindowWalk.js";
 import {
   WITHHELD_UNRECOGNISED_SHAPE,
   maskSecrets,
@@ -56,8 +57,6 @@ export type Window = keyof typeof WINDOWS_MS;
 const REQUEST_ID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** §8's "events in one answer" cap. */
-const EVENTS_CAP = 200;
 /** §8's "events in one answer" default for `log`, when `limit` is
  * absent. */
 const DEFAULT_LOG_LIMIT = 50;
@@ -66,18 +65,14 @@ const EVENT_CHAR_CAP = 200;
 /** §8's "characters in the answer" cap. */
 const ANSWER_CHAR_CAP = 40_000;
 /** §8's "milliseconds on AWS calls" cap, raised for `service_ops_read`
- * alone: the window walk (node P2-N308, specification §3, "The
- * budget") spends it by one answer's calls together, so §8's original
- * 3,000 ms — kept unchanged by `./killedRequests.ts` and
- * `./stackInfo.ts` for their own single calls — leaves little room
- * for a multi-slice walk to cover a `24h` window. D766 (2026-12-17)
- * raises this one to 10,000 ms, the errors page's render left at
- * 3,000 ms. */
+ * alone: the window walk (`./logWindowWalk.ts`, node P2-N308,
+ * specification §3, "The budget") spends it by one answer's calls
+ * together, so §8's original 3,000 ms — kept unchanged by
+ * `./killedRequests.ts`'s own walk and by `./stackInfo.ts` for its
+ * single call — leaves little room for a multi-slice walk to cover a
+ * `24h` window. D766 (2026-12-17) raises this one to 10,000 ms, the
+ * errors page's render left at 3,000 ms (node P2-N315). */
 const AWS_CALL_CAP_MS = 10_000;
-/** The window slice a `log` or `request` read walks newest first
- * (node P2-N308, specification §3). A `1h` window is exactly one
- * slice, so today's single-call bounds still hold for it. */
-const SLICE_MS = 3_600_000;
 
 export interface LogArgs {
   readonly subject: "log";
@@ -466,135 +461,6 @@ function classify(err: unknown): LogReadFailure {
   return { ok: false, reason: "refused" };
 }
 
-interface WalkOutcome {
-  /** Newest first, across the whole window, already truncated to
-   * `limit`. */
-  readonly events: readonly RawLogEvent[];
-  readonly complete: boolean;
-  readonly searched?: { readonly from: string; readonly to: string };
-  readonly stoppedBecause?: "out-of-budget" | "limit-reached";
-}
-
-/**
- * The walk (node P2-N308, specification §3): consumes the window in
- * one-hour slices, newest first, paging each slice by `nextToken`
- * until the slice has no more, its own collected events pass the
- * events cap, or the shared budget runs out. One `AbortController`,
- * armed once, is the only clock — the walk checks `signal.aborted`
- * before every call, and an `AbortError` from a call in flight stops
- * it. Events already found are always answered, never discarded.
- *
- * Within a slice, `FilterLogEvents` answers ascending; each slice's
- * collected events are reversed and appended, so the running sequence
- * is newest first across the whole window. Appending stops at `limit`,
- * taking the newest of the slice that overflows it.
- */
-async function walkWindow(
-  client: LogEventsClient,
-  logGroupName: string,
-  filterPattern: string,
-  windowMs: number,
-  limit: number,
-  pageSize: number,
-  now: () => number,
-  getRemainingTimeMs: () => number,
-): Promise<WalkOutcome> {
-  const endTime = now();
-  const windowStart = endTime - windowMs;
-  const budgetMs = Math.min(
-    AWS_CALL_CAP_MS,
-    remainingBudgetMs(getRemainingTimeMs, CHECK_TIME_MARGIN_MS),
-  );
-  if (budgetMs <= 0) {
-    const iso = new Date(endTime).toISOString();
-    return {
-      events: [],
-      complete: false,
-      searched: { from: iso, to: iso },
-      stoppedBecause: "out-of-budget",
-    };
-  }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), budgetMs);
-  try {
-    const numSlices = Math.ceil(windowMs / SLICE_MS);
-    let coveredFrom = endTime;
-    const collected: RawLogEvent[] = [];
-    let stoppedBecause: "out-of-budget" | "limit-reached" | undefined;
-
-    for (let k = 0; k < numSlices; k++) {
-      const sliceEnd = endTime - k * SLICE_MS;
-      const sliceStart = Math.max(windowStart, endTime - (k + 1) * SLICE_MS);
-      let sliceEventsAscending: RawLogEvent[] = [];
-      let sliceAborted = false;
-      let nextToken: string | undefined;
-      do {
-        if (controller.signal.aborted) {
-          sliceAborted = true;
-          break;
-        }
-        let page;
-        try {
-          page = await client.filterLogEvents({
-            logGroupName,
-            filterPattern,
-            startTime: sliceStart,
-            endTime: sliceEnd,
-            limit: pageSize,
-            abortSignal: controller.signal,
-            nextToken,
-          });
-        } catch (err) {
-          if (isAbort(err)) {
-            sliceAborted = true;
-            break;
-          }
-          throw err;
-        }
-        sliceEventsAscending = sliceEventsAscending.concat(page.events);
-        nextToken = page.nextToken;
-        // The events cap, per slice: enough to answer any requested
-        // limit (<= EVENTS_CAP) already, so no point paging further.
-        if (sliceEventsAscending.length > EVENTS_CAP) break;
-      } while (nextToken);
-
-      const sliceNewestFirst = [...sliceEventsAscending].reverse();
-      const room = limit - collected.length;
-      const truncated = sliceNewestFirst.length > room;
-      collected.push(
-        ...(truncated ? sliceNewestFirst.slice(0, room) : sliceNewestFirst),
-      );
-
-      if (sliceAborted) {
-        stoppedBecause = "out-of-budget";
-        break;
-      }
-      if (truncated) {
-        stoppedBecause = "limit-reached";
-        break;
-      }
-      coveredFrom = sliceStart;
-    }
-
-    const complete = stoppedBecause === undefined;
-    return {
-      events: collected,
-      complete,
-      ...(complete
-        ? {}
-        : {
-            searched: {
-              from: new Date(coveredFrom).toISOString(),
-              to: new Date(endTime).toISOString(),
-            },
-            stoppedBecause,
-          }),
-    };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 /**
  * The `log` subject's own read: the walk, over the one named pattern,
  * newest first, capped at `limit` (itself clamped to 200 at
@@ -610,16 +476,17 @@ export async function readLogEvents(
   getRemainingTimeMs: () => number,
 ): Promise<LogReadResult> {
   try {
-    const walk = await walkWindow(
+    const walk = await walkWindow({
       client,
       logGroupName,
-      LOG_PATTERNS[pattern],
+      filterPattern: LOG_PATTERNS[pattern],
       windowMs,
       limit,
-      Math.min(limit + 1, EVENTS_CAP + 1),
+      pageSize: Math.min(limit + 1, EVENTS_CAP + 1),
+      budgetCapMs: AWS_CALL_CAP_MS,
       now,
       getRemainingTimeMs,
-    );
+    });
     const { kept, cut } = capAnswerChars(walk.events.map(shapeLogEvent));
     return {
       ok: true,
@@ -651,16 +518,17 @@ export async function readRequestEvents(
   getRemainingTimeMs: () => number,
 ): Promise<LogReadResult> {
   try {
-    const walk = await walkWindow(
+    const walk = await walkWindow({
       client,
       logGroupName,
-      `"${requestId}"`,
+      filterPattern: `"${requestId}"`,
       windowMs,
-      EVENTS_CAP,
-      EVENTS_CAP + 1,
+      limit: EVENTS_CAP,
+      pageSize: EVENTS_CAP + 1,
+      budgetCapMs: AWS_CALL_CAP_MS,
       now,
       getRemainingTimeMs,
-    );
+    });
     const oldestFirst = [...walk.events].reverse();
     const { kept, cut } = capAnswerChars(oldestFirst.map(shapeLogEvent));
     return {
