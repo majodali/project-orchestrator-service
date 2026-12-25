@@ -138,6 +138,36 @@ describe("StateStore.write under HELD_STATE=on (criterion 9)", () => {
     expect(queue.messages).toEqual([{ owner: OWNER, repo: REPO, version: 2 }]);
   });
 
+  it("carries a verify close's review-round file into the pending payload, so the mirror can commit it (this node, '3 yes')", async () => {
+    const repo = untouchableRepo();
+    const { held, objects } = heldAfterOneMirroredWrite();
+    const store = new StateStore({
+      reader: repo,
+      writer: repo,
+      now: () => NOW,
+      held,
+      heldStateMode: "on",
+    });
+    const reportFile = {
+      path: "orchestration/reviews/P1-N001/1-T001.md",
+      content: "Verified node: P1-N001\nStatus: closed\n",
+    };
+
+    await store.write("a write", (state) => {
+      state.nodes[0]!.note = "touched";
+      return {
+        task: null,
+        node: "P1-N001",
+        session: null,
+        note: "touched",
+        reportFile,
+      };
+    });
+
+    const payload = await objects.getVersion(OWNER, REPO, 2);
+    expect(payload.reportFile).toEqual(reportFile);
+  });
+
   it("writes the marker with the pending version it just took, sha unchanged (the spec's 'Then the marker')", async () => {
     const repo = untouchableRepo();
     const { held } = heldAfterOneMirroredWrite();

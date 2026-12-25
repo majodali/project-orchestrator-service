@@ -263,6 +263,9 @@ async function mirrorOne(
     [BACKLOG_PATH, renderBacklog(state)],
     [payload.journalPath, appendLine(journal, payload.journalLine)],
   ]);
+  if (payload.reportFile) {
+    files.set(payload.reportFile.path, payload.reportFile.content);
+  }
 
   const result = await writer.commitFiles({
     branch: resolved.ref,

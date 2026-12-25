@@ -1047,6 +1047,7 @@ export class StateStore {
       journalPath,
       journalLine,
       message,
+      ...(event.reportFile ? { reportFile: event.reportFile } : {}),
     });
     logWriteStep("commit", Date.now() - commitStartedAt, { sha: baseSha });
     const markerFinished = await this.writeMarker(baseSha, version);
