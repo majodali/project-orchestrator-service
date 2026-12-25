@@ -9,6 +9,11 @@ way it falls (RU-019), and it falls: the apply ran end to end, the
 production deploy after it passed, the next preview deploy passed,
 and the account number reached no log line this script printed.
 
+["P2-N290's run"](#p2-n290s-run) below is the same record for node
+P2-N290's criterion 10 (the owner's custom domain), added by task
+T1290: a second `Ops apply` run, carrying four further statements to
+the same two roles.
+
 ## The run
 
 [`Ops apply` run 47585969278](https://github.com/majodali/project-orchestrator-service/actions/runs/47585969278),
@@ -78,9 +83,67 @@ neither script this node touches runs inside them, and `deploy.yml`
 and `preview.yml` already mask it where `oidc-preflight.yml`'s own
 section of this runbook documents (unchanged by this node).
 
+## P2-N290's run
+
+[`Ops apply` run 49357553853](https://github.com/majodali/project-orchestrator-service/actions/runs/49357553853),
+triggered by `main`'s push at #242's merge (2026-12-14T18:13:49Z),
+carried the owner's domain's four new statements — [the
+specification](https://github.com/majodali/project-orchestrator/blob/main/docs/specs/p2-n290-owner-domain.md)'s
+§2 — to both roles. This is D764's rework record: the boundary was
+pasted and the domain's Deploy went on to succeed (node P2-N290's
+note), but this run's own record was never written down, which the
+sixth verification round (`orchestration/reviews/P2-N290/6-T1285.md`)
+found unmet as criterion 10.
+
+- **Plan** (job 151895428557, 2026-12-14T18:14:02Z–...12Z) assumed
+  `AWS_OPS_READ_ROLE_ARN` and printed a diff for both policy
+  documents (the two trust documents showed **No difference**, as
+  before). `deploy-role.policy.json` differed: AWS held the role
+  without any of the domain's four statements; the file rendered all
+  four, the real hosted zone id (D723) already substituted for the
+  placeholder —
+
+  | Sid                                      | Statement                                                                                                                                              |
+  | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+  | `AcmCertificateRequestForTheOneDomain`   | `acm:RequestCertificate` on `*`, conditioned on `ValidationMethod DNS` and `DomainNames` the one domain                                                |
+  | `AcmCertificateLifecycle`                | `acm:DescribeCertificate`, `DeleteCertificate`, `AddTagsToCertificate`, `ListTagsForCertificate` on `arn:aws:acm:us-west-2:<ACCOUNT_ID>:certificate/*` |
+  | `Route53ChangeRecordsInTheOneHostedZone` | `route53:ChangeResourceRecordSets` on the one hosted zone, conditioned on the record names and types                                                   |
+  | `Route53ReadsForTheCustomDomain`         | `route53:ListResourceRecordSets`, `GetHostedZone`, `GetChange` on the one hosted zone and `arn:aws:route53:::change/*`                                 |
+
+  `preview-deploy-role.policy.json` differed too: AWS held the role
+  without the three denials the specification's §3 adds
+  (`AcmIsNotThePreviewStacks`, `Route53IsNotThePreviewStacks`,
+  `ApiGatewayCustomDomainsAreNotThePreviewStacks`); the file rendered
+  all three. Neither difference is a stray inline policy, so the
+  `plan` step exited 0 as before.
+
+- **Apply** (job 151895745360, 2026-12-14T18:15:15Z–...26Z), after
+  the owner (`majodali`) approved the `operations` environment —
+  `state: approved`, read from the run's own approvals record, the
+  same gate D598 names above — assumed `AWS_OPS_ROLE_ARN`, re-ran the
+  same diff and ran `iam:PutRolePolicy` for both roles: **Applied.**
+  for `deploy-role.policy.json` at 18:15:22Z and for
+  `preview-deploy-role.policy.json` at 18:15:25Z. Both trust
+  documents again showed **No difference**.
+
+  Both jobs' full logs contain the literal account number exactly
+  once each, in the same `role-to-assume` input echo [the section
+  above](#nothing-printed-names-the-account-number) names; every
+  place `scripts/ops-apply.sh` itself prints it, the diff output
+  included, is masked to `***`. Nothing else in either log names it.
+
+  The statements plainly reached AWS by this run, not by hand: the
+  stack's later `ServiceCertificate` failures (2026-12-14, before the
+  boundary was pasted) and its eventual `UPDATE_COMPLETE` (the
+  domain live, 2026-12-17) are the deploy role exercising exactly
+  these statements, read in `orchestration/reviews/P2-N290/6-T1285.md`'s
+  own account of the stack.
+
 ## References
 
 [The IAM documents in source control](https://github.com/majodali/project-orchestrator/blob/main/docs/specs/p2-n223-iam-in-source-control.md),
 criterion 11; D578, D587, D598, D630; RU-019; S-001.
 `.github/workflows/ops-apply.yml`; `scripts/ops-apply.sh`;
-`docs/runbook.md`, O11.
+`docs/runbook.md`, O11. [The owner's domain's
+specification](https://github.com/majodali/project-orchestrator/blob/main/docs/specs/p2-n290-owner-domain.md),
+§2 and §3; D713, D723, D762, D764; node P2-N290, criterion 10.
