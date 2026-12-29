@@ -339,8 +339,10 @@ decisions; the invariants over it (`check.ts`); the renderings of it
 to `docs/plan-register.md`, `docs/plan.md` and `docs/backlog.md`
 (`render.ts`); and a
 one-time importer from the frozen Markdown registers
-(`importState.ts`). The schema is the type's definition; the Markdown
-files are renderings and are never hand-edited.
+(`importState.ts`); and `enlist.ts`, the enlistment-command plan's
+pure content builder and planner (P6-N089, P6-N090). The schema is the
+type's definition; the Markdown files are renderings and are never
+hand-edited.
 
 The command line, `plan-state`, is this package's `bin`:
 
@@ -349,7 +351,26 @@ plan-state check  --repo /path/to/managed/repo          # schema, invariants, do
 plan-state render --repo /path/to/managed/repo --write  # rewrite docs/plan-register.md and docs/plan.md
 plan-state import --repo /path/to/managed/repo --project owner/name \
   --accepted docs/plans/rebuild.md=2026-11-09 --overrides orchestration/import-overrides.json --write
+plan-state enlist --repo /path/to/incoming/repo --project owner/name \
+  --url https://<endpoint> --write
 ```
+
+`enlist`, over an incoming repository that is not managed yet, writes
+its `.mcp.json`, `.claude/settings.json`, a private `package.json` and
+`.gitignore` when it is not already a Node project (D787), the
+service-owned-file guard as a new CI workflow, `CLAUDE.md`'s
+orchestration block, a starter `docs/backlog.md` in the K-004 shape
+(only before `orchestration/state.json` exists; after that the
+Backlog is this package's own rendering), and
+`orchestration/orchestrator.json` with the `owner-approves` merge rule
+(D788) and a disabled fire section naming each role's secret and a
+placeholder `trig`, never a real one. Without `--write` it prints what
+it would write and changes nothing; with it, a path already in the
+checkout is kept unchanged unless named in `--overwrite <path>`, so a
+re-run is idempotent. See
+[how we work](https://github.com/majodali/project-orchestrator/blob/main/docs/process/how-we-work.md),
+"Enlisting a repository", and
+[onboarding a project](https://github.com/majodali/project-orchestrator/blob/main/docs/process/onboarding.md).
 
 A managed repository depends on this package by commit, through npm's
 git support (`"project-orchestrator-service":
