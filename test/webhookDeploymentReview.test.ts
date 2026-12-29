@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../src/httpApp.js";
 import { journalPathFor, StateStore } from "../src/model/store.js";
@@ -294,6 +294,55 @@ describe("malformed deliveries", () => {
     expect(await res.json()).toMatchObject({
       ok: true,
       ignored: "unreadable deployment_review payload",
+    });
+  });
+});
+
+describe("the served project list, from the request scope rather than loadProjectList (node P6-N087, criterion 6)", () => {
+  const ORIGINAL_ENV = { ...process.env };
+
+  afterEach(() => {
+    process.env = { ...ORIGINAL_ENV };
+  });
+
+  it("still opens a deployment wait for a repository MCP_PROJECT names, with no options.webhook.projects override", async () => {
+    process.env.MCP_PROJECT = `${OWNER}/${REPO}`;
+    const repo = repoWithState();
+    const app = createApp({
+      webhook: {
+        secret: async () => SECRET,
+        now: () => NOW,
+        storeFn: () =>
+          new StateStore({ reader: repo, writer: repo, now: () => NOW }),
+      },
+    });
+    const res = await post(app, requestedBody());
+    expect(await res.json()).toMatchObject({
+      ok: true,
+      deploymentWait: "opened",
+    });
+  });
+
+  it("still ignores a delivery for a repository outside that list", async () => {
+    process.env.MCP_PROJECT = `${OWNER}/${REPO}`;
+    const repo = repoWithState();
+    const app = createApp({
+      webhook: {
+        secret: async () => SECRET,
+        now: () => NOW,
+        storeFn: () =>
+          new StateStore({ reader: repo, writer: repo, now: () => NOW }),
+      },
+    });
+    const res = await post(
+      app,
+      requestedBody({
+        repository: { name: "elsewhere", owner: { login: "someone" } },
+      }),
+    );
+    expect(await res.json()).toMatchObject({
+      ok: true,
+      ignored: "someone/elsewhere is not served",
     });
   });
 });

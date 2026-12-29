@@ -12,11 +12,13 @@ import {
   REPO,
   SHA_A,
   SHA_B,
+  SHA_C,
   attributeText,
   textOf,
   validCookie,
   viewEnv,
 } from "./support/view.js";
+import { PROJECTS_PATH } from "../src/projectList.js";
 
 /**
  * The view over several projects (node P2-N057): one deployment
@@ -67,7 +69,11 @@ function secondRepo(): FakeRepository {
   return repo;
 }
 
-function appOverBoth(first: FakeRepository, second: FakeRepository) {
+function appOverBoth(
+  first: FakeRepository,
+  second: FakeRepository,
+  options: Parameters<typeof createApp>[0] = {},
+) {
   const projects: ProjectOverride[] = [
     {
       owner: first.owner,
@@ -86,7 +92,10 @@ function appOverBoth(first: FakeRepository, second: FakeRepository) {
       }),
     },
   ];
-  return createApp({ view: { projects, now: () => NOW } });
+  return createApp({
+    ...options,
+    view: { ...options.view, projects, now: () => NOW },
+  });
 }
 
 async function get(app: ReturnType<typeof createApp>, path: string) {
@@ -296,5 +305,48 @@ describe("the old, single-project paths (criterion 3)", () => {
     expect(res.status).toBe(405);
     expect(first.commits).toHaveLength(0);
     expect(second.commits).toHaveLength(0);
+  });
+});
+
+describe("the served list from a checked file (node P6-N087, criterion 6)", () => {
+  it("names the file and the commit read in the refusal for a repository outside the resolved list", async () => {
+    const first = firstRepo();
+    const second = secondRepo();
+    const anchorFileRepo = new FakeRepository(OWNER, REPO);
+    anchorFileRepo.heads.set("main", SHA_C);
+    anchorFileRepo.setFile(
+      SHA_C,
+      PROJECTS_PATH,
+      `{"projects":["${OWNER}/${REPO}","${SECOND_OWNER}/${SECOND_REPO}"]}`,
+    );
+    const app = appOverBoth(first, second, {
+      projectList: { readerFor: () => anchorFileRepo, cache: new Map() },
+    });
+
+    const page = await get(app, "/view/someone-else/other-repo");
+    expect(page.res.status).toBe(404);
+    expect(page.html).toContain("is not a project this deployment serves");
+    expect(page.html).toContain(PROJECTS_PATH);
+    expect(page.html).toContain(`${OWNER}/${REPO}`);
+    expect(page.html).toContain(SHA_C);
+  });
+
+  it("still serves every project it lists, exactly as the environment list would", async () => {
+    const first = firstRepo();
+    const second = secondRepo();
+    const anchorFileRepo = new FakeRepository(OWNER, REPO);
+    anchorFileRepo.heads.set("main", SHA_C);
+    anchorFileRepo.setFile(
+      SHA_C,
+      PROJECTS_PATH,
+      `{"projects":["${OWNER}/${REPO}","${SECOND_OWNER}/${SECOND_REPO}"]}`,
+    );
+    const app = appOverBoth(first, second, {
+      projectList: { readerFor: () => anchorFileRepo, cache: new Map() },
+    });
+
+    const secondTree = await get(app, `/view/${SECOND_OWNER}/${SECOND_REPO}`);
+    expect(secondTree.res.status).toBe(200);
+    expect(textOf(secondTree.html)).toContain("The pilot's own root");
   });
 });

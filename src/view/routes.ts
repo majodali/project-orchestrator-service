@@ -164,7 +164,11 @@ import {
   isGithubAllowanceLow,
   VIEW_LOW_ALLOWANCE_SHARE,
 } from "../planRegister/defaultFetcher.js";
-import { markAnsweredFromReading } from "../model/requestScope.js";
+import {
+  getRequestProjectList,
+  markAnsweredFromReading,
+} from "../model/requestScope.js";
+import { PROJECTS_PATH } from "../projectList.js";
 import { resolveFence } from "../model/fences.js";
 import { dispatchAfterMergeTools } from "../toolRun/afterMergeDispatch.js";
 import type { RerunFailedRun } from "../planRegister/rerunFailedRun.js";
@@ -173,7 +177,7 @@ import {
   flushPendingCheckSkips,
   recordSkippedCheck,
 } from "../fire/checkSkip.js";
-import { findProject, loadProjectList, parseProjectId } from "../projects.js";
+import { findProject, parseProjectId, projectId } from "../projects.js";
 import type { Project } from "../projects.js";
 import {
   defaultMarkerOrigin,
@@ -893,42 +897,87 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     keptReadings.set(key, base);
   }
 
-  function projectList(): ReturnType<typeof loadProjectList> {
-    return loadProjectList(process.env);
+  /** The deployment's served project list, from the resolution the
+   * top-level middleware already put on the request scope (node
+   * P6-N087, specification §3) — never `loadProjectList` itself any
+   * more. `undefined` (no resolution reached the scope at all) is
+   * named the same way a misconfigured list is: a route under
+   * `isViewPath` that `needsProjectList` somehow missed would
+   * otherwise fall back to nothing silently. */
+  function projectList():
+    { ok: true; projects: Project[] } | { ok: false; missing: string[] } {
+    const resolved = getRequestProjectList();
+    if (!resolved) {
+      return {
+        ok: false,
+        missing: [
+          "the deployment's project list was not resolved for this request",
+        ],
+      };
+    }
+    if (!resolved.ok) return { ok: false, missing: resolved.missing };
+    return { ok: true, projects: [...resolved.list.projects] };
   }
 
   function resolveProject(owner: string, repo: string): ProjectResolution {
-    const list = projectList();
-    if (!list.ok) {
+    const resolved = getRequestProjectList();
+    if (!resolved) {
       return {
         ok: false,
         status: 500,
-        message: `the deployment's project list is misconfigured: ${list.missing.join("; ")}`,
+        message:
+          "the deployment's project list was not resolved for this request",
       };
     }
-    const project = findProject(list.projects, owner, repo);
+    if (!resolved.ok) {
+      return {
+        ok: false,
+        status: 500,
+        message: `the deployment's project list is misconfigured: ${resolved.missing.join("; ")}`,
+      };
+    }
+    const project = findProject(resolved.list.projects, owner, repo);
     if (!project) {
+      const suffix =
+        resolved.list.source === "file"
+          ? ` (the list is ${PROJECTS_PATH} in ${projectId(resolved.list.anchor)}, read at ${resolved.list.sha})`
+          : "";
       return {
         ok: false,
         status: 404,
-        message: `${owner}/${repo} is not a project this deployment serves`,
+        message: `${owner}/${repo} is not a project this deployment serves${suffix}`,
       };
     }
-    return { ok: true, project, projects: list.projects };
+    return { ok: true, project, projects: [...resolved.list.projects] };
   }
 
-  /** The deployment's project list's first entry (P2-N054), for the
-   * old single-project paths this node redirects (criterion 3). */
+  /** The deployment's anchor (node P6-N087, specification §4): the
+   * repository `orchestration/projects.json` is read from, always
+   * served — never the resolved list's own first item, which the
+   * file's own order could otherwise move. For the old single-project
+   * paths this node redirects (P2-N054, criterion 3). */
   function firstProject(): ProjectResolution {
-    const list = projectList();
-    if (!list.ok) {
+    const resolved = getRequestProjectList();
+    if (!resolved) {
       return {
         ok: false,
         status: 500,
-        message: `the deployment's project list is misconfigured: ${list.missing.join("; ")}`,
+        message:
+          "the deployment's project list was not resolved for this request",
       };
     }
-    return { ok: true, project: list.projects[0]!, projects: list.projects };
+    if (!resolved.ok) {
+      return {
+        ok: false,
+        status: 500,
+        message: `the deployment's project list is misconfigured: ${resolved.missing.join("; ")}`,
+      };
+    }
+    return {
+      ok: true,
+      project: resolved.list.anchor,
+      projects: [...resolved.list.projects],
+    };
   }
 
   function overrideFor(

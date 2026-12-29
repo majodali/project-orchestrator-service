@@ -61,6 +61,40 @@ export function logWriteStep(
   );
 }
 
+/** What `logProjectList` carries beyond the envelope every line
+ * shares (node P6-N087, specification §8): emitted on a memo miss
+ * only, by `src/projectList.ts`'s own resolver, so the ordinary case
+ * (a warm instance's 60-second memo) is visible and the cost is
+ * bounded at one line a minute per instance. A line of its own, never
+ * a field on `write-step`, whose envelope is built key by key against
+ * a test of its own. */
+export interface ProjectListLogFields {
+  anchor: string;
+  source: "file" | "environment";
+  sha: string | null;
+  fallback: string | null;
+  ms: number;
+}
+
+/** One `project-list` line (node P6-N087, specification §8): the
+ * request scope's own envelope plus the resolution just taken. */
+export function logProjectList(fields: ProjectListLogFields): void {
+  const scope = getRequestScope();
+  console.log(
+    JSON.stringify({
+      event: "project-list",
+      requestId: scope.requestId,
+      project: scope.project,
+      place: scope.place,
+      anchor: fields.anchor,
+      source: fields.source,
+      sha: fields.sha,
+      fallback: fields.fallback,
+      ms: Math.round(fields.ms),
+    }),
+  );
+}
+
 /** What a service error's own line carries beyond the request scope's
  * own fields: the scope answers `requestId`, `project` and `place` by
  * default, each overridden here only when the caller already knows it

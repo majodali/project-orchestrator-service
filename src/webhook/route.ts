@@ -45,8 +45,9 @@
 
 import type { Context, Hono } from "hono";
 
-import { findProject, loadProjectList } from "../projects.js";
+import { findProject } from "../projects.js";
 import type { Project } from "../projects.js";
+import { getRequestProjectList } from "../model/requestScope.js";
 import { getDefaultVersionMarker } from "../marker/default.js";
 import type { VersionMarker } from "../marker/s3Marker.js";
 import { logServiceError } from "../model/writeLog.js";
@@ -87,6 +88,28 @@ export interface WebhookOptions {
    * through, overriding `defaultStoreForProject`. */
   storeFn?: (project: Project) => StateStore;
   now?: () => Date;
+}
+
+/** The deployment's project list, in the shape `findProject` reads,
+ * from the resolution the top-level middleware already put on the
+ * request scope (node P6-N087, specification §9) — never
+ * `loadProjectList` itself any more, matching every other reader.
+ * `undefined` (no resolution reached the scope at all) refuses the
+ * same way a misconfigured list does: there is nothing to serve this
+ * delivery against. */
+function resolvedProjectsOrMisconfigured(
+  scope: ReturnType<typeof getRequestProjectList>,
+): { ok: true; projects: Project[] } | { ok: false; missing: string[] } {
+  if (!scope) {
+    return {
+      ok: false,
+      missing: [
+        "the deployment's project list was not resolved for this request",
+      ],
+    };
+  }
+  if (!scope.ok) return { ok: false, missing: scope.missing };
+  return { ok: true, projects: [...scope.list.projects] };
 }
 
 export function registerWebhookRoutes(
@@ -153,7 +176,7 @@ export function registerWebhookRoutes(
 
     const list = options.projects
       ? { ok: true as const, projects: options.projects }
-      : loadProjectList(process.env);
+      : resolvedProjectsOrMisconfigured(getRequestProjectList());
     if (!list.ok) {
       return c.json({ ok: true, ignored: "no project list configured" });
     }
@@ -232,7 +255,7 @@ async function handleDeploymentReview(
 
   const list = options.projects
     ? { ok: true as const, projects: options.projects }
-    : loadProjectList(process.env);
+    : resolvedProjectsOrMisconfigured(getRequestProjectList());
   if (!list.ok) {
     return c.json({ ok: true, ignored: "no project list configured" });
   }
