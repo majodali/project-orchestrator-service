@@ -176,7 +176,7 @@ required reviewer (such as `ops-apply.yml`'s `apply` job, bound to
 run under "Deployments waiting for your approval" until the review is
 answered.
 
-### Adding a project (node P2-N054)
+### Adding a project (node P2-N054, node P6-N087)
 
 One deployment can serve several repositories, each its own
 `/mcp/<owner>/<repo>` endpoint path. Adding one is three things, in
@@ -191,15 +191,30 @@ this order:
    configured per repository — the installation is resolved through
    the App itself, at request time, per repository
    (`GET /repos/{owner}/{repo}/installation`).
-3. **The repository added to `MCP_PROJECTS`.** A comma-separated list
-   of `owner/repo`, one per repository, passed as this step's
-   environment variable and set as the `McpProjects` parameter in CI
-   (`vars.MCP_PROJECTS`, see "O8" below). `MCP_PROJECT` is still
-   accepted as the spelling of a list of one, for a single-project
-   deployment; setting both and disagreeing refuses every call,
-   naming both. A deployment with no list refuses every call, naming
-   what was required. There is no bare `/mcp` path (P2-N059): every
-   call names its own project.
+3. **The repository added to `orchestration/projects.json` in the
+   anchor repository.** The anchor is `MCP_PROJECTS`' own first item
+   (`MCP_PROJECT` is still accepted as the spelling of a list of one),
+   always served whether or not the file lists it; in production that
+   is majodali/project-orchestrator. Adding a project is a merged pull
+   request there, adding its `owner/repo` to the file's `projects`
+   array — **no Deploy, and no `MCP_PROJECTS` change.** The file wins
+   whenever it exists and parses; `MCP_PROJECTS` is the anchor and the
+   fallback — what a deployment serves if the file is absent, or if a
+   read of it fails for any reason other than being absent (a
+   transport error, the GitHub App not yet configured there). A file
+   that exists but is malformed refuses every call outright, naming
+   the file, the commit and what was required, with no fallback: a
+   silent fallback there would let an edit change what is served
+   without saying so. A merged change to the file can take up to 60
+   seconds to be served (the resolved list's own per-instance memo).
+   Nothing in GitHub enforces who may change the file today — it is
+   the owner's by this plan, this runbook and `CLAUDE.md`; decision
+   D810 holds the question of a required check. `service_identity`
+   answers the anchor, which of the two supplied the served list, and,
+   for the file, the commit it was read at. A deployment with no
+   `MCP_PROJECTS`/`MCP_PROJECT` at all still refuses every call, naming
+   what was required, file or no file. There is no bare `/mcp` path
+   (P2-N059): every call names its own project.
 
 Each project's own `.mcp.json` names its own path,
 `/mcp/<owner>/<repo>` (see "Enlisting a repository" in
@@ -1328,22 +1343,31 @@ repository:
 
 1. In the task's own API trigger row, generate its bearer token once
    (prefixed `sk-ant-oat01-`, shown once, not retrievable afterward).
-2. Store it in Secrets Manager under a name of the form
-   `agent/<repository name>/<role>` — apart from this repository's own
-   secrets, which keep the `project-orchestrator-service/` prefix
-   (`docs/deploy-role-permissions.md`'s
+2. Store it in Secrets Manager under a name beginning
+   `agent/project-orchestrator` — the one prefix the execution role
+   reads (`template.yaml`'s `ReadFireTokens` statement,
+   `secret:agent/project-orchestrator*`; apart from this repository's
+   own secrets, which keep the `project-orchestrator-service/` prefix,
+   `docs/deploy-role-permissions.md`'s
    `SecretsForDeployTimeResolutionAndSmokeToken` names three of them;
-   D166, P2-N049 rework):
+   D166, P2-N049 rework). For a task on this coordinating repository
+   itself, `agent/project-orchestrator/<role>`; for a task on another
+   repository, `agent/project-orchestrator/<repo>/<role>`, the
+   recommended form majodali/methodology-tools uses today:
 
    ```sh
    aws secretsmanager create-secret \
      --region "$AWS_REGION" \
-     --name agent/<repository name>/<role> \
+     --name agent/project-orchestrator/<repo>/<role> \
      --secret-string "$TOKEN"
    ```
 
-   For the two D122 tasks: `agent/project-orchestrator/planner` and
-   `agent/project-orchestrator/implementer`.
+   For the two D122 tasks, on this coordinating repository itself:
+   `agent/project-orchestrator/planner` and
+   `agent/project-orchestrator/implementer`. This service's own roles
+   keep `agent/project-orchestrator-service/<role>` (set in
+   `orchestration/orchestrator.json` today) — a third name, still
+   inside the one prefix the rule states, as a string.
    The token is never committed, pasted into a session, or logged —
    only its secret's name is settings-file data.
 
@@ -1353,7 +1377,7 @@ repository:
    ```json
    {
      "trig": "<the trig_ identifier from O1>",
-     "secret": "agent/<repository name>/<role>"
+     "secret": "agent/project-orchestrator/<repo>/<role>"
    }
    ```
 

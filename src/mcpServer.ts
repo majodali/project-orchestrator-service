@@ -14,6 +14,8 @@ import { z } from "zod";
 import { getServiceIdentity } from "./serviceInfo.js";
 import type { InvokedQualifierInfo } from "./serviceInfo.js";
 import { describeLastSeenGithubRateLimit } from "./planRegister/defaultFetcher.js";
+import { getRequestProjectList } from "./model/requestScope.js";
+import { projectId } from "./projects.js";
 import { SERVER_INSTRUCTIONS, registerStateTools } from "./stateTools.js";
 import type { StateToolsOptions } from "./stateTools.js";
 import { registerWakeTools } from "./wake/tool.js";
@@ -56,6 +58,37 @@ const identityOutputShape = {
       "GitHub's installation rate limit as last seen on any call, read " +
         "without a GitHub call of its own; null before any call has answered " +
         "with the headers (node P2-N179).",
+    ),
+  projectsAnchor: z
+    .string()
+    .optional()
+    .describe(
+      "The repository the served project list is read from, owner/repo " +
+        "(node P6-N087): the first item of MCP_PROJECTS/MCP_PROJECT, always " +
+        "served whether or not orchestration/projects.json there lists it.",
+    ),
+  projectsSource: z
+    .enum(["file", "environment"])
+    .optional()
+    .describe(
+      '"file" when orchestration/projects.json in the anchor supplied the ' +
+        'served list; "environment" when it is absent, malformed and ' +
+        "refused, or unreadable and fallen back from (node P6-N087).",
+    ),
+  projectsSha: z
+    .string()
+    .optional()
+    .describe(
+      "The commit orchestration/projects.json was read at, when " +
+        'projectsSource is "file" (node P6-N087). Absent otherwise.',
+    ),
+  projectsFallback: z
+    .string()
+    .optional()
+    .describe(
+      "Why the environment list stands although a read of " +
+        "orchestration/projects.json was attempted (node P6-N087). Absent " +
+        "unless a read failed for a reason other than the file being absent.",
     ),
 } as const;
 
@@ -145,9 +178,24 @@ export function createMcpServer(
           ? `${options.project.owner}/${options.project.repo}`
           : undefined,
       );
+      const resolvedProjectList = getRequestProjectList();
+      const projectListFields =
+        resolvedProjectList && resolvedProjectList.ok
+          ? {
+              projectsAnchor: projectId(resolvedProjectList.list.anchor),
+              projectsSource: resolvedProjectList.list.source,
+              ...(resolvedProjectList.list.sha !== null
+                ? { projectsSha: resolvedProjectList.list.sha }
+                : {}),
+              ...(resolvedProjectList.list.fallback !== null
+                ? { projectsFallback: resolvedProjectList.list.fallback }
+                : {}),
+            }
+          : {};
       const structuredContent = identityOutputSchema.parse({
         ...identity,
         githubRateLimit: describeLastSeenGithubRateLimit(),
+        ...projectListFields,
       });
       return {
         content: [

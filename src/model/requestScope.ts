@@ -14,6 +14,8 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 
+import type { ProjectListResolution } from "../projectList.js";
+
 /** The families a GitHub call through `instrumentedFetch`
  * (`src/planRegister/githubRateLimit.ts`'s `wrapFetchWithRateLimit`) is
  * sorted into (node P2-N289, criterion 1): "ref" covers resolving a
@@ -69,6 +71,12 @@ export interface RequestScope {
    * kinds of request can be told apart on the `github-calls` line
    * alone, without reading the page. */
   answeredFromReading?: boolean;
+  /** The deployment's served project list, resolved once per request
+   * by the middleware (node P6-N087, specification §3) for a path
+   * `needsProjectList` names: `undefined` on a scope no middleware
+   * populated (every reader outside one of those paths, and `EMPTY_SCOPE`
+   * itself), never mutated once set. */
+  projectList?: ProjectListResolution;
 }
 
 const EMPTY_SCOPE: RequestScope = {
@@ -126,6 +134,24 @@ export function markAnsweredFromReading(): void {
   const scope = getRequestScope();
   if (!scope.githubCalls) return;
   scope.answeredFromReading = true;
+}
+
+/** Sets the ambient scope's own resolved project list (node P6-N087):
+ * a no-op outside any `runWithRequestScope`, the same guard
+ * `recordGithubCall` above uses, so this never mutates the shared
+ * `EMPTY_SCOPE`. */
+export function setRequestProjectList(list: ProjectListResolution): void {
+  const scope = storage.getStore();
+  if (!scope) return;
+  scope.projectList = list;
+}
+
+/** The ambient scope's own resolved project list, or `undefined` on a
+ * scope nothing populated (node P6-N087) — every reader outside a
+ * path `needsProjectList` names, and the CLI, and every test that
+ * never wraps itself in one. */
+export function getRequestProjectList(): ProjectListResolution | undefined {
+  return getRequestScope().projectList;
 }
 
 /** The ambient scope's own `githubCalls` write-step line (node

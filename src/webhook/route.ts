@@ -15,7 +15,13 @@
  * touch no owned path (`src/webhook/push.ts`'s `touchedOwnedPaths`);
  * and a push the service made itself (`pushIsServiceMade`, checked
  * only once a push both is to the default branch and touches an
- * owned path — the cases before it need no marker read).
+ * owned path — the cases before it need no marker read). The one
+ * exception is the project list itself: when no resolution reached
+ * the request scope at all, or the resolved list is misconfigured
+ * (RU-013), neither push nor `deployment_review` can be served
+ * against anything, and both answer 500 `server_misconfigured`
+ * (node P6-N087, specification §9) — the one case here worth a
+ * retry, unlike a repository the list simply does not serve.
  *
  * The one case that writes: a push to the default branch, touching an
  * owned path, that the service did not make. The marker's `sha`
@@ -45,8 +51,9 @@
 
 import type { Context, Hono } from "hono";
 
-import { findProject, loadProjectList } from "../projects.js";
+import { findProject } from "../projects.js";
 import type { Project } from "../projects.js";
+import { getRequestProjectList } from "../model/requestScope.js";
 import { getDefaultVersionMarker } from "../marker/default.js";
 import type { VersionMarker } from "../marker/s3Marker.js";
 import { logServiceError } from "../model/writeLog.js";
@@ -87,6 +94,40 @@ export interface WebhookOptions {
    * through, overriding `defaultStoreForProject`. */
   storeFn?: (project: Project) => StateStore;
   now?: () => Date;
+}
+
+/** The deployment's project list, in the shape `findProject` reads,
+ * from the resolution the top-level middleware already put on the
+ * request scope (node P6-N087, specification §9) — never
+ * `loadProjectList` itself any more, matching every other reader.
+ * `undefined` (no resolution reached the scope at all) refuses the
+ * same way a misconfigured list does, each case's own message built
+ * exactly as `httpApp.ts`'s and `view/routes.ts`'s own readers build
+ * it, naming the route only in the "not resolved" case: there is
+ * nothing to serve this delivery against, so unlike the `ignored`
+ * 200s this route otherwise answers, this is the one case worth a
+ * retry, answered 500 at each call site below. */
+function resolvedProjectsOrMisconfigured(
+  scope: ReturnType<typeof getRequestProjectList>,
+  routePath: string,
+):
+  | { ok: true; projects: Project[] }
+  | { ok: false; status: 500; message: string } {
+  if (!scope) {
+    return {
+      ok: false,
+      status: 500,
+      message: `the deployment's project list was not resolved for this request (route ${routePath})`,
+    };
+  }
+  if (!scope.ok) {
+    return {
+      ok: false,
+      status: 500,
+      message: `the deployment's project list is misconfigured: ${scope.missing.join("; ")}`,
+    };
+  }
+  return { ok: true, projects: [...scope.list.projects] };
 }
 
 export function registerWebhookRoutes(
@@ -153,9 +194,15 @@ export function registerWebhookRoutes(
 
     const list = options.projects
       ? { ok: true as const, projects: options.projects }
-      : loadProjectList(process.env);
+      : resolvedProjectsOrMisconfigured(
+          getRequestProjectList(),
+          c.req.routePath,
+        );
     if (!list.ok) {
-      return c.json({ ok: true, ignored: "no project list configured" });
+      return c.json(
+        { error: "server_misconfigured", reason: list.message },
+        list.status,
+      );
     }
     const project = findProject(
       list.projects,
@@ -232,9 +279,12 @@ async function handleDeploymentReview(
 
   const list = options.projects
     ? { ok: true as const, projects: options.projects }
-    : loadProjectList(process.env);
+    : resolvedProjectsOrMisconfigured(getRequestProjectList(), c.req.routePath);
   if (!list.ok) {
-    return c.json({ ok: true, ignored: "no project list configured" });
+    return c.json(
+      { error: "server_misconfigured", reason: list.message },
+      list.status,
+    );
   }
   const project = findProject(
     list.projects,

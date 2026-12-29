@@ -1,8 +1,10 @@
+import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../src/httpApp.js";
 import type { State } from "../src/model/schema.js";
 import { StateStore } from "../src/model/store.js";
+import { registerViewRoutes } from "../src/view/routes.js";
 import type { ProjectOverride } from "../src/view/routes.js";
 import { node, sampleState, stateJson } from "./support/states.js";
 import {
@@ -12,11 +14,13 @@ import {
   REPO,
   SHA_A,
   SHA_B,
+  SHA_C,
   attributeText,
   textOf,
   validCookie,
   viewEnv,
 } from "./support/view.js";
+import { PROJECTS_PATH } from "../src/projectList.js";
 
 /**
  * The view over several projects (node P2-N057): one deployment
@@ -67,7 +71,11 @@ function secondRepo(): FakeRepository {
   return repo;
 }
 
-function appOverBoth(first: FakeRepository, second: FakeRepository) {
+function appOverBoth(
+  first: FakeRepository,
+  second: FakeRepository,
+  options: Parameters<typeof createApp>[0] = {},
+) {
   const projects: ProjectOverride[] = [
     {
       owner: first.owner,
@@ -86,7 +94,10 @@ function appOverBoth(first: FakeRepository, second: FakeRepository) {
       }),
     },
   ];
-  return createApp({ view: { projects, now: () => NOW } });
+  return createApp({
+    ...options,
+    view: { ...options.view, projects, now: () => NOW },
+  });
 }
 
 async function get(app: ReturnType<typeof createApp>, path: string) {
@@ -296,5 +307,73 @@ describe("the old, single-project paths (criterion 3)", () => {
     expect(res.status).toBe(405);
     expect(first.commits).toHaveLength(0);
     expect(second.commits).toHaveLength(0);
+  });
+});
+
+describe("the served list from a checked file (node P6-N087, criterion 6)", () => {
+  it("names the file and the commit read in the refusal for a repository outside the resolved list", async () => {
+    const first = firstRepo();
+    const second = secondRepo();
+    const anchorFileRepo = new FakeRepository(OWNER, REPO);
+    anchorFileRepo.heads.set("main", SHA_C);
+    anchorFileRepo.setFile(
+      SHA_C,
+      PROJECTS_PATH,
+      `{"projects":["${OWNER}/${REPO}","${SECOND_OWNER}/${SECOND_REPO}"]}`,
+    );
+    const app = appOverBoth(first, second, {
+      projectList: { readerFor: () => anchorFileRepo, cache: new Map() },
+    });
+
+    const page = await get(app, "/view/someone-else/other-repo");
+    expect(page.res.status).toBe(404);
+    expect(page.html).toContain("is not a project this deployment serves");
+    expect(page.html).toContain(PROJECTS_PATH);
+    expect(page.html).toContain(`${OWNER}/${REPO}`);
+    expect(page.html).toContain(SHA_C);
+  });
+
+  it("still serves every project it lists, exactly as the environment list would", async () => {
+    const first = firstRepo();
+    const second = secondRepo();
+    const anchorFileRepo = new FakeRepository(OWNER, REPO);
+    anchorFileRepo.heads.set("main", SHA_C);
+    anchorFileRepo.setFile(
+      SHA_C,
+      PROJECTS_PATH,
+      `{"projects":["${OWNER}/${REPO}","${SECOND_OWNER}/${SECOND_REPO}"]}`,
+    );
+    const app = appOverBoth(first, second, {
+      projectList: { readerFor: () => anchorFileRepo, cache: new Map() },
+    });
+
+    const secondTree = await get(app, `/view/${SECOND_OWNER}/${SECOND_REPO}`);
+    expect(secondTree.res.status).toBe(200);
+    expect(textOf(secondTree.html)).toContain("The pilot's own root");
+  });
+
+  it("answers 500 naming the route when no resolution reached the request scope at all — the case httpApp's own resolveProject is tested the same way for", async () => {
+    // `registerViewRoutes` called directly, never through `createApp`,
+    // so nothing ever calls `setRequestProjectList`: every one of the
+    // view's own readers (`resolveProject`, `firstProject` and
+    // `projectList`) must answer this case on its own, the same way
+    // the other four readers do (node P6-N087, specification §3).
+    const app = new Hono();
+    registerViewRoutes(app, { now: () => NOW });
+    const res = await app.request("/view", {
+      headers: { Cookie: validCookie() },
+    });
+    expect(res.status).toBe(500);
+    expect(await res.text()).toContain("/view");
+  });
+
+  it("the old single-project redirect answers 500 naming its own route the same way", async () => {
+    const app = new Hono();
+    registerViewRoutes(app, { now: () => NOW });
+    const res = await app.request("/view/node/P1-N001", {
+      headers: { Cookie: validCookie() },
+    });
+    expect(res.status).toBe(500);
+    expect(await res.text()).toContain("/view/node/:id");
   });
 });

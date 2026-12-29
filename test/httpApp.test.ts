@@ -1,9 +1,14 @@
 import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createApp, mcpFaultResponse } from "../src/httpApp.js";
+import { createApp, mcpFaultResponse, resolveProject } from "../src/httpApp.js";
 import { githubRateLimitTrackerForTests } from "../src/planRegister/defaultFetcher.js";
 import { getServiceIdentity } from "../src/serviceInfo.js";
+import {
+  PROJECTS_PATH,
+  resetProjectListCacheForTests,
+} from "../src/projectList.js";
+import { FakeRepository } from "./support/view.js";
 
 /**
  * Integration test for the reachability slice (chunk 1 child B,
@@ -48,6 +53,12 @@ const TOOLS_LIST_BODY = {
 };
 
 const ORIGINAL_ENV = { ...process.env };
+
+// Node P6-N087: this file's own describe blocks give the same anchor
+// (majodali/project-orchestrator) different `MCP_PROJECTS` lists, so
+// the served list's own per-instance memo (src/projectList.ts) must
+// never carry one test's resolution into another's.
+beforeEach(() => resetProjectListCacheForTests());
 
 describe("GET /health", () => {
   it("answers unauthenticated", async () => {
@@ -204,6 +215,9 @@ describe("POST /mcp — service_identity", () => {
           version: string;
           commit: string;
           project: string;
+          projectsAnchor: string;
+          projectsSource: string;
+          projectsFallback: string;
         };
       };
     };
@@ -215,6 +229,12 @@ describe("POST /mcp — service_identity", () => {
       // Last-seen GitHub rate limit (node P2-N179, criterion 5): null
       // here, since this test makes no GitHub call of its own.
       githubRateLimit: null,
+      // Node P6-N087: this deployment has no GitHub App configured, so
+      // the served list's own read falls back to the environment list,
+      // named here rather than silently.
+      projectsAnchor: "majodali/project-orchestrator",
+      projectsSource: "environment",
+      projectsFallback: expect.stringContaining("GitHub App is not configured"),
     });
   });
 });
@@ -374,5 +394,129 @@ describe("mcpFaultResponse (P2-N252, criterion 2)", () => {
     const body = (await res.json()) as { error: { message: string } };
     expect(body.error.message).toContain("a plain string fault");
     logSpy.mockRestore();
+  });
+});
+
+describe("the served project list, from a checked file (node P6-N087)", () => {
+  beforeEach(() => {
+    process.env.MCP_AUTH_TOKEN = "test-token-123";
+    process.env.MCP_PROJECT = "majodali/project-orchestrator";
+  });
+  afterEach(() => {
+    process.env = { ...ORIGINAL_ENV };
+  });
+
+  function repoWithFile(projectsJson: string): FakeRepository {
+    const repo = new FakeRepository("majodali", "project-orchestrator");
+    repo.heads.set("main", "a".repeat(40));
+    repo.setFile(repo.heads.get("main")!, PROJECTS_PATH, projectsJson);
+    return repo;
+  }
+
+  it("answers service_identity with the anchor, the file as source, and the commit read (criterion 2)", async () => {
+    const repo = repoWithFile(
+      '{"projects":["majodali/project-orchestrator","majodali/methodology-tools"]}',
+    );
+    const app = createApp({
+      projectList: { readerFor: () => repo, cache: new Map() },
+    });
+    const res = await app.request(
+      mcpRequest(TOOLS_CALL_BODY, { Authorization: "Bearer test-token-123" }),
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      result: {
+        structuredContent: {
+          projectsAnchor: string;
+          projectsSource: string;
+          projectsSha: string;
+          projectsFallback?: string;
+        };
+      };
+    };
+    expect(body.result.structuredContent.projectsAnchor).toBe(
+      "majodali/project-orchestrator",
+    );
+    expect(body.result.structuredContent.projectsSource).toBe("file");
+    expect(body.result.structuredContent.projectsSha).toBe(
+      repo.heads.get("main"),
+    );
+    expect(body.result.structuredContent.projectsFallback).toBeUndefined();
+  });
+
+  it("serves a repository the file lists but the environment does not (criterion 2)", async () => {
+    const repo = repoWithFile(
+      '{"projects":["majodali/project-orchestrator","majodali/methodology-tools"]}',
+    );
+    const app = createApp({
+      projectList: { readerFor: () => repo, cache: new Map() },
+    });
+    const res = await app.request(
+      mcpRequest(
+        TOOLS_CALL_BODY,
+        { Authorization: "Bearer test-token-123" },
+        "/mcp/majodali/methodology-tools",
+      ),
+    );
+    expect(res.status).toBe(200);
+  });
+
+  it("names the file and the commit read in the 404 for a repository outside the resolved list (criterion 6)", async () => {
+    const repo = repoWithFile('{"projects":["majodali/project-orchestrator"]}');
+    const app = createApp({
+      projectList: { readerFor: () => repo, cache: new Map() },
+    });
+    const res = await app.request(
+      mcpRequest(
+        TOOLS_CALL_BODY,
+        { Authorization: "Bearer test-token-123" },
+        "/mcp/someone/else",
+      ),
+    );
+    expect(res.status).toBe(404);
+    const body = (await res.json()) as { reason: string };
+    expect(body.reason).toContain(PROJECTS_PATH);
+    expect(body.reason).toContain("majodali/project-orchestrator");
+    expect(body.reason).toContain(repo.heads.get("main"));
+  });
+
+  it("answers 500 server_misconfigured, naming the route, when a reader finds no resolution on the scope at all (criterion 6)", () => {
+    const fakeContext = {
+      req: { routePath: "/mcp/:owner/:repo" },
+      json: (body: unknown, status: number) =>
+        new Response(JSON.stringify(body), { status }),
+    } as unknown as Parameters<typeof resolveProject>[0];
+    const result = resolveProject(fakeContext, {
+      owner: "majodali",
+      repo: "project-orchestrator",
+    });
+    expect(result).toBeInstanceOf(Response);
+    expect((result as Response).status).toBe(500);
+  });
+
+  it("memoises the resolve, adding no further GitHub calls on a warm request (criterion 7)", async () => {
+    // `FakeRepository` never calls through `instrumentedFetch`, so the
+    // cold/warm counters this criterion asks about are exercised for
+    // real with `GithubAppRegisterFetcher` over a stub `fetch`
+    // (test/projectList.test.ts, "GitHub call counters"); here the
+    // observable surface is the one the owner actually reads: the
+    // memo serves the second, warm call with no further file read, so
+    // `service_identity` answers the same resolution both times.
+    const repo = repoWithFile('{"projects":["majodali/project-orchestrator"]}');
+    const app = createApp({
+      projectList: { readerFor: () => repo, cache: new Map() },
+    });
+
+    const first = await app.request(
+      mcpRequest(TOOLS_CALL_BODY, { Authorization: "Bearer test-token-123" }),
+    );
+    expect(first.status).toBe(200);
+    const readCallsAtFirstAnswer = repo.readCalls.length;
+
+    const second = await app.request(
+      mcpRequest(TOOLS_CALL_BODY, { Authorization: "Bearer test-token-123" }),
+    );
+    expect(second.status).toBe(200);
+    expect(repo.readCalls).toHaveLength(readCallsAtFirstAnswer);
   });
 });

@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../src/httpApp.js";
 import { StateStore } from "../src/model/store.js";
@@ -349,5 +349,67 @@ describe("the service's own next write clears the alert (criterion 18d: before a
     });
 
     expect((await marker.read(OWNER, REPO))?.unexpected).toBeNull();
+  });
+});
+
+describe("the served project list, from the request scope rather than loadProjectList (node P6-N087, criterion 6)", () => {
+  const ORIGINAL_ENV = { ...process.env };
+
+  afterEach(() => {
+    process.env = { ...ORIGINAL_ENV };
+  });
+
+  it("still serves a push for a repository MCP_PROJECT names, with no options.webhook.projects override", async () => {
+    process.env.MCP_PROJECT = `${OWNER}/${REPO}`;
+    const marker = new FakeVersionMarker();
+    const body = pushBody();
+    const res = await createApp({
+      webhook: { secret: async () => SECRET, marker, now: () => NOW },
+    }).request("/github/webhook", {
+      method: "POST",
+      headers: { "X-GitHub-Event": "push", "X-Hub-Signature-256": sign(body) },
+      body,
+    });
+    expect(await res.json()).toMatchObject({ unexpected: true });
+  });
+
+  it("still ignores a push for a repository outside that list", async () => {
+    process.env.MCP_PROJECT = `${OWNER}/${REPO}`;
+    const marker = new FakeVersionMarker();
+    const body = pushBody({
+      repository: {
+        name: "elsewhere",
+        owner: { login: "someone" },
+        default_branch: "main",
+      },
+    });
+    const res = await createApp({
+      webhook: { secret: async () => SECRET, marker, now: () => NOW },
+    }).request("/github/webhook", {
+      method: "POST",
+      headers: { "X-GitHub-Event": "push", "X-Hub-Signature-256": sign(body) },
+      body,
+    });
+    expect(await res.json()).toMatchObject({
+      ignored: "someone/elsewhere is not served",
+    });
+  });
+
+  it("answers 500 server_misconfigured, never ignored, when no project list can be resolved at all", async () => {
+    delete process.env.MCP_PROJECT;
+    delete process.env.MCP_PROJECTS;
+    const marker = new FakeVersionMarker();
+    const body = pushBody();
+    const res = await createApp({
+      webhook: { secret: async () => SECRET, marker, now: () => NOW },
+    }).request("/github/webhook", {
+      method: "POST",
+      headers: { "X-GitHub-Event": "push", "X-Hub-Signature-256": sign(body) },
+      body,
+    });
+    expect(res.status).toBe(500);
+    const json = (await res.json()) as { error: string; reason: string };
+    expect(json.error).toBe("server_misconfigured");
+    expect(marker.writes).toHaveLength(0);
   });
 });

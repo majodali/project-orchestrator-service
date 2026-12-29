@@ -54,8 +54,10 @@ import { requireBearerToken } from "./auth.js";
 import { parseInvokedQualifier } from "./lambdaQualifier.js";
 import { createMcpServer } from "./mcpServer.js";
 import type { CreateMcpServerOptions } from "./mcpServer.js";
-import { findProject, loadProjectList } from "./projects.js";
+import { findProject, projectId } from "./projects.js";
 import type { Project } from "./projects.js";
+import { PROJECTS_PATH, resolveProjectList } from "./projectList.js";
+import type { ResolveProjectListOptions } from "./projectList.js";
 import { defaultStoreForProject } from "./stateTools.js";
 import { addImprovementEntry } from "./model/loop.js";
 import { NODE_ID } from "./model/schema.js";
@@ -64,9 +66,11 @@ import {
   logServiceError,
 } from "./model/writeLog.js";
 import {
+  getRequestProjectList,
   getRequestScope,
   logGithubCalls,
   runWithRequestScope,
+  setRequestProjectList,
 } from "./model/requestScope.js";
 import { getServiceIdentity } from "./serviceInfo.js";
 import type { InvokedQualifierInfo } from "./serviceInfo.js";
@@ -121,6 +125,25 @@ export interface CreateAppOptions {
   /** Test-only: the webhook route's project list, marker and secret
    * (src/webhook/route.ts). */
   webhook?: WebhookOptions;
+  /** Test-only: the served project list's own resolver options
+   * (src/projectList.ts, node P6-N087) — the reader, clock and memo a
+   * test gives its own anchor, so a test can exercise the file
+   * winning, a malformed file's refusal, or a fallback without
+   * reaching real git or sharing another test's memo. Production
+   * takes every default. */
+  projectList?: ResolveProjectListOptions;
+}
+
+/** True for a path the request-scope middleware resolves the served
+ * project list for before `next()` runs (node P6-N087, specification
+ * §3): every `/mcp/` call, every view path, and the webhook — the
+ * only three places any of the five readers run. `/health` and `/`
+ * answer `false`, so neither makes a GitHub call. Exported so a test
+ * can check the boundary directly, without a full request. */
+export function needsProjectList(path: string): boolean {
+  return (
+    path.startsWith("/mcp/") || isViewPath(path) || path === "/github/webhook"
+  );
 }
 
 /**
@@ -238,6 +261,60 @@ function invokedQualifier(c: Context): InvokedQualifierInfo | undefined {
   return { qualifier: parseInvokedQualifier(invokedFunctionArn) ?? "$LATEST" };
 }
 
+/** Resolves the project a `/mcp/:owner/:repo` call is for, from the
+ * resolution the top-level middleware already put on the request
+ * scope (node P6-N087, specification §3) — never `loadProjectList`
+ * itself any more. Returns the response to send instead when no
+ * resolution reached the scope at all (a loud programming error, never
+ * a quiet fallback), the deployment's project list is misconfigured
+ * (RU-013), or the named path is outside it; none of the three names
+ * a token or another project (criterion 3). Exported so a test can
+ * call it directly, outside any request scope, and see the first case
+ * (node P6-N087, specification §3). */
+export function resolveProject(
+  c: Context,
+  params: { owner: string; repo: string },
+): Project | Response {
+  const resolved = getRequestProjectList();
+  if (!resolved) {
+    return c.json(
+      {
+        error: "server_misconfigured",
+        reason: `the deployment's project list was not resolved for this request (route ${c.req.routePath})`,
+      },
+      500,
+    );
+  }
+  if (!resolved.ok) {
+    return c.json(
+      {
+        error: "server_misconfigured",
+        reason: `the deployment's project list is misconfigured: ${resolved.missing.join("; ")}`,
+      },
+      500,
+    );
+  }
+  const project = findProject(
+    resolved.list.projects,
+    params.owner,
+    params.repo,
+  );
+  if (!project) {
+    const suffix =
+      resolved.list.source === "file"
+        ? ` (the list is ${PROJECTS_PATH} in ${projectId(resolved.list.anchor)}, read at ${resolved.list.sha})`
+        : "";
+    return c.json(
+      {
+        error: "not_found",
+        reason: `${params.owner}/${params.repo} is not a project this deployment serves${suffix}`,
+      },
+      404,
+    );
+  }
+  return project;
+}
+
 export function createApp(options: CreateAppOptions = {}): Hono {
   const app = new Hono();
 
@@ -260,6 +337,12 @@ export function createApp(options: CreateAppOptions = {}): Hono {
         place: c.req.routePath,
       },
       async () => {
+        // Resolved once per request (node P6-N087, specification §3),
+        // only for a path one of the five readers actually serves —
+        // `/health` and `/` make no GitHub call either way.
+        if (needsProjectList(c.req.path)) {
+          setRequestProjectList(await resolveProjectList(options.projectList));
+        }
         await next();
         // One `github-calls` line per request, `/mcp` and `/view`
         // alike (node P2-N289, criterion 1): after every call this
@@ -312,37 +395,6 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   app.get("/", (c) => {
     return c.redirect("/view" + new URL(c.req.url).search, 302);
   });
-
-  /** Resolves the project a `/mcp/:owner/:repo` call is for. Returns
-   * the response to send instead when the deployment's project list
-   * is misconfigured (RU-013) or the named path is outside it;
-   * neither names a token or another project (criterion 3). */
-  function resolveProject(
-    c: Context,
-    params: { owner: string; repo: string },
-  ): Project | Response {
-    const list = loadProjectList(process.env);
-    if (!list.ok) {
-      return c.json(
-        {
-          error: "server_misconfigured",
-          reason: `the deployment's project list is misconfigured: ${list.missing.join("; ")}`,
-        },
-        500,
-      );
-    }
-    const project = findProject(list.projects, params.owner, params.repo);
-    if (!project) {
-      return c.json(
-        {
-          error: "not_found",
-          reason: `${params.owner}/${params.repo} is not a project this deployment serves`,
-        },
-        404,
-      );
-    }
-    return project;
-  }
 
   /** One of the service's own symptoms (P5-N113, criterion 6): an
    * error that escaped every registered tool's own handling (which
