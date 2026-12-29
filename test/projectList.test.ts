@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   PROJECT_LIST_TTL_MS,
@@ -512,5 +512,124 @@ describe("resolveProjectList — GitHub call counters (criterion 7)", () => {
         expect(warmCounts.otherRead).toBe(1);
       },
     );
+  });
+});
+
+describe("resolveProjectList — the project-list log line (specification §8)", () => {
+  function loggedLines(fn: () => Promise<void>): Promise<unknown[]> {
+    const logged: unknown[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((line) => {
+      logged.push(JSON.parse(String(line)));
+    });
+    return fn()
+      .then(() => logged)
+      .finally(() => spy.mockRestore());
+  }
+
+  it("emits one project-list line naming the anchor, source and ms on a memo miss when the file is absent", async () => {
+    const repo = freshRepo();
+    const lines = await loggedLines(async () => {
+      await resolveProjectList({
+        env: ANCHOR_ENV,
+        readerFor: () => repo,
+        cache: new Map(),
+        now: () => new Date("2026-12-29T00:00:00Z"),
+      });
+    });
+    const line = lines.find(
+      (l): l is Record<string, unknown> =>
+        typeof l === "object" &&
+        l !== null &&
+        (l as { event?: unknown }).event === "project-list",
+    );
+    expect(line).toMatchObject({
+      event: "project-list",
+      anchor: `${OWNER}/${REPO}`,
+      source: "environment",
+      sha: null,
+      fallback: null,
+    });
+    expect(typeof (line as { ms: unknown }).ms).toBe("number");
+  });
+
+  it("names the commit read when the file wins", async () => {
+    const repo = freshRepo();
+    repo.setFile(SHA, PROJECTS_PATH, '{"projects":["other/one"]}');
+    const lines = await loggedLines(async () => {
+      await resolveProjectList({
+        env: ANCHOR_ENV,
+        readerFor: () => repo,
+        cache: new Map(),
+      });
+    });
+    expect(lines).toContainEqual(
+      expect.objectContaining({
+        event: "project-list",
+        source: "file",
+        sha: SHA,
+        fallback: null,
+      }),
+    );
+  });
+
+  it("names the fallback reason when any other read failure falls back to the environment list", async () => {
+    const repo = freshRepo();
+    repo.failRead = { path: PROJECTS_PATH, status: 502 };
+    const lines = await loggedLines(async () => {
+      await resolveProjectList({
+        env: ANCHOR_ENV,
+        readerFor: () => repo,
+        cache: new Map(),
+      });
+    });
+    expect(lines).toContainEqual(
+      expect.objectContaining({
+        event: "project-list",
+        source: "environment",
+        sha: null,
+        fallback: expect.stringContaining("502"),
+      }),
+    );
+  });
+
+  it("carries the request scope's own requestId, project and place, as every other line does", async () => {
+    const repo = freshRepo();
+    const lines = await loggedLines(() =>
+      runWithRequestScope(
+        {
+          requestId: "req-9",
+          project: "owner/repo",
+          place: "/mcp/:owner/:repo",
+        },
+        async () => {
+          await resolveProjectList({
+            env: ANCHOR_ENV,
+            readerFor: () => repo,
+            cache: new Map(),
+          });
+        },
+      ),
+    );
+    expect(lines).toContainEqual(
+      expect.objectContaining({
+        event: "project-list",
+        requestId: "req-9",
+        project: "owner/repo",
+        place: "/mcp/:owner/:repo",
+      }),
+    );
+  });
+
+  it("emits nothing on a warm, memoised call — at most one line a minute per instance", async () => {
+    const repo = freshRepo();
+    const cache = new Map();
+    const opts = { env: ANCHOR_ENV, readerFor: () => repo, cache };
+    await resolveProjectList(opts);
+    const lines = await loggedLines(async () => {
+      await resolveProjectList(opts);
+    });
+    expect(
+      lines.filter((l) => (l as { event?: unknown }).event === "project-list"),
+    ).toHaveLength(0);
   });
 });

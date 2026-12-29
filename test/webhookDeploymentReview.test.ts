@@ -345,4 +345,23 @@ describe("the served project list, from the request scope rather than loadProjec
       ignored: "someone/elsewhere is not served",
     });
   });
+
+  it("answers 500 server_misconfigured, never ignored, when no project list can be resolved at all", async () => {
+    delete process.env.MCP_PROJECT;
+    delete process.env.MCP_PROJECTS;
+    const repo = repoWithState();
+    const app = createApp({
+      webhook: {
+        secret: async () => SECRET,
+        now: () => NOW,
+        storeFn: () =>
+          new StateStore({ reader: repo, writer: repo, now: () => NOW }),
+      },
+    });
+    const res = await post(app, requestedBody());
+    expect(res.status).toBe(500);
+    const body = (await res.json()) as { error: string; reason: string };
+    expect(body.error).toBe("server_misconfigured");
+    expect(journalLines(repo)).toEqual([]);
+  });
 });

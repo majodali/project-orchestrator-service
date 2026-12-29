@@ -901,17 +901,19 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
    * top-level middleware already put on the request scope (node
    * P6-N087, specification §3) — never `loadProjectList` itself any
    * more. `undefined` (no resolution reached the scope at all) is
-   * named the same way a misconfigured list is: a route under
+   * named the same way a misconfigured list is, and, as `httpApp.ts`'s
+   * own `resolveProject` does, names `routePath`: a route under
    * `isViewPath` that `needsProjectList` somehow missed would
    * otherwise fall back to nothing silently. */
-  function projectList():
-    { ok: true; projects: Project[] } | { ok: false; missing: string[] } {
+  function projectList(
+    routePath: string,
+  ): { ok: true; projects: Project[] } | { ok: false; missing: string[] } {
     const resolved = getRequestProjectList();
     if (!resolved) {
       return {
         ok: false,
         missing: [
-          "the deployment's project list was not resolved for this request",
+          `the deployment's project list was not resolved for this request (route ${routePath})`,
         ],
       };
     }
@@ -919,14 +921,17 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     return { ok: true, projects: [...resolved.list.projects] };
   }
 
-  function resolveProject(owner: string, repo: string): ProjectResolution {
+  function resolveProject(
+    owner: string,
+    repo: string,
+    routePath: string,
+  ): ProjectResolution {
     const resolved = getRequestProjectList();
     if (!resolved) {
       return {
         ok: false,
         status: 500,
-        message:
-          "the deployment's project list was not resolved for this request",
+        message: `the deployment's project list was not resolved for this request (route ${routePath})`,
       };
     }
     if (!resolved.ok) {
@@ -956,14 +961,13 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
    * served — never the resolved list's own first item, which the
    * file's own order could otherwise move. For the old single-project
    * paths this node redirects (P2-N054, criterion 3). */
-  function firstProject(): ProjectResolution {
+  function firstProject(routePath: string): ProjectResolution {
     const resolved = getRequestProjectList();
     if (!resolved) {
       return {
         ok: false,
         status: 500,
-        message:
-          "the deployment's project list was not resolved for this request",
+        message: `the deployment's project list was not resolved for this request (route ${routePath})`,
       };
     }
     if (!resolved.ok) {
@@ -1757,7 +1761,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
         "/view",
       );
     }
-    const resolved = resolveProject(parsed.owner, parsed.repo);
+    const resolved = resolveProject(parsed.owner, parsed.repo, c.req.routePath);
     if (!resolved.ok) {
       return simplePage(
         c,
@@ -1851,7 +1855,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   // (criterion 3); a live page now polls its own project's version
   // (below) instead.
   app.get("/view/version", async (c) => {
-    const first = firstProject();
+    const first = firstProject(c.req.routePath);
     if (!first.ok) return c.json({ error: first.message }, first.status);
     return versionResponse(c, first.project.owner, first.project.repo);
   });
@@ -1859,7 +1863,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   app.get("/view/:owner/:repo/version", async (c) => {
     const owner = c.req.param("owner");
     const repo = c.req.param("repo");
-    const resolved = resolveProject(owner, repo);
+    const resolved = resolveProject(owner, repo, c.req.routePath);
     if (!resolved.ok)
       return c.json({ error: resolved.message }, resolved.status);
     return versionResponse(c, owner, repo);
@@ -2088,7 +2092,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
    * project would fail it alike), so that answers the same error page
    * every other route gives it, not N identical rows. */
   app.get("/view", async (c) => {
-    const list = projectList();
+    const list = projectList(c.req.routePath);
     if (!list.ok) {
       return simplePage(
         c,
@@ -2132,7 +2136,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   // "node" and "task" as an `owner` (Hono matches overlapping routes
   // in registration order, not by specificity).
   app.get("/view/node/:id", (c) => {
-    const first = firstProject();
+    const first = firstProject(c.req.routePath);
     if (!first.ok) {
       return simplePage(c, "The view is not configured", first.message, 500);
     }
@@ -2143,7 +2147,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   });
 
   app.get("/view/task/:id", (c) => {
-    const first = firstProject();
+    const first = firstProject(c.req.routePath);
     if (!first.ok) {
       return simplePage(c, "The view is not configured", first.message, 500);
     }
@@ -2156,7 +2160,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   app.get("/view/:owner/:repo", async (c) => {
     const owner = c.req.param("owner");
     const repo = c.req.param("repo");
-    const resolved = resolveProject(owner, repo);
+    const resolved = resolveProject(owner, repo, c.req.routePath);
     if (!resolved.ok) {
       return simplePage(
         c,
@@ -2220,7 +2224,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   app.get("/view/:owner/:repo/node/:id", async (c) => {
     const owner = c.req.param("owner");
     const repo = c.req.param("repo");
-    const resolved = resolveProject(owner, repo);
+    const resolved = resolveProject(owner, repo, c.req.routePath);
     if (!resolved.ok) {
       return simplePage(
         c,
@@ -2296,7 +2300,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   app.get("/view/:owner/:repo/api/node/:id", async (c) => {
     const owner = c.req.param("owner");
     const repo = c.req.param("repo");
-    const resolved = resolveProject(owner, repo);
+    const resolved = resolveProject(owner, repo, c.req.routePath);
     if (!resolved.ok) {
       return htmlResponse(
         c,
@@ -2436,7 +2440,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
     async (c): Promise<Response> => {
       const owner = c.req.param("owner");
       const repo = c.req.param("repo");
-      const resolved = resolveProject(owner, repo);
+      const resolved = resolveProject(owner, repo, c.req.routePath);
       if (!resolved.ok) {
         return c.json({ error: resolved.message }, resolved.status);
       }
@@ -2499,7 +2503,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   app.get("/view/:owner/:repo/api/tree", async (c): Promise<Response> => {
     const owner = c.req.param("owner");
     const repo = c.req.param("repo");
-    const resolved = resolveProject(owner, repo);
+    const resolved = resolveProject(owner, repo, c.req.routePath);
     if (!resolved.ok) {
       return c.json({ error: resolved.message }, resolved.status);
     }
@@ -2788,7 +2792,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   app.post("/view/:owner/:repo/decision/:id/close", async (c) => {
     const owner = c.req.param("owner");
     const repo = c.req.param("repo");
-    const resolved = resolveProject(owner, repo);
+    const resolved = resolveProject(owner, repo, c.req.routePath);
     if (!resolved.ok) {
       return simplePage(
         c,
@@ -2855,7 +2859,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   app.post("/view/:owner/:repo/decision/:id/discuss", async (c) => {
     const owner = c.req.param("owner");
     const repo = c.req.param("repo");
-    const resolved = resolveProject(owner, repo);
+    const resolved = resolveProject(owner, repo, c.req.routePath);
     if (!resolved.ok) {
       return c.json({ error: resolved.message }, resolved.status);
     }
@@ -2908,7 +2912,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   app.post("/view/:owner/:repo/node/:id/action", async (c) => {
     const owner = c.req.param("owner");
     const repo = c.req.param("repo");
-    const resolved = resolveProject(owner, repo);
+    const resolved = resolveProject(owner, repo, c.req.routePath);
     if (!resolved.ok) {
       return simplePage(
         c,
@@ -3138,7 +3142,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   app.post("/view/:owner/:repo/node/:id/value", async (c) => {
     const owner = c.req.param("owner");
     const repo = c.req.param("repo");
-    const resolved = resolveProject(owner, repo);
+    const resolved = resolveProject(owner, repo, c.req.routePath);
     if (!resolved.ok) {
       return simplePage(
         c,
@@ -3262,7 +3266,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   app.post("/view/:owner/:repo/node/:id/notice", async (c) => {
     const owner = c.req.param("owner");
     const repo = c.req.param("repo");
-    const resolved = resolveProject(owner, repo);
+    const resolved = resolveProject(owner, repo, c.req.routePath);
     if (!resolved.ok) {
       return c.json({ error: resolved.message }, resolved.status);
     }
@@ -3290,7 +3294,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   app.post("/view/:owner/:repo/decision/:id/notice", async (c) => {
     const owner = c.req.param("owner");
     const repo = c.req.param("repo");
-    const resolved = resolveProject(owner, repo);
+    const resolved = resolveProject(owner, repo, c.req.routePath);
     if (!resolved.ok) {
       return c.json({ error: resolved.message }, resolved.status);
     }
@@ -3312,7 +3316,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   app.post("/view/:owner/:repo/task/:id/notice", async (c) => {
     const owner = c.req.param("owner");
     const repo = c.req.param("repo");
-    const resolved = resolveProject(owner, repo);
+    const resolved = resolveProject(owner, repo, c.req.routePath);
     if (!resolved.ok) {
       return c.json({ error: resolved.message }, resolved.status);
     }
@@ -3336,7 +3340,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   app.post("/view/:owner/:repo/notice", async (c) => {
     const owner = c.req.param("owner");
     const repo = c.req.param("repo");
-    const resolved = resolveProject(owner, repo);
+    const resolved = resolveProject(owner, repo, c.req.routePath);
     if (!resolved.ok) {
       return c.json({ error: resolved.message }, resolved.status);
     }
@@ -3357,7 +3361,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   app.post("/view/:owner/:repo/improvements/notice", async (c) => {
     const owner = c.req.param("owner");
     const repo = c.req.param("repo");
-    const resolved = resolveProject(owner, repo);
+    const resolved = resolveProject(owner, repo, c.req.routePath);
     if (!resolved.ok) {
       return c.json({ error: resolved.message }, resolved.status);
     }
@@ -3391,7 +3395,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   app.post("/view/:owner/:repo/node/:id/operation", async (c) => {
     const owner = c.req.param("owner");
     const repo = c.req.param("repo");
-    const resolved = resolveProject(owner, repo);
+    const resolved = resolveProject(owner, repo, c.req.routePath);
     if (!resolved.ok) {
       return c.json({ error: resolved.message }, resolved.status);
     }
@@ -3485,7 +3489,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   app.post("/view/:owner/:repo/node/:id/fire-again", async (c) => {
     const owner = c.req.param("owner");
     const repo = c.req.param("repo");
-    const resolved = resolveProject(owner, repo);
+    const resolved = resolveProject(owner, repo, c.req.routePath);
     if (!resolved.ok) {
       return simplePage(
         c,
@@ -3565,7 +3569,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   app.post("/view/:owner/:repo/focus", async (c) => {
     const owner = c.req.param("owner");
     const repo = c.req.param("repo");
-    const resolved = resolveProject(owner, repo);
+    const resolved = resolveProject(owner, repo, c.req.routePath);
     if (!resolved.ok) return c.body(null, resolved.status === 500 ? 500 : 404);
     const form = await postedForm(c);
     const seconds = Number(formField(form, "seconds"));
@@ -3623,7 +3627,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   app.post("/view/:owner/:repo/node/:id/attention", async (c) => {
     const owner = c.req.param("owner");
     const repo = c.req.param("repo");
-    const resolved = resolveProject(owner, repo);
+    const resolved = resolveProject(owner, repo, c.req.routePath);
     if (!resolved.ok) {
       return simplePage(
         c,
@@ -3712,7 +3716,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   app.post("/view/:owner/:repo/node/:id/reverted", async (c) => {
     const owner = c.req.param("owner");
     const repo = c.req.param("repo");
-    const resolved = resolveProject(owner, repo);
+    const resolved = resolveProject(owner, repo, c.req.routePath);
     if (!resolved.ok) {
       return simplePage(
         c,
@@ -3784,7 +3788,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   app.get("/view/:owner/:repo/task/:id", async (c) => {
     const owner = c.req.param("owner");
     const repo = c.req.param("repo");
-    const resolved = resolveProject(owner, repo);
+    const resolved = resolveProject(owner, repo, c.req.routePath);
     if (!resolved.ok) {
       return simplePage(
         c,
@@ -3830,7 +3834,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   app.get("/view/:owner/:repo/improvements", async (c) => {
     const owner = c.req.param("owner");
     const repo = c.req.param("repo");
-    const resolved = resolveProject(owner, repo);
+    const resolved = resolveProject(owner, repo, c.req.routePath);
     if (!resolved.ok) {
       return simplePage(
         c,
@@ -3872,7 +3876,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   app.get("/view/:owner/:repo/errors", async (c) => {
     const owner = c.req.param("owner");
     const repo = c.req.param("repo");
-    const resolved = resolveProject(owner, repo);
+    const resolved = resolveProject(owner, repo, c.req.routePath);
     if (!resolved.ok) {
       return simplePage(
         c,
@@ -3932,7 +3936,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   app.get("/view/:owner/:repo/measures", async (c) => {
     const owner = c.req.param("owner");
     const repo = c.req.param("repo");
-    const resolved = resolveProject(owner, repo);
+    const resolved = resolveProject(owner, repo, c.req.routePath);
     if (!resolved.ok) {
       return simplePage(
         c,
@@ -4010,7 +4014,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   app.get("/view/:owner/:repo/flows", async (c) => {
     const owner = c.req.param("owner");
     const repo = c.req.param("repo");
-    const resolved = resolveProject(owner, repo);
+    const resolved = resolveProject(owner, repo, c.req.routePath);
     if (!resolved.ok) {
       return simplePage(
         c,
@@ -4084,7 +4088,7 @@ export function registerViewRoutes(app: Hono, options: ViewOptions = {}): void {
   app.get("/view/:owner/:repo/showcase/:taskId/:token/:path{.+}", async (c) => {
     const owner = c.req.param("owner");
     const repo = c.req.param("repo");
-    const resolved = resolveProject(owner, repo);
+    const resolved = resolveProject(owner, repo, c.req.routePath);
     if (!resolved.ok) {
       return simplePage(
         c,

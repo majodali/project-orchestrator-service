@@ -1,8 +1,10 @@
+import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../src/httpApp.js";
 import type { State } from "../src/model/schema.js";
 import { StateStore } from "../src/model/store.js";
+import { registerViewRoutes } from "../src/view/routes.js";
 import type { ProjectOverride } from "../src/view/routes.js";
 import { node, sampleState, stateJson } from "./support/states.js";
 import {
@@ -348,5 +350,30 @@ describe("the served list from a checked file (node P6-N087, criterion 6)", () =
     const secondTree = await get(app, `/view/${SECOND_OWNER}/${SECOND_REPO}`);
     expect(secondTree.res.status).toBe(200);
     expect(textOf(secondTree.html)).toContain("The pilot's own root");
+  });
+
+  it("answers 500 naming the route when no resolution reached the request scope at all — the case httpApp's own resolveProject is tested the same way for", async () => {
+    // `registerViewRoutes` called directly, never through `createApp`,
+    // so nothing ever calls `setRequestProjectList`: every one of the
+    // view's own readers (`resolveProject`, `firstProject` and
+    // `projectList`) must answer this case on its own, the same way
+    // the other four readers do (node P6-N087, specification §3).
+    const app = new Hono();
+    registerViewRoutes(app, { now: () => NOW });
+    const res = await app.request("/view", {
+      headers: { Cookie: validCookie() },
+    });
+    expect(res.status).toBe(500);
+    expect(await res.text()).toContain("/view");
+  });
+
+  it("the old single-project redirect answers 500 naming its own route the same way", async () => {
+    const app = new Hono();
+    registerViewRoutes(app, { now: () => NOW });
+    const res = await app.request("/view/node/P1-N001", {
+      headers: { Cookie: validCookie() },
+    });
+    expect(res.status).toBe(500);
+    expect(await res.text()).toContain("/view/node/:id");
   });
 });
