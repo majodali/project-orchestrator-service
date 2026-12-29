@@ -5,6 +5,8 @@
  *   plan-state import --repo <path> [--overrides <file>] [--accepted <plan>=<date>]... [--write]
  *   plan-state check  --repo <path>
  *   plan-state render --repo <path> [--write]
+ *   plan-state enlist --repo <path> [--project <owner>/<name>] [--url <base>]
+ *                      [--overwrite <path>]... [--append-claude-md] [--write]
  *
  * Exit 0 when clean, 1 on a violation or a failure, 2 on usage.
  */
@@ -17,6 +19,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import {
@@ -29,6 +32,11 @@ import {
   formatFinding,
   type Finding,
 } from "./check.js";
+import {
+  baseFromExistingMcpJson,
+  planEnlistment,
+  type EnlistEntry,
+} from "./enlist.js";
 import {
   importState,
   renderImportRecord,
@@ -49,13 +57,17 @@ function usage(): never {
       "  import   read the frozen registers and write the state file and its import record (--write)",
       "  check    validate the state file and its renderings in the repository",
       "  render   write docs/plan-register.md, docs/plan.md and docs/backlog.md from the state file (--write)",
+      "  enlist   write an incoming repository's enlistment files and a starter Backlog (--write)",
       "",
       "options:",
       "  --repo <path>            the managed repository (default: cwd)",
-      "  --project <owner/name>   import: the project name (default: from the git remote)",
+      "  --project <owner/name>   import, enlist: the project name (default: from the git remote)",
       "  --overrides <file>       import: hand corrections, applied last",
       "  --accepted <plan>=<date> import: a plan whose decisions the owner accepted together",
-      "  --write                  import, render: write the files instead of printing",
+      "  --url <base>             enlist: the service's base URL (default: the target's own .mcp.json)",
+      "  --overwrite <path>       enlist: a path to rewrite even though it already exists, repeatable",
+      "  --append-claude-md       enlist: append the orchestration block to an existing CLAUDE.md",
+      "  --write                  import, render, enlist: write the files instead of printing",
     ].join("\n"),
   );
   process.exit(2);
@@ -80,6 +92,53 @@ function projectFromRemote(root: string): string | null {
   return m ? m[1]! : null;
 }
 
+/** This package's own root: two directories up from this module,
+ * `dist/model/cli.js` once built or `src/model/cli.ts` run directly,
+ * either way the directory that holds `docs/`. Installed as a git
+ * dependency, this is the installed package's own root — never a
+ * literal host or path baked in (criterion 6). */
+function packageRoot(): string {
+  return path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+}
+
+function runEnlist(
+  root: string,
+  entries: EnlistEntry[],
+  write: boolean,
+): number {
+  if (write) {
+    for (const entry of entries) {
+      if (entry.action !== "write") continue;
+      try {
+        writeOutput(root, entry.path, entry.content!);
+      } catch (err) {
+        entry.action = "failed";
+        entry.reason = `could not write: ${err instanceof Error ? err.message : String(err)}`;
+        entry.content = undefined;
+      }
+    }
+  }
+  for (const entry of entries) {
+    const verb = write
+      ? entry.action
+      : entry.action === "write"
+        ? "would write"
+        : entry.action;
+    console.log(`${verb}: ${entry.path} — ${entry.reason}`);
+  }
+  const failed = entries.filter((e) => e.action === "failed");
+  if (!write) {
+    console.log(
+      "plan-state: dry run; nothing written. Pass --write to write these files.",
+    );
+  } else {
+    console.log(
+      `plan-state: enlist wrote ${entries.filter((e) => e.action === "write").length}, kept ${entries.filter((e) => e.action === "keep").length}, skipped ${entries.filter((e) => e.action === "skip").length}, failed ${failed.length}.`,
+    );
+  }
+  return failed.length > 0 ? 1 : 0;
+}
+
 function report(findings: Finding[]): number {
   for (const f of findings) console.log(formatFinding(f));
   const violations = findings.filter((f) => f.severity === "violation").length;
@@ -100,11 +159,65 @@ function main(argv: string[]): number {
       overrides: { type: "string" },
       accepted: { type: "string", multiple: true },
       write: { type: "boolean" },
+      url: { type: "string" },
+      overwrite: { type: "string", multiple: true },
+      "append-claude-md": { type: "boolean" },
     },
   });
   const command = positionals[0];
   if (!command) usage();
   const root = path.resolve(values.repo ?? process.cwd());
+
+  if (command === "enlist") {
+    const project = values.project ?? projectFromRemote(root);
+    if (!project) {
+      console.error("plan-state: --project is needed; no GitHub remote found");
+      return 2;
+    }
+    const [owner, name] = project.split("/");
+    if (!owner || !name) {
+      console.error(
+        `plan-state: --project must be <owner>/<name>, got ${project}`,
+      );
+      return 2;
+    }
+    const existingMcp = readOptional(root, ".mcp.json");
+    const base = values.url ?? baseFromExistingMcpJson(existingMcp);
+    if (!base) {
+      console.error(
+        "plan-state: --url is needed; no .mcp.json was found to read it from",
+      );
+      return 2;
+    }
+    const templatePath = path.join(
+      packageRoot(),
+      "docs",
+      "mcp-enlistment.template.json",
+    );
+    let mcpTemplateText: string;
+    try {
+      mcpTemplateText = readFileSync(templatePath, "utf-8");
+    } catch (err) {
+      console.error(
+        `plan-state: could not read ${templatePath}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return 1;
+    }
+    const entries = planEnlistment({
+      project,
+      owner,
+      name,
+      base,
+      hasStateFile: existsSync(path.join(root, STATE_PATH)),
+      hasPackageJson: existsSync(path.join(root, "package.json")),
+      existingClaudeMd: readOptional(root, "CLAUDE.md"),
+      mcpTemplateText,
+      overwrite: new Set(values.overwrite ?? []),
+      appendClaudeMd: values["append-claude-md"] === true,
+      exists: (rel) => existsSync(path.join(root, rel)),
+    });
+    return runEnlist(root, entries, values.write === true);
+  }
 
   if (command === "import") {
     const register = readOptional(root, REGISTER_PATH);
